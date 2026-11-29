@@ -366,7 +366,7 @@ final class HarcMobileRecordingAudioController: NSObject {
                     #endif
                 } catch {
                     stopAndRelease()
-                    state = .failed(HarcTransportErrorDiagnostic.describe(error).userFacingMessage)
+                    state = .failed(Self.playbackFailureMessage(for: error))
                 }
             }
             return
@@ -423,8 +423,12 @@ final class HarcMobileRecordingAudioController: NSObject {
             player = nil
             releaseSession()
             try? await coordinator.releaseDownloadedAudio(summary: summary)
-            state = .failed(HarcTransportErrorDiagnostic.describe(error).userFacingMessage)
+            state = .failed(Self.playbackFailureMessage(for: error))
         }
+    }
+
+    static func playbackFailureMessage(for error: any Error) -> String {
+        HarcTransportErrorDiagnostic.describe(error).userFacingMessage
     }
 
     func stopAndRelease() {
