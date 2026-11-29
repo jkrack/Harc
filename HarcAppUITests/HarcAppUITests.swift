@@ -770,6 +770,47 @@ final class HarcAppUITests: XCTestCase {
         XCTAssertTrue(textView(containing: "Budget owner confirmed").waitForExistence(timeout: 8), app.debugDescription)
     }
 
+    func testMicrophoneSelectorOpensAndDismissesWithoutChangingRoute() throws {
+        // The compact selector sits beside the capture button. Keep capture
+        // synthetic even if a hit-target regression sends a click there.
+        app.launchEnvironment["HARC_UI_TEST_FAKE_RECORDING"] = "1"
+        launchFixtureLibrary()
+
+        let picker = app.buttons["harc.microphonePicker"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(picker.label, "Choose microphone")
+        XCTAssertTrue(picker.isEnabled)
+        XCTAssertTrue(picker.isHittable)
+        let initialValue = try XCTUnwrap(picker.value as? String)
+        XCTAssertTrue(initialValue.hasSuffix(", collapsed"), initialValue)
+
+        // Available devices depend on the host. The system-default choice is
+        // always present, including when there is no connected microphone.
+        let systemDefault = app.buttons.matching(NSPredicate(
+            format: "label BEGINSWITH %@", "System Default — "
+        )).firstMatch
+        for _ in 0..<2 {
+            picker.click()
+            XCTAssertTrue(systemDefault.waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertTrue(systemDefault.isHittable)
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "value ENDSWITH %@", ", expanded"),
+                object: picker
+            )], timeout: 5), .completed, app.debugDescription)
+
+            // Dismiss without selecting a route: this must preserve the saved
+            // microphone choice and leave the compact control usable again.
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(systemDefault.waitForNonExistence(timeout: 5), app.debugDescription)
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "value == %@", initialValue),
+                object: picker
+            )], timeout: 5), .completed, app.debugDescription)
+            XCTAssertTrue(picker.isEnabled)
+            XCTAssertTrue(picker.isHittable)
+        }
+    }
+
     private func launchFixtureLibrary() {
         app.launch()
         XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 12), app.debugDescription)
