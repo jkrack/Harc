@@ -231,12 +231,14 @@ for ATTEMPT in $(seq 1 "$ATTEMPTS"); do
   source "$REPO_ROOT/scripts/build-concurrency.sh"
   harc_configure_build_jobs
   set +e
+  # Guard both optional arrays: Bash 3.2 treats an empty array as unbound
+  # under nounset. The guarded expansions add no argument when empty.
   harc_xcodebuild \
     -project Harc.xcodeproj \
     -scheme HarcMobile \
     -configuration Debug \
     -destination "id=$DESTINATION_ID" \
-    "${XCODE_DERIVED_DATA_OPTIONS[@]}" \
+    ${XCODE_DERIVED_DATA_OPTIONS[@]+"${XCODE_DERIVED_DATA_OPTIONS[@]}"} \
     -parallel-testing-enabled NO \
     -collect-test-diagnostics "$DIAGNOSTIC_COLLECTION" \
     -test-timeouts-enabled YES \
@@ -258,30 +260,26 @@ for ATTEMPT in $(seq 1 "$ATTEMPTS"); do
       2> "$OUTPUT_DIR/test-summary-attempt-${ATTEMPT}-error.txt" \
       || true
   fi
-  TOTAL_TESTS="$(/usr/bin/python3 -c '
+  COUNTS="$(/usr/bin/python3 -c '
 import json, pathlib, sys
 path = pathlib.Path(sys.argv[1])
 try:
-    print(int(json.loads(path.read_text()).get("totalTestCount", 0)))
+    summary = json.loads(path.read_text())
+    counts = [summary[key] for key in ("totalTestCount", "passedTests", "failedTests")]
+    skipped = summary["skippedTests"]
+    if any(type(value) is not int or value < 0 for value in [*counts, skipped]):
+        raise ValueError("Invalid test count")
+    total, passed, failed = counts
+    if passed + failed + skipped != total:
+        raise ValueError("Inconsistent test counts")
+    if (summary.get("result") != "Passed" or type(summary.get("expectedFailures")) is not int
+            or summary["expectedFailures"] != 0 or summary.get("testFailures") != []):
+        raise ValueError("Result is not a passing test attempt")
+    print(total, passed, failed)
 except Exception:
-    print(0)
+    print("0 0 0")
 ' "$ATTEMPT_SUMMARY")"
-  FAILED_TESTS="$(/usr/bin/python3 -c '
-import json, pathlib, sys
-path = pathlib.Path(sys.argv[1])
-try:
-    print(int(json.loads(path.read_text()).get("failedTests", 0)))
-except Exception:
-    print(0)
-' "$ATTEMPT_SUMMARY")"
-  PASSED_TESTS="$(/usr/bin/python3 -c '
-import json, pathlib, sys
-path = pathlib.Path(sys.argv[1])
-try:
-    print(int(json.loads(path.read_text()).get("passedTests", 0)))
-except Exception:
-    print(0)
-' "$ATTEMPT_SUMMARY")"
+  read -r TOTAL_TESTS PASSED_TESTS FAILED_TESTS <<< "$COUNTS"
   {
     echo "attempt=$ATTEMPT"
     echo "xcode_status=$ATTEMPT_STATUS"
@@ -333,6 +331,12 @@ except Exception:
 done
 
 ENDED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+# A successful build/test process alone does not establish executed tests.
+# Preserve its raw status, but fail the wrapper if no passing attempt qualified.
+QUALIFICATION_STATUS="$XCODE_STATUS"
+if [[ "$SELECTED_ATTEMPT" -eq 0 && "$QUALIFICATION_STATUS" -eq 0 ]]; then
+  QUALIFICATION_STATUS=1
+fi
 if [[ "$SELECTED_ATTEMPT" -gt 0 && -d "$RESULT_BUNDLE" ]]; then
   ditto -c -k --sequesterRsrc --keepParent \
     "$RESULT_BUNDLE" "$OUTPUT_DIR/HarcMobileUITests.xcresult.zip"
@@ -361,6 +365,7 @@ fi
   echo "maximum_attempts=$ATTEMPTS"
   echo "selected_attempt=$SELECTED_ATTEMPT"
   echo "xcode_status=$XCODE_STATUS"
+  echo "qualification_status=$QUALIFICATION_STATUS"
   echo "result_bundle=$RESULT_BUNDLE"
   echo "derived_data_path=$DERIVED_DATA_PATH"
   echo "source_head=$SOURCE_HEAD"
@@ -374,4 +379,5 @@ echo ""
 echo "Evidence: $OUTPUT_DIR"
 echo "Source manifest SHA-256: $SOURCE_FINGERPRINT"
 echo "xcodebuild status: $XCODE_STATUS"
-exit "$XCODE_STATUS"
+echo "Qualification status: $QUALIFICATION_STATUS"
+exit "$QUALIFICATION_STATUS"

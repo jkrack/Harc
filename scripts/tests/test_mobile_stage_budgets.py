@@ -165,6 +165,11 @@ print(Path('summary.json' if sys.argv[4] == 'summary' else 'tree.json').read_tex
         )]
         detail_cases.append('HarcMobileAppTests/HarcMobileAudioEnvelopeTests/'
                             'testLongLocalPlaybackSeeksExactlyWhilePaused')
+        # Reviewed backlog additions retain the original selection and gate.
+        detail_cases.append('HarcMobileAppTests/HarcMobileAudioEnvelopeTests/'
+                            'testCanonicalPlaybackPreservesRPCStatusWithoutTransportCause')
+        detail_cases.extend('HarcMobileAppTests/HarcMobileLibraryRefreshPresentationTests/' + name
+                            for name in ('interruptedFullResyncAndRetry', 'repeatedFullResyncIsBounded'))
         detail_suites.append(transcription_suite)
         detail_cases.extend(transcription_cases)
         for pattern, expected, additions in [

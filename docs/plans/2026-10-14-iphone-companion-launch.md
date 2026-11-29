@@ -1,6 +1,69 @@
 # iPhone companion launch plan
 
-## Current checkpoint — November 2, 2026
+## Current checkpoint — November 28, 2026
+
+### Integrated source and separate release qualification
+
+Main at `5ad38c3410654c245d3d8644255804ba74ad1cea` includes the
+recording-detail, Apple speech, graph/consent and qualification source consolidated
+by [#239](https://github.com/jkrack/Harc/pull/239), plus the Library indexing
+improvements in [#240](https://github.com/jkrack/Harc/pull/240). The old build-78
+stack (#200/#201) is integrated and closed. Temporary navigation and playback
+traces remain diagnostic branches; they are not release inputs.
+
+The source configuration is **0.14.24 (80)**. The
+[current candidate register](../evidence/harcmobile-current-candidate-readiness.md)
+remains authoritative: no sealed phone release source is selected, and App Store
+submission remains NO-GO. Confirm an unused App Store Connect build before
+preparing any signed candidate. Historical build-77/78/79 uploads and artifacts
+retain their original identities and do not qualify the current source.
+
+[#239 full CI](https://github.com/jkrack/Harc/actions/runs/45766082410) passed
+package, transport, Mac app/UI, mobile and relay validation. Its mobile lane
+passed 143 logical tests / 161 device executions after one unchanged-source
+retry; the earlier Summary-menu failure and its evidence remain recorded.
+[Post-merge main smoke and relay](https://github.com/jkrack/Harc/actions/runs/45775218848)
+also passed. Neither result establishes physical capture, accessibility, signed
+upgrade/restore or distribution readiness. Changes from the remaining backlog
+must pass fresh exact-head CI before merging; old branch passes do not transfer.
+
+### Remaining acceptance, in execution order
+
+1. **Resume the existing physical qualification work.** Check its current owner
+   and registration state before starting; the earlier extension-registration
+   approval is historical, not a newly verified blocker. Do not duplicate work
+   or change credentials. Record the exact app/extension, source, hardware and
+   OS identities and executed test count. The qualification wrapper must reject
+   zero-test, malformed and all-skipped results even when Xcode exits zero.
+2. **Prove ordinary capture and detail behavior.** Exercise real microphone
+   Start/Stop, local durable save, playback/seek and New recording, including
+   lock-screen/accessory behavior, partial-save/audio-error presentation and
+   spoken VoiceOver/largest text. Synthetic physical app tests and Simulator
+   results do not establish these outcomes.
+3. **Close the exact-source codec and product path.** Preserve the codec gate.
+   Bind physical PCM/EOF results to the candidate, then ordinary phone capture,
+   adopted-Host transfer, one durable verified receipt, matching complete
+   canonical PCM hashes and protected-master retention until verification.
+   Verify phone Library playback/transcript, paired-Host enrichment during
+   playback/editing, and offline relaunch/reconciliation. Keep save, receipt,
+   processing and playback availability as separate states.
+4. **Finish release evidence.** Apply the remaining physical reliability,
+   protection/upgrade, accessibility and two-network requirements from the
+   [physical runbook](../operations/mobile-physical-qualification.md).
+   Capture all five exact-build product-page images; historical build-56
+   screenshots are not this candidate. Refresh deployed relay/privacy and
+   account-retention evidence, exact-build owner answers, and artifact checks
+   in the [release runbook](../operations/app-store-release-readiness.md).
+   App Store submission remains NO-GO until these gates and explicit submission
+   approval are complete.
+
+This checklist orders existing work; it grants no new app-control, data-sharing,
+registration, tester-assignment or release authority. Retain original physical
+and diagnostic evidence under its source identity, coordinate shared hardware
+with its owner, and use isolated fixtures. The historical checkpoints below
+retain their original source and artifact scope.
+
+## Historical checkpoint — November 2, 2026
 
 The implementation/release baseline verified on main is
 `dbb48aa5f7dc004b1587bd5bec77aa2c6e9205b1`. GitHub metadata confirms
