@@ -266,12 +266,15 @@ path = pathlib.Path(sys.argv[1])
 try:
     summary = json.loads(path.read_text())
     counts = [summary[key] for key in ("totalTestCount", "passedTests", "failedTests")]
-    skipped = summary.get("skippedTests", 0)
+    skipped = summary["skippedTests"]
     if any(type(value) is not int or value < 0 for value in [*counts, skipped]):
         raise ValueError("Invalid test count")
     total, passed, failed = counts
-    if passed + failed + skipped > total:
+    if passed + failed + skipped != total:
         raise ValueError("Inconsistent test counts")
+    if (summary.get("result") != "Passed" or type(summary.get("expectedFailures")) is not int
+            or summary["expectedFailures"] != 0 or summary.get("testFailures") != []):
+        raise ValueError("Result is not a passing test attempt")
     print(total, passed, failed)
 except Exception:
     print("0 0 0")

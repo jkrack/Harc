@@ -38,6 +38,9 @@ class QualifyHarcMobileUITests(unittest.TestCase):
             path.write_text("#!/usr/bin/env bash\nset -eu\n" + body)
             path.chmod(0o755)
         summary_path = root / "summary.json"
+        if isinstance(summary, dict):
+            summary = {"result": "Passed", "skippedTests": 0,
+                       "expectedFailures": 0, "testFailures": [], **summary}
         summary_path.write_text(json.dumps(summary) if summary is not None else "not JSON")
         output = root / "evidence"
         arguments = [BASH, str(scripts / SCRIPT.name), "--destination-id", "fixture-device",
@@ -63,7 +66,12 @@ class QualifyHarcMobileUITests(unittest.TestCase):
                         {"totalTestCount": 1, "passedTests": True, "failedTests": 0},
                         {"totalTestCount": 1, "passedTests": 1, "failedTests": -1},
                         {"totalTestCount": 1, "passedTests": 2, "failedTests": 0},
-                        {"totalTestCount": 1, "passedTests": 1, "failedTests": 0, "skippedTests": 1}):
+                        {"totalTestCount": 1, "passedTests": 1, "failedTests": 0, "skippedTests": 1},
+                        {"totalTestCount": 2, "passedTests": 1, "failedTests": 0},
+                        {"totalTestCount": 1, "passedTests": 1, "failedTests": 0, "result": "Failed"},
+                        {"totalTestCount": 1, "passedTests": 1, "failedTests": 0, "expectedFailures": 1},
+                        {"totalTestCount": 1, "passedTests": 1, "failedTests": 0,
+                         "testFailures": [{"failureText": "fixture failure"}]}):
             with self.subTest(summary=summary), tempfile.TemporaryDirectory() as scratch:
                 result, output = self.run_mock_qualification(Path(scratch), summary)
                 self.assertTrue((output / "attempt-1.txt").exists(), result.stderr)
