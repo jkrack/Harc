@@ -293,6 +293,10 @@ jobs:
             --tests build/validation/macos-test-tree.json \
             --require-bundle HarcAppTests \
             --require-bundle HarcAppUITests \
+            --require-test HarcAppTests/HarcPreRollCaptureIsolationTests/syntheticTestsStopPreRollEvenWhenPreparing \
+            --require-test HarcAppTests/HarcPreRollCaptureIsolationTests/productionPreparationPreservesPreRoll \
+            --require-test HarcAppTests/HarcPreRollCaptureIsolationTests/productionIdleAllowsEligiblePreRoll \
+            --require-test HarcAppTests/HarcPreRollCaptureIsolationTests/productionIdleStopsIneligiblePreRoll \
             --require-test HarcAppUITests/HarcAppUITests/testCaptureIntegrityWarningSurvivesRelaunch \
             --require-test HarcAppUITests/HarcAppUITests/testProjectConnectionsExplicitSingleSourceConsent \
             --require-test HarcAppUITests/HarcAppUITests/testProjectConnectionsHostFlowDark \

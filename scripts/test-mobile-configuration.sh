@@ -42,10 +42,10 @@ TEST_OPTIONS=("${XCODE_OPTIONS[@]}" \
   -only-testing:HarcMobileUITests/HarcMobileReleaseReadinessUITests/testLocalLibraryIsReachableWithoutHost \
   -only-testing:HarcMobileUITests/HarcMobileReleaseReadinessUITests/testRefreshStatusProbePreservesPredicateAndRedactsLabels \
   -only-testing:HarcMobileUITests/HarcMobileReleaseReadinessUITests/testSyncDetailsAreDiscoverableWithoutHostOrRecording \
-  -only-testing:HarcMobileUITests/HarcMobileReleaseReadinessUITests/testHostTabFromLibraryRootControl \
-  -only-testing:HarcMobileUITests/HarcMobileReleaseReadinessUITests/testHostTabFromSyncControl \
-  -only-testing:HarcMobileUITests/HarcMobileReleaseReadinessUITests/testHostTabFromEmptyLocalRecordings \
-  -only-testing:HarcMobileUITests/HarcMobileReleaseReadinessUITests/testRepeatedOfflineNavigationPreservesEachTabStack \
+  -only-testing:HarcMobileUITests/HarcMobileReleaseReadinessUITests/testSetupAndSyncOpensFromLibraryHostPill \
+  -only-testing:HarcMobileUITests/HarcMobileReleaseReadinessUITests/testSendingStatusOpensFromSetupAndSync \
+  -only-testing:HarcMobileUITests/HarcMobileReleaseReadinessUITests/testEmptyLocalRecordingsOpenFromSetupAndSync \
+  -only-testing:HarcMobileUITests/HarcMobileReleaseReadinessUITests/testRepeatedSetupAndSyncPresentationPreservesSelectedTab \
   -only-testing:HarcMobileUITests/HarcMobileReleaseReadinessUITests/testRecordEmptyTodayRemainsNavigableAtLargestText \
   -only-testing:HarcMobileUITests/HarcMobileReleaseReadinessUITests/testLibraryDaySummaryRemainsReadableAtLargestText \
   -only-testing:HarcMobileUITests/HarcMobileReleaseReadinessUITests/testLibraryTextActionsHaveAccessibleContrast \
@@ -68,6 +68,10 @@ python3 scripts/check-xcode-test-results.py \
   --require-test HarcMobileUITests/HarcMobileReleaseReadinessUITests/testLibraryTextActionsHaveAccessibleContrast \
   --require-test HarcMobileUITests/HarcMobileReleaseReadinessUITests/testLongHostNameKeepsRecordAndToolbarsUsable \
   --require-test HarcMobileUITests/HarcMobileReleaseReadinessUITests/testSetupMacCardRemainsUsableAtNormalAndLargestText \
+  --require-test HarcMobileUITests/HarcMobileReleaseReadinessUITests/testSetupAndSyncOpensFromLibraryHostPill \
+  --require-test HarcMobileUITests/HarcMobileReleaseReadinessUITests/testSendingStatusOpensFromSetupAndSync \
+  --require-test HarcMobileUITests/HarcMobileReleaseReadinessUITests/testEmptyLocalRecordingsOpenFromSetupAndSync \
+  --require-test HarcMobileUITests/HarcMobileReleaseReadinessUITests/testRepeatedSetupAndSyncPresentationPreservesSelectedTab \
   --require-test HarcMobileAppTests/HarcMobileCaptureExperienceTests/testSetupMacIconInkStaysInsideItsTileAtEveryTextSize \
   --require-test HarcMobileAppTests/HarcMobileCaptureExperienceTests/testTimelineAccessibilityDescribesOnlyVisibleIntervalsInChronologicalOrder \
   --require-test HarcMobileUITests/HarcMobileRecordingDetailUITests/testLocalDetailPlaybackSectionsAndReopening \
