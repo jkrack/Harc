@@ -84,6 +84,7 @@ python3 scripts/check-xcode-test-results.py \
   --require-test HarcMobileAppTests/HarcMobileLocalTranscriptionTests/testRestoreDoesNotStartUnrequestedHistoricalWork \
   --require-test HarcMobileAppTests/HarcMobileLibraryRefreshPresentationTests/interruptedFullResyncAndRetry \
   --require-test HarcMobileAppTests/HarcMobileLibraryRefreshPresentationTests/repeatedFullResyncIsBounded \
+  --require-test HarcMobileAppTests/HarcMobileAudioEnvelopeTests/testCanonicalPlaybackPreservesRPCStatusWithoutTransportCause \
   --require-bundle HarcMobileAppTests \
   --require-bundle HarcMobileUITests \
   --require-test HarcMobileUITests/HarcMobileReleaseReadinessUITests/testRefreshStatusProbePreservesPredicateAndRedactsLabels \

@@ -301,6 +301,7 @@ jobs:
             --require-test HarcAppUITests/HarcAppUITests/testSettingsCanOpenFromLibrary \
             --require-test HarcAppUITests/HarcAppUITests/testSettingsCanOpenAfterLibraryIsClosedAndReopened \
             --require-test HarcAppUITests/HarcAppUITests/testLaunchOpensFixtureLibraryAndShowsRecordingDetail \
+            --require-test HarcAppUITests/HarcAppUITests/testRapidSwitchFromLargeTranscriptKeepsLatestSelection \
             --require-test HarcAppUITests/HarcAppUITests/testLibrarySearchFindsRecordingByTitleAndTranscript \
             --require-test HarcAppUITests/HarcAppUITests/testRecordingInspectorShowsSpeakersAndFiles \
             --require-test HarcAppUITests/HarcAppUITests/testAcceptedMapExplicitOpenBackRefreshAndDismiss \

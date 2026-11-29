@@ -20,7 +20,9 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir -p "$OUTPUT"
-HARC_BUILD_PREVIEW_QA=1 swift build --scratch-path "$SCRATCH" --product HarcPreviewQAFixture
+source scripts/build-concurrency.sh
+harc_configure_build_jobs
+HARC_BUILD_PREVIEW_QA=1 harc_swift build --scratch-path "$SCRATCH" --product HarcPreviewQAFixture
 BIN=$(HARC_BUILD_PREVIEW_QA=1 swift build --scratch-path "$SCRATCH" --show-bin-path)
 swiftc Tools/PreviewAccessibilityProbe.swift -o "$ROOT/probe"
 APP="$ROOT/SyntheticHarcPreview.app"
