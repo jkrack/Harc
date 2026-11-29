@@ -21,20 +21,34 @@ public struct MicrophonePickerControl: View {
         Button {
             isPresented.toggle()
         } label: {
-            HStack(spacing: HarcSpacing.xs) {
+            HStack(spacing: 0) {
+                Image(systemName: bridge.selectedMicrophoneAvailable ? "mic" : "mic.slash")
+                    .font(.harcBody)
+                    .foregroundStyle(bridge.selectedMicrophoneAvailable
+                                     ? Color.primary : Color.harc(.attention))
+                    .padding(.horizontal, HarcSpacing.sm)
                 if showsLabel {
-                    Label("Microphone", systemImage: "mic")
+                    Text("Microphone")
+                        .font(.harcLabel)
+                        .padding(.trailing, HarcSpacing.sm)
                 }
                 Image(systemName: "chevron.down")
                     .font(.harcCaption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, HarcSpacing.xs)
+                    // token-exempt: inset disclosure fits the compact control.
+                    .frame(height: 24)
+                    .background(Color.primary.opacity(isPresented ? 0.12 : 0.06),
+                                in: RoundedRectangle(cornerRadius: HarcSpacing.xs))
             }
-            // token-exempt: fixed compact hit target keeps the anchor stable when opened.
-            .frame(minWidth: 28, minHeight: 28)
+            // token-exempt: compact microphone and disclosure hit target.
+            .frame(minHeight: 30)
+            .padding(.trailing, HarcSpacing.xs)
             .contentShape(RoundedRectangle(cornerRadius: HarcSpacing.sm))
-            .background(
-                Color.primary.opacity(isPresented ? 0.12 : 0.05),
-                in: RoundedRectangle(cornerRadius: HarcSpacing.sm)
-            )
+            .overlay {
+                RoundedRectangle(cornerRadius: HarcSpacing.sm)
+                    .strokeBorder(Color.primary.opacity(0.14), lineWidth: 1)
+            }
         }
         .buttonStyle(.plain)
         .disabled(recordingState.isActiveOrPreparing)
@@ -73,9 +87,9 @@ public struct MicrophonePickerControl: View {
             .frame(maxHeight: 280)
             .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(HarcSpacing.md)
-        // token-exempt: device names need a wider surface than the collapsed control.
-        .frame(width: 340)
+        .padding(HarcSpacing.sm)
+        // token-exempt: compact device menu retains wrapped names and full help text.
+        .frame(width: 280)
         .onExitCommand { isPresented = false }
         .accessibilityIdentifier("harc.microphonePicker.popover")
     }
