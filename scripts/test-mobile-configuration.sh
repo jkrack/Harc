@@ -15,6 +15,10 @@ if [[ -n "${HARC_MOBILE_CONFIGURATION_PACKAGE_CACHE:-}" ]]; then
   mkdir -p "$HARC_MOBILE_CONFIGURATION_PACKAGE_CACHE"
   XCODE_OPTIONS+=(-packageCachePath "$HARC_MOBILE_CONFIGURATION_PACKAGE_CACHE")
 fi
+if [[ -n "${HARC_MOBILE_CONFIGURATION_CLONED_PACKAGES:-}" ]]; then
+  mkdir -p "$HARC_MOBILE_CONFIGURATION_CLONED_PACKAGES"
+  XCODE_OPTIONS+=(-clonedSourcePackagesDirPath "$HARC_MOBILE_CONFIGURATION_CLONED_PACKAGES")
+fi
 mkdir -p "$OUTPUT"
 python3 scripts/select-ios-configuration-simulator.py "$OUTPUT/destination.json"
 DESTINATION=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["destination"])' "$OUTPUT/destination.json")

@@ -23,9 +23,10 @@ done
 # Separate worktrees retain their own incremental build state.
 WORKTREE_KEY="$(printf '%s' "$PWD" | shasum -a 256 | cut -c1-16)"
 CACHE="$ROOT/$WORKTREE_KEY"
-mkdir -p "$CACHE/results" "$CACHE/packages"
+mkdir -p "$CACHE/results" "$CACHE/packages" "$CACHE/SourcePackages"
 export HARC_MOBILE_CONFIGURATION_DERIVED="$CACHE/DerivedData"
 export HARC_MOBILE_CONFIGURATION_PACKAGE_CACHE="$CACHE/packages"
+export HARC_MOBILE_CONFIGURATION_CLONED_PACKAGES="$CACHE/SourcePackages"
 export HARC_MOBILE_CONFIGURATION_OUTPUT
 HARC_MOBILE_CONFIGURATION_OUTPUT="$(mktemp -d "$CACHE/results/run-XXXXXXXX")"
 echo "Build cache: $HARC_MOBILE_CONFIGURATION_DERIVED"

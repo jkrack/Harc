@@ -75,7 +75,8 @@ jobs:
           retention-days: 7
 
   build:
-    if: github.event_name == 'pull_request'
+    # Main validation seeds default-branch caches only after every gate passes.
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: macos-26
     timeout-minutes: 60
     steps:
@@ -94,6 +95,23 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           df -Pk "$GITHUB_WORKSPACE" | awk 'NR == 2 { exit ($4 < 5242880) }'
+
+      - name: Compute package cache key
+        id: package_cache_key
+        run: python3 scripts/ci-build-cache.py key --lane package
+
+      - name: Restore package build cache
+        id: package_cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .ci-cache/package
+          key: ${{ steps.package_cache_key.outputs.key }}
+          restore-keys: ${{ steps.package_cache_key.outputs.prefix }}
+
+      - name: Restore package source timestamps
+        env:
+          HARC_CI_CACHE_PREFIX: ${{ steps.package_cache_key.outputs.prefix }}
+        run: python3 scripts/ci-build-cache.py restore --lane package
 
       - name: Protocol schema contract
         run: ./scripts/check-harc-protocol-schemas.sh
@@ -114,6 +132,13 @@ jobs:
       - name: Build package tests
         timeout-minutes: 30
         run: swift build --build-tests --jobs 2
+
+      # Clone before negative-boundary builds use deliberately disposable module caches.
+      # Publish this reusable build only after every runtime/security gate passes.
+      - name: Snapshot package build inputs
+        env:
+          HARC_CI_CACHE_PREFIX: ${{ steps.package_cache_key.outputs.prefix }}
+        run: python3 scripts/ci-build-cache.py stage --lane package
 
       # A single cooperative worker makes blocking socket fixtures deterministic.
       # Detached Swift tasks share this pool; they are not blocking-I/O threads.
@@ -204,8 +229,20 @@ jobs:
           path: build/validation
           retention-days: 14
 
+      - name: Prepare package cache for saving
+        if: success() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+        run: python3 scripts/ci-build-cache.py prune --lane package
+
+      - name: Save package build cache
+        if: success() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .ci-cache/package
+          key: ${{ steps.package_cache_key.outputs.key }}
+
   macos:
-    if: github.event_name == 'pull_request'
+    # Main validation seeds default-branch caches only after every gate passes.
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: macos-26
     # Cold app/test compilation took ~55m in run 42870561962. Reserve a
     # separate execution budget and time for gates, provenance and artifacts.
@@ -233,6 +270,25 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
+      - name: Compute macos cache key
+        id: macos_cache_key
+        run: python3 scripts/ci-build-cache.py key --lane macos
+
+      - name: Restore macos build cache
+        id: macos_cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            .ci-cache/macos
+            .build-daemon
+          key: ${{ steps.macos_cache_key.outputs.key }}
+          restore-keys: ${{ steps.macos_cache_key.outputs.prefix }}
+
+      - name: Restore macos source timestamps
+        env:
+          HARC_CI_CACHE_PREFIX: ${{ steps.macos_cache_key.outputs.prefix }}
+        run: python3 scripts/ci-build-cache.py restore --lane macos
+
       - name: Prepare validation directory
         run: mkdir -p build/validation
 
@@ -248,9 +304,17 @@ jobs:
             -scheme Harc \
             -configuration Debug \
             -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath .ci-cache/macos/DerivedData \
+            -clonedSourcePackagesDirPath .ci-cache/macos/SourcePackages \
             CODE_SIGN_IDENTITY="-" \
             CODE_SIGNING_REQUIRED=NO \
+            HARC_BUILD_SHA="$(git rev-parse HEAD)" \
             build-for-testing 2>&1 | tee build/validation/macos-build.log
+
+      - name: Snapshot macos build inputs
+        env:
+          HARC_CI_CACHE_PREFIX: ${{ steps.macos_cache_key.outputs.prefix }}
+        run: python3 scripts/ci-build-cache.py snapshot --lane macos
 
       - name: macOS app and UI regression
         timeout-minutes: 25
@@ -264,10 +328,13 @@ jobs:
             -scheme Harc \
             -configuration Debug \
             -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath .ci-cache/macos/DerivedData \
+            -clonedSourcePackagesDirPath .ci-cache/macos/SourcePackages \
             -parallel-testing-enabled NO \
             -resultBundlePath build/validation/macos-tests.xcresult \
             CODE_SIGN_IDENTITY="-" \
             CODE_SIGNING_REQUIRED=NO \
+            HARC_BUILD_SHA="$(git rev-parse HEAD)" \
             test-without-building 2>&1 | tee build/validation/macos-tests.log
 
       # This closed-token summary remains readable through the jobs connector
@@ -318,7 +385,9 @@ jobs:
 
       - name: Verify embedded helpers
         run: |
-          APP=$(xcodebuild -project Harc.xcodeproj -scheme Harc -configuration Debug -showBuildSettings | awk -F' = ' '/ BUILT_PRODUCTS_DIR /{print $2}' | head -1)/Harc.app
+          APP=$(xcodebuild -project Harc.xcodeproj -scheme Harc -configuration Debug -destination 'platform=macOS,arch=arm64' -derivedDataPath .ci-cache/macos/DerivedData -clonedSourcePackagesDirPath .ci-cache/macos/SourcePackages HARC_BUILD_SHA="$(git rev-parse HEAD)" -showBuildSettings | awk -F' = ' '/ BUILT_PRODUCTS_DIR /{print $2}' | head -1)/Harc.app
+          test -f "$APP/Contents/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :HarcBuildSHA' "$APP/Contents/Info.plist")" = "$(git rev-parse HEAD)"
           "$APP/Contents/MacOS/harc-stt" --version
           for helper in harc-stt harc-mcp; do
             lipo "$APP/Contents/MacOS/$helper" -verify_arch arm64
@@ -341,8 +410,22 @@ jobs:
           path: build/validation
           retention-days: 14
 
+      - name: Prepare macos cache for saving
+        if: success() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+        run: python3 scripts/ci-build-cache.py prune --lane macos
+
+      - name: Save macos build cache
+        if: success() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            .ci-cache/macos
+            .build-daemon
+          key: ${{ steps.macos_cache_key.outputs.key }}
+
   mobile-configuration:
-    if: github.event_name == 'pull_request'
+    # Main validation seeds default-branch caches only after every gate passes.
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
     # Independent runner and source build: no artifacts from the other jobs are needed.
     runs-on: macos-26
     # 30m build + 25m execution, plus bounded cleanup and evidence upload.
@@ -362,12 +445,43 @@ jobs:
         run: |
           brew install xcodegen
           xcodegen generate
+      - name: Compute mobile cache key
+        id: mobile_cache_key
+        run: python3 scripts/ci-build-cache.py key --lane mobile
+
+      - name: Restore mobile build cache
+        id: mobile_cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .ci-cache/mobile
+          key: ${{ steps.mobile_cache_key.outputs.key }}
+          restore-keys: ${{ steps.mobile_cache_key.outputs.prefix }}
+
+      - name: Restore mobile source timestamps
+        env:
+          HARC_CI_CACHE_PREFIX: ${{ steps.mobile_cache_key.outputs.prefix }}
+        run: python3 scripts/ci-build-cache.py restore --lane mobile
+
       - name: Bounded mobile configuration tests
         shell: bash
         timeout-minutes: 57
+        env:
+          HARC_MOBILE_CONFIGURATION_DERIVED: .ci-cache/mobile/DerivedData
+          HARC_MOBILE_CONFIGURATION_CLONED_PACKAGES: .ci-cache/mobile/SourcePackages
         run: |
           mkdir -p .build/mobile-configuration
           bash scripts/test-mobile-configuration.sh 2>&1 | tee .build/mobile-configuration/console.log
+      - name: Verify mobile source identity
+        run: |
+          APP=.ci-cache/mobile/DerivedData/Build/Products/Debug-iphonesimulator/Harc.app
+          test -f "$APP/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :HarcBuildSHA' "$APP/Info.plist")" = "$(git rev-parse HEAD)"
+
+      - name: Snapshot mobile build inputs
+        env:
+          HARC_CI_CACHE_PREFIX: ${{ steps.mobile_cache_key.outputs.prefix }}
+        run: python3 scripts/ci-build-cache.py snapshot --lane mobile
+
       - name: Summarize mobile execution
         if: always()
         shell: bash
@@ -420,6 +534,17 @@ jobs:
             .build/mobile-configuration/diagnostics
           if-no-files-found: warn
           retention-days: 3
+
+      - name: Prepare mobile cache for saving
+        if: success() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+        run: python3 scripts/ci-build-cache.py prune --lane mobile
+
+      - name: Save mobile build cache
+        if: success() && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .ci-cache/mobile
+          key: ${{ steps.mobile_cache_key.outputs.key }}
 
   mobile-diagnostics:
     if: always() && github.event_name == 'pull_request'

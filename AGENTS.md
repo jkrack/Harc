@@ -597,8 +597,16 @@ existing SSD build caches. Do not push each intermediate edit just to obtain
 GitHub test feedback. Run the affected package suites or app/simulator tests
 locally, then push a review-ready candidate for full CI before merging. Keep
 required app, physical-device, security and release gates; a focused local pass
-does not replace them. Pull requests run the full package, macOS and iOS CI
-jobs. PRs and pushes to main also run the bounded, credential-free relay lane:
+does not replace them. Pull requests and pushes to main run the full package,
+macOS and iOS CI jobs. Successful main runs populate the default-branch SwiftPM
+and Xcode build caches for later PRs. Cache hits never skip compilation, test
+execution, embedded-helper rebuild/signing, or result/security gates. Keys bind
+the lane, host architecture, toolchain/SDKs, dependencies and build recipe;
+only the source revision may vary within a restore prefix. Reuse source
+modification times only after a content checksum matches. Keep runtime fixtures,
+credentials and validation evidence outside caches. See
+`docs/operations/ci-build-caching.md` for cache paths and validation.
+PRs and pushes to main also run the bounded, credential-free relay lane:
 `node --test scripts/check-production-privacy.regression.mjs` and `npm run check`
 from `CloudflareRelay/` (source policy, types, local tests and dry bundles only).
 Pushes to main run `bash scripts/test-post-merge-smoke.sh` for package manifest

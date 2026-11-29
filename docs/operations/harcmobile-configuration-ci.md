@@ -1,7 +1,8 @@
 # HarcMobile configuration CI
 
-The `mobile-configuration` job runs only after the Mac `build` job succeeds.
-It builds and executes the 15 HarcMobileConfigurationTests on one installed
+The `mobile-configuration` job runs independently of the package and macOS
+jobs on pull requests and main. It builds and executes the selected
+configuration, navigation, setup/sync and playback regressions on one installed
 available iPhone simulator with iOS 26 or newer. The selector prefers an already booted eligible iPhone, then chooses the newest
 available iOS runtime within that set and sorts devices by name and UDID. Cold
 CI hosts use all available eligible iPhones. This avoids unnecessary local cold
@@ -16,8 +17,9 @@ bash scripts/test-mobile-configuration.sh
 
 Local runs leave compiler concurrency to Xcode unless `HARC_BUILD_JOBS` is set
 to a positive integer. CI retains a two-worker default. The command disables
-parallel testing, uses one simulator, and enforces a 30-minute process deadline. CI adds a 32-minute test
-step limit and 45-minute job limit. Apple Silicon and 5 GiB free disk are
+parallel testing and uses one simulator. Compilation has a 30-minute process
+deadline; test execution has a separate 25-minute deadline. CI allows 57 minutes
+for both stages and 65 minutes for the lane, including evidence and cleanup. Apple Silicon and 5 GiB free disk are
 required. The bounded runner samples owned xcodebuild, xctest and SwiftPM test
 processes after rechecking their process identity, and cleans up owned children
 on timeout. Shared CoreSimulator services and simulator-launched test hosts
@@ -31,8 +33,13 @@ GitHub PR validation may check out a synthetic merge commit, so this is the
 checkout SHA rather than an assumed PR head.
 
 Use a fresh output directory per run because Xcode refuses an existing xcresult.
-Optional local cache/output overrides are HARC_MOBILE_CONFIGURATION_DERIVED and
-HARC_MOBILE_CONFIGURATION_OUTPUT. They do not change concurrency or test scope.
+Optional local cache/output overrides are HARC_MOBILE_CONFIGURATION_DERIVED,
+HARC_MOBILE_CONFIGURATION_CLONED_PACKAGES, HARC_MOBILE_CONFIGURATION_PACKAGE_CACHE
+and HARC_MOBILE_CONFIGURATION_OUTPUT. Both build and test stages use the same
+DerivedData and cloned-package paths. `scripts/test-mobile-local.sh` keeps these
+caches on the SSD while allocating fresh evidence for each run. CI cache policy
+is described in [CI build caching](ci-build-caching.md). Cache settings do not
+change concurrency or test scope.
 
 This lane is simulator configuration validation. It does not qualify physical
 capture/codec/transfer, two-network behavior, UI accessibility, signing/export,

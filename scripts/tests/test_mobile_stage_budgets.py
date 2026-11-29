@@ -22,7 +22,7 @@ SETUP_SYNC_CASES = tuple(SETUP_SYNC_SUITE + '/' + name for name in (
 
 
 class MobileStageBudgetTests(unittest.TestCase):
-    def invoke(self, scenario='pass', omitted_test=None):
+    def invoke(self, scenario='pass', omitted_test=None, configuration_env=None):
         with tempfile.TemporaryDirectory(prefix='harc-mobile-budget-') as directory:
             root = Path(directory)
             scripts = root / 'scripts'
@@ -92,6 +92,7 @@ print(Path('summary.json' if sys.argv[4] == 'summary' else 'tree.json').read_tex
             for key in list(env):
                 if key.startswith('HARC_'):
                     env.pop(key)
+            env.update(configuration_env or {})
             result = subprocess.run(['bash', str(scripts / SCRIPT.name)], cwd=root,
                                     env=env, capture_output=True, text=True, timeout=20)
             def lines(name):
@@ -117,6 +118,39 @@ print(Path('summary.json' if sys.argv[4] == 'summary' else 'tree.json').read_tex
         self.assertEqual(builds[0][:-1], test_args)
         self.assertIn('HARC_BUILD_SHA=fixture-exact-source', test_args)
         self.assertEqual(test_args[test_args.index('-jobs') + 1], '2')
+        self.assertNotIn('-clonedSourcePackagesDirPath', test_args)
+
+    def test_persistent_cache_paths_are_shared_without_skipping_build_or_tests(self):
+        with tempfile.TemporaryDirectory(prefix='harc-mobile-cache-') as directory:
+            cache = Path(directory) / 'persistent cache'
+            derived = cache / 'DerivedData'
+            clones = cache / 'SourcePackages'
+            packages = cache / 'packages'
+            clones.mkdir(parents=True)
+            marker = clones / 'retained-source-marker'
+            marker.write_text('retained dependency source')
+            environment = {
+                'HARC_MOBILE_CONFIGURATION_DERIVED': str(derived),
+                'HARC_MOBILE_CONFIGURATION_CLONED_PACKAGES': str(clones),
+                'HARC_MOBILE_CONFIGURATION_PACKAGE_CACHE': str(packages),
+            }
+            for _ in range(2):
+                result, guards, builds, gate, exported = self.invoke(configuration_env=environment)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(len(guards), 2)
+                self.assertEqual([arguments[-1] for arguments in builds],
+                                 ['build-for-testing', 'test-without-building'])
+                for arguments in builds:
+                    for option, expected in (
+                        ('-derivedDataPath', str(derived)),
+                        ('-clonedSourcePackagesDirPath', str(clones)),
+                        ('-packageCachePath', str(packages)),
+                    ):
+                        self.assertEqual(arguments.count(option), 1)
+                        self.assertEqual(arguments[arguments.index(option) + 1], expected)
+                self.assertTrue(exported)
+                self.assertTrue(gate['passed'])
+                self.assertEqual(marker.read_text(), 'retained dependency source')
 
     def test_build_failure_never_launches_tests_or_exports_results(self):
         result, guards, builds, gate, exported = self.invoke('build-failure')
