@@ -744,6 +744,11 @@ paths under the same test root (`RecordingCache`), including the process-specifi
 fallback when the explicit root is absent. Never scan the normal recording cache
 from an isolated test library. Validate this boundary with
 `RecordingDestinationTests` and a fresh-root Mac launch with no recovery fixtures.
+Synthetic UI runs must also reject microphone pre-roll from every preference or
+route callback, including while preparing. Clear any existing ring and ticker
+without rewriting the saved pre-roll preference. The app-hosted
+`HarcPreRollCaptureIsolationTests` exercises this boundary with a fake microphone;
+CI requires all four cases to execute.
 If an SSD-launched diagnostic app is blocked by removable-volume permission,
 `build-for-testing` products and their relative-path xctestrun can be copied to
 internal temporary storage and run with `test-without-building`. Verify the

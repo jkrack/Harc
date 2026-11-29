@@ -1923,6 +1923,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
     /// Pre-roll contains audio from one declared route. Changing the primary
     /// microphone clears and restarts it instead of quietly mixing identities.
     private func restartPreRollForMicrophoneChange() {
+        guard !isUITesting else {
+            syncPreRollCapture()
+            return
+        }
         guard !state.isActiveOrPreparing, let capture = preRollCapture else {
             syncPreRollCapture()
             return
@@ -3505,20 +3509,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
         }
     }
 
-    /// Start or stop the idle pre-roll ring to match preferences.
-    ///
-    /// Never runs while recording: the session owns the mic then, and the ring
-    /// has already handed its contents over. Called on launch, when the
-    /// preference changes, and after a recording ends.
-    func syncPreRollCapture() {
+    /// Apply capture eligibility and cleanup without reading or changing saved
+    /// preferences. The app-hosted regression supplies only a fake microphone.
+    static func preparePreRollSynchronization(
+        isUITesting: Bool,
+        isPreparing: Bool,
+        shouldRun: Bool,
+        capture: inout PreRollCapture?,
+        ticker: inout Timer?,
+        status: inout PreRollStatus?
+    ) -> Bool {
         // Freeze during the start window: the in-flight start owns the ring
         // and will consume it via `promote()`. Tearing it down here would
         // discard the banked retroactive audio; starting a fresh one here
         // (e.g. a dictation afterglow resetting to idle mid-start) used to
         // leave a ring running through the whole meeting, which then
         // prepended that meeting to the *next* recording.
-        if state.isPreparing { return }
+        // Synthetic UI runs must still tear down any ring, including during
+        // preparation, rather than inheriting the user's saved enabled state.
+        if !isUITesting, isPreparing { return false }
 
+        guard !isUITesting, shouldRun else {
+            ticker?.invalidate()
+            ticker = nil
+            status = nil
+            if let stoppingCapture = capture {
+                capture = nil
+                Task { await stoppingCapture.stop() }
+            }
+            return false
+        }
+        return true
+    }
+
+    /// Start or stop the idle pre-roll ring to match preferences.
+    ///
+    /// Never runs while recording: the session owns the mic then, and the ring
+    /// has already handed its contents over. Called on launch, when the
+    /// preference changes, and after a recording ends.
+    func syncPreRollCapture() {
         // Dictation is the third consumer of a single-user resource. The mic
         // can't be held by an idle pre-roll tap while dictation wants it, and
         // banking dictation audio into the retroactive ring would be a quiet
@@ -3526,17 +3555,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
         let shouldRun = prefs.preRollEnabled
             && !state.isRecording
             && !dictationState.isActive
-
-        guard shouldRun else {
-            preRollTicker?.invalidate()
-            preRollTicker = nil
-            bridge.preRollStatus = nil
-            if let capture = preRollCapture {
-                preRollCapture = nil
-                Task { await capture.stop() }
-            }
-            return
-        }
+        guard Self.preparePreRollSynchronization(
+            isUITesting: isUITesting,
+            isPreparing: state.isPreparing,
+            shouldRun: shouldRun,
+            capture: &preRollCapture,
+            ticker: &preRollTicker,
+            status: &bridge.preRollStatus
+        ) else { return }
 
         // Window changes need a fresh ring — capacity is fixed at construction.
         let desiredSeconds = TimeInterval(prefs.preRollMinutes * 60)

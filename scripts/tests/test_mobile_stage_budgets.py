@@ -12,10 +12,17 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'scripts/test-mobile-configuration.sh'
+SETUP_SYNC_SUITE = 'HarcMobileUITests/HarcMobileReleaseReadinessUITests'
+SETUP_SYNC_CASES = tuple(SETUP_SYNC_SUITE + '/' + name for name in (
+    'testSetupAndSyncOpensFromLibraryHostPill',
+    'testSendingStatusOpensFromSetupAndSync',
+    'testEmptyLocalRecordingsOpenFromSetupAndSync',
+    'testRepeatedSetupAndSyncPresentationPreservesSelectedTab',
+))
 
 
 class MobileStageBudgetTests(unittest.TestCase):
-    def invoke(self, scenario='pass'):
+    def invoke(self, scenario='pass', omitted_test=None):
         with tempfile.TemporaryDirectory(prefix='harc-mobile-budget-') as directory:
             root = Path(directory)
             scripts = root / 'scripts'
@@ -39,14 +46,15 @@ raise SystemExit(subprocess.call(command))
                 "import json,sys\nfrom pathlib import Path\n"
                 "Path(sys.argv[1]).write_text(json.dumps({'destination': 'platform=iOS Simulator,id=fixture'}))\n")
             required = re.findall(r'--require-test ([^\s\\]+)', SCRIPT.read_text())
+            executed = [key for key in required if key != omitted_test]
             nodes = []
             for bundle in ('HarcMobileAppTests', 'HarcMobileUITests'):
                 nodes.append({'nodeType': 'Test Bundle', 'name': bundle, 'children': [
                     {'nodeType': 'Test Case', 'nodeIdentifier': key.split('/', 1)[1],
-                     'result': 'Passed'} for key in required if key.startswith(bundle + '/')]})
+                     'result': 'Passed'} for key in executed if key.startswith(bundle + '/')]})
             (root / 'tree.json').write_text(json.dumps({'testNodes': nodes}))
             (root / 'summary.json').write_text(json.dumps({
-                'result': 'Passed', 'totalTestCount': len(required), 'passedTests': len(required),
+                'result': 'Passed', 'totalTestCount': len(executed), 'passedTests': len(executed),
                 'failedTests': 0, 'skippedTests': 0, 'expectedFailures': 0, 'testFailures': []}))
             bin_path = root / 'bin'
             bin_path.mkdir()
@@ -118,6 +126,43 @@ print(Path('summary.json' if sys.argv[4] == 'summary' else 'tree.json').read_tex
         self.assertIsNone(gate)
         self.assertFalse(exported)
 
+    def test_selected_and_required_tests_exist_in_their_target_sources(self):
+        selectors = re.findall(r'(?:-only-testing:|--require-test )([^\s\\]+)', SCRIPT.read_text())
+        for selector in selectors:
+            with self.subTest(selector=selector):
+                parts = selector.split('/')
+                self.assertIn(len(parts), (2, 3))
+                bundle, suite = parts[:2]
+                source_path = ROOT / bundle / (suite + '.swift')
+                self.assertTrue(source_path.is_file(), f'{selector}: missing {source_path}')
+                source = source_path.read_text()
+                self.assertIsNotNone(re.search(r'\b(?:class|struct)\s+' + re.escape(suite) + r'\b', source),
+                                     f'{selector}: missing test suite declaration')
+                if len(parts) == 3:
+                    self.assertIsNotNone(re.search(r'\bfunc\s+' + re.escape(parts[2]) + r'\s*\(', source),
+                                         f'{selector}: no matching test method in {source_path}')
+
+    def test_setup_navigation_cases_are_selected_and_execution_required(self):
+        source = SCRIPT.read_text()
+        required = re.findall(r'--require-test ([^\s\\]+)', source)
+        result, _, builds, gate, _ = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(gate['passed'])
+        for case in SETUP_SYNC_CASES:
+            with self.subTest(case=case):
+                self.assertEqual(required.count(case), 1)
+                for arguments in builds:
+                    self.assertEqual(arguments.count('-only-testing:' + case), 1)
+
+    def test_missing_setup_navigation_case_fails_the_execution_gate(self):
+        for case in SETUP_SYNC_CASES:
+            with self.subTest(case=case):
+                result, _, builds, gate, exported = self.invoke(omitted_test=case)
+                self.assertEqual(len(builds), 2)
+                self.assertTrue(exported)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertFalse(gate['passed'])
+
     def test_test_failure_or_timeout_cannot_become_a_pass(self):
         for scenario, code in [('test-failure', 65), ('timeout', 124)]:
             with self.subTest(scenario=scenario):
@@ -136,7 +181,8 @@ print(Path('summary.json' if sys.argv[4] == 'summary' else 'tree.json').read_tex
                 self.assertFalse(gate and gate['passed'])
 
     def test_timeout_change_preserves_exact_selection_and_gate_requirements(self):
-        # Baseline 1dd2ae5; unrelated test-selection edits need separate review.
+        # Baseline 1dd2ae5 plus the reviewed replacement of four retired Host-tab
+        # selectors with the existing Setup & Sync cases. Other selections stay fixed.
         source = SCRIPT.read_text()
         diagnostic = ('HarcMobileUITests/HarcMobileReleaseReadinessUITests/'
                       'testRefreshStatusProbePreservesPredicateAndRedactsLabels')
@@ -173,8 +219,8 @@ print(Path('summary.json' if sys.argv[4] == 'summary' else 'tree.json').read_tex
         detail_suites.append(transcription_suite)
         detail_cases.extend(transcription_cases)
         for pattern, expected, additions in [
-            (r'-only-testing:([^\s\\]+)', '407998521d470d814d8c6a2715fa2f4c88d4cbdcbe7bff82ee12bb582bc5b220', detail_suites),
-            (r'--require-test ([^\s\\]+)', '2cbd496ce3a41e5dd790c52320aee39ebb22ae4b8c9ede201080b71836ffb24c', detail_cases),
+            (r'-only-testing:([^\s\\]+)', '9bb29efc63fb2e4adf17668094d78a870910c5f30861127c7f7048593cb75536', detail_suites),
+            (r'--require-test ([^\s\\]+)', '2cbd496ce3a41e5dd790c52320aee39ebb22ae4b8c9ede201080b71836ffb24c', detail_cases + list(SETUP_SYNC_CASES)),
         ]:
             selected = re.findall(pattern, source)
             reviewed_additions = [diagnostic] + additions
