@@ -260,30 +260,23 @@ for ATTEMPT in $(seq 1 "$ATTEMPTS"); do
       2> "$OUTPUT_DIR/test-summary-attempt-${ATTEMPT}-error.txt" \
       || true
   fi
-  TOTAL_TESTS="$(/usr/bin/python3 -c '
+  COUNTS="$(/usr/bin/python3 -c '
 import json, pathlib, sys
 path = pathlib.Path(sys.argv[1])
 try:
-    print(int(json.loads(path.read_text()).get("totalTestCount", 0)))
+    summary = json.loads(path.read_text())
+    counts = [summary[key] for key in ("totalTestCount", "passedTests", "failedTests")]
+    skipped = summary.get("skippedTests", 0)
+    if any(type(value) is not int or value < 0 for value in [*counts, skipped]):
+        raise ValueError("Invalid test count")
+    total, passed, failed = counts
+    if passed + failed + skipped > total:
+        raise ValueError("Inconsistent test counts")
+    print(total, passed, failed)
 except Exception:
-    print(0)
+    print("0 0 0")
 ' "$ATTEMPT_SUMMARY")"
-  FAILED_TESTS="$(/usr/bin/python3 -c '
-import json, pathlib, sys
-path = pathlib.Path(sys.argv[1])
-try:
-    print(int(json.loads(path.read_text()).get("failedTests", 0)))
-except Exception:
-    print(0)
-' "$ATTEMPT_SUMMARY")"
-  PASSED_TESTS="$(/usr/bin/python3 -c '
-import json, pathlib, sys
-path = pathlib.Path(sys.argv[1])
-try:
-    print(int(json.loads(path.read_text()).get("passedTests", 0)))
-except Exception:
-    print(0)
-' "$ATTEMPT_SUMMARY")"
+  read -r TOTAL_TESTS PASSED_TESTS FAILED_TESTS <<< "$COUNTS"
   {
     echo "attempt=$ATTEMPT"
     echo "xcode_status=$ATTEMPT_STATUS"

@@ -57,7 +57,13 @@ class QualifyHarcMobileUITests(unittest.TestCase):
         for summary in (None, {},
                         {"totalTestCount": 0, "passedTests": 0, "failedTests": 0},
                         {"totalTestCount": 1, "passedTests": 0, "failedTests": 0, "skippedTests": 1},
-                        {"totalTestCount": 2, "passedTests": 1, "failedTests": 1}):
+                        {"totalTestCount": 2, "passedTests": 1, "failedTests": 1},
+                        {"totalTestCount": 1, "passedTests": 1},
+                        {"totalTestCount": 1, "passedTests": 1, "failedTests": "invalid"},
+                        {"totalTestCount": 1, "passedTests": True, "failedTests": 0},
+                        {"totalTestCount": 1, "passedTests": 1, "failedTests": -1},
+                        {"totalTestCount": 1, "passedTests": 2, "failedTests": 0},
+                        {"totalTestCount": 1, "passedTests": 1, "failedTests": 0, "skippedTests": 1}):
             with self.subTest(summary=summary), tempfile.TemporaryDirectory() as scratch:
                 result, output = self.run_mock_qualification(Path(scratch), summary)
                 self.assertTrue((output / "attempt-1.txt").exists(), result.stderr)
