@@ -251,6 +251,24 @@ class CIBuildCacheWorkflowTests(unittest.TestCase):
                 self.assertIn("PlistBuddy -c 'Print :HarcBuildSHA'", step)
                 self.assertIn(plist, step)
                 self.assertRegex(step, r'= "\$\(git rev-parse HEAD\)"')
+                existence_check = 'test -f "' + plist + '"'
+                self.assertIn(existence_check, step)
+                self.assertLess(step.index(existence_check), step.index('PlistBuddy'))
+
+    def test_mobile_identity_uses_the_target_product_name(self):
+        project = (ROOT / 'project.yml').read_text()
+        target = re.search(r'(?ms)^  HarcMobile:\n(.*?)(?=^  [\w-]+:\n|\Z)', project)
+        self.assertIsNotNone(target, 'Missing authoritative HarcMobile target')
+        product = re.search(r'(?m)^        PRODUCT_NAME:\s*(\S+)\s*$', target.group(1))
+        self.assertIsNotNone(product, 'Missing explicit mobile product name')
+        product_name = product.group(1).strip('\"\'')
+        identity = step_with(step_sources(self.jobs['mobile']),
+                             '- name: Verify mobile source identity')
+        app = re.search(r'(?m)^APP=(.+)$', field_value(identity, 'run'))
+        self.assertIsNotNone(app)
+        self.assertEqual(app.group(1),
+                         '.ci-cache/mobile/DerivedData/Build/Products/'
+                         'Debug-iphonesimulator/' + product_name + '.app')
 
 
 if __name__ == '__main__':

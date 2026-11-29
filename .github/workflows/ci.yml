@@ -386,6 +386,7 @@ jobs:
       - name: Verify embedded helpers
         run: |
           APP=$(xcodebuild -project Harc.xcodeproj -scheme Harc -configuration Debug -destination 'platform=macOS,arch=arm64' -derivedDataPath .ci-cache/macos/DerivedData -clonedSourcePackagesDirPath .ci-cache/macos/SourcePackages HARC_BUILD_SHA="$(git rev-parse HEAD)" -showBuildSettings | awk -F' = ' '/ BUILT_PRODUCTS_DIR /{print $2}' | head -1)/Harc.app
+          test -f "$APP/Contents/Info.plist"
           test "$(/usr/libexec/PlistBuddy -c 'Print :HarcBuildSHA' "$APP/Contents/Info.plist")" = "$(git rev-parse HEAD)"
           "$APP/Contents/MacOS/harc-stt" --version
           for helper in harc-stt harc-mcp; do
@@ -472,7 +473,8 @@ jobs:
           bash scripts/test-mobile-configuration.sh 2>&1 | tee .build/mobile-configuration/console.log
       - name: Verify mobile source identity
         run: |
-          APP=.ci-cache/mobile/DerivedData/Build/Products/Debug-iphonesimulator/HarcMobile.app
+          APP=.ci-cache/mobile/DerivedData/Build/Products/Debug-iphonesimulator/Harc.app
+          test -f "$APP/Info.plist"
           test "$(/usr/libexec/PlistBuddy -c 'Print :HarcBuildSHA' "$APP/Info.plist")" = "$(git rev-parse HEAD)"
 
       - name: Snapshot mobile build inputs
