@@ -27,6 +27,18 @@ class CIJobPartitionTests(unittest.TestCase):
         cls.mobile_job = job("mobile-configuration")
         cls.diagnostic_job = job("mobile-diagnostics")
 
+        def macos_step(name):
+            match = re.search(
+                rf"(?ms)^      - name: {re.escape(name)}\n.*?(?=^      - |\Z)",
+                cls.macos_job,
+            )
+            if match is None:
+                raise AssertionError(f"Missing macOS step: {name}")
+            return match.group(0)
+
+        cls.macos_build_step = macos_step("Build macOS app and tests")
+        cls.macos_test_step = macos_step("macOS app and UI regression")
+
     def test_package_and_macos_compilation_are_separate_jobs(self):
         self.assertIn("Build package tests", self.package_job)
         self.assertIn("Direct pinned-TLS pairing lifecycle", self.package_job)
@@ -47,7 +59,8 @@ class CIJobPartitionTests(unittest.TestCase):
     def test_macos_builds_tests_before_execution_without_rebuilding(self):
         self.assertEqual(self.macos_job.count("build-for-testing 2>&1"), 1)
         self.assertEqual(self.macos_job.count("test-without-building 2>&1"), 1)
-        self.assertEqual(self.macos_job.count("-destination 'platform=macOS,arch=arm64'"), 2)
+        for step in (self.macos_build_step, self.macos_test_step):
+            self.assertEqual(step.count("-destination 'platform=macOS,arch=arm64'"), 1)
         self.assertLess(self.macos_job.index("build-for-testing 2>&1"),
                         self.macos_job.index("test-without-building 2>&1"))
         self.assertIn("Enforce macOS test execution", self.macos_job)
@@ -63,9 +76,17 @@ class CIJobPartitionTests(unittest.TestCase):
         self.assertIn("name: mobile-execution-diagnostic", self.diagnostic_job)
         self.assertIn("if: always()", self.diagnostic_job)
 
-    def test_full_validation_is_reserved_for_pull_requests(self):
+    def test_full_validation_runs_for_pull_requests_and_trusted_main_cache_seeding(self):
         for job in [self.package_job, self.macos_job, self.mobile_job]:
-            self.assertIn("if: github.event_name == 'pull_request'", job)
+            condition = re.search(r"(?m)^    if: (.+)$", job)
+            self.assertIsNotNone(condition)
+            self.assertIn("github.event_name == 'pull_request'", condition.group(1))
+            self.assertIn("github.event_name == 'push'", condition.group(1))
+        self.assertRegex(WORKFLOW.read_text(), r"(?m)^  push:\n    branches: \[main\]$")
+        # Heavy main jobs populate caches that later pull requests may restore;
+        # the quick smoke lane remains a separate push-only check.
+        self.assertIn("if: github.event_name == 'push'", self.smoke_job)
+        self.assertIn("github.event_name == 'pull_request'", self.diagnostic_job)
 
     def test_main_runs_bounded_repository_smoke_checks(self):
         self.assertIn("if: github.event_name == 'push'", self.smoke_job)
@@ -86,8 +107,9 @@ class CIJobPartitionTests(unittest.TestCase):
         self.assertLess(mkdir, tee)
 
     def test_macos_build_and_test_allow_checked_in_package_plugins(self):
-        self.assertEqual(self.macos_job.count("-skipMacroValidation"), 2)
-        self.assertEqual(self.macos_job.count("-skipPackagePluginValidation"), 2)
+        for step in (self.macos_build_step, self.macos_test_step):
+            self.assertEqual(step.count("-skipMacroValidation"), 1)
+            self.assertEqual(step.count("-skipPackagePluginValidation"), 1)
 
 
 if __name__ == "__main__":
