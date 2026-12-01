@@ -22,7 +22,7 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable
         case .recording: return "Recording"
         case .transcription: return "Transcription"
         case .dictation: return "Dictation"
-        case .modes: return "Modes"
+        case .modes: return "Writing Tools"
         case .ai: return "AI Models"
         case .agents: return "Agents"
         case .about: return "About"
@@ -121,8 +121,6 @@ enum SettingsSearchIndex {
               keywords: ["vad", "silence", "skip", "battery"]),
         .init(pane: .transcription, label: "Chunk duration",
               keywords: ["slice", "interval", "window", "60", "background"]),
-        .init(pane: .transcription, label: "Vocabulary",
-              keywords: ["replace", "spelling", "acronym", "jargon", "names", "corrections"]),
         .init(pane: .transcription, label: "Blend meaning into search",
               keywords: ["semantic", "vector", "embedding", "similarity", "hybrid", "search"]),
         .init(pane: .transcription, label: "Search index",
@@ -150,7 +148,9 @@ enum SettingsSearchIndex {
         .init(pane: .dictation, label: "Keep dictation history",
               keywords: ["history", "privacy", "log", "recent"]),
 
-        // Modes
+        // Writing Tools
+        .init(pane: .modes, label: "Vocabulary",
+              keywords: ["dictionary", "replace", "spelling", "acronym", "jargon", "names", "corrections"]),
         .init(pane: .modes, label: "Dictation modes",
               keywords: ["clean-up", "email", "message", "answer", "prompt", "rewrite"]),
         .init(pane: .modes, label: "Per-app mode rules",

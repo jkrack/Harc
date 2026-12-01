@@ -39,6 +39,9 @@ public struct HarcWindowRootView: View {
     let store: RecordingStore
     let canReviewProjects: @MainActor () -> Bool
     @State private var showProjectReview = false
+    @State private var showQuickThoughts = false
+    let quickThoughts: QuickThoughtStore?
+    let quickThoughtDictation: DictationController?
     @State private var projectReviewNavigation = UUID()
     let reIDService: SpeakerReIDService
     let summarizerService: SummarizerService
@@ -175,6 +178,8 @@ public struct HarcWindowRootView: View {
         onImportFiles: (([URL]) -> Void)? = nil,
         onCancelImport: (() -> Void)? = nil,
         importState: MediaImportState = MediaImportState(),
+        quickThoughts: QuickThoughtStore? = nil,
+        quickThoughtDictation: DictationController? = nil,
         onSummarizeSession: ((Int64) -> Void)? = nil,
         reprocessState: LocalLibraryReprocessState = LocalLibraryReprocessState(),
         onReprocessRecording: ((Recording) -> Void)? = nil,
@@ -186,6 +191,8 @@ public struct HarcWindowRootView: View {
         self.bridge = bridge
         self.peopleVM = peopleVM
         self.store = store
+        self.quickThoughts = quickThoughts
+        self.quickThoughtDictation = quickThoughtDictation
         self.canReviewProjects = canReviewProjects
         self.reIDService = reIDService
         self.summarizerService = summarizerService
@@ -302,6 +309,16 @@ public struct HarcWindowRootView: View {
             Button("Cancel", role: .cancel) { pendingDeleteRecording = nil }
         } message: { rec in
             Text("\u{201C}\(rec.displayTitle)\u{201D} will be removed from the library and the audio + transcript files will be deleted from disk.")
+        }
+        .sheet(isPresented: $showQuickThoughts) {
+            if let quickThoughts, let quickThoughtDictation {
+                QuickThoughtsView(
+                    store: quickThoughts,
+                    dictation: quickThoughtDictation,
+                    dictationState: quickThoughtDictation.state,
+                    recordingState: recordingState
+                )
+            }
         }
         .sheet(isPresented: $showProjectReview) {
             HostProjectRefinementSheet(store: store, bridge: bridge, canWrite: canReviewProjects, source: selectedRecording) { canonicalID in
@@ -447,6 +464,13 @@ public struct HarcWindowRootView: View {
             // delete key, and Import lives in File › Import and the empty
             // state, where a rare action belongs.
             ToolbarItemGroup {
+                if quickThoughts != nil, quickThoughtDictation != nil {
+                    Button("Quick Thoughts", systemImage: "text.bubble") {
+                        showQuickThoughts = true
+                    }
+                    .help("Open Quick Thoughts")
+                    .accessibilityIdentifier("libraryQuickThoughts")
+                }
                 if canReviewProjects() {
                     Button("Connections", systemImage: "point.3.connected.trianglepath.dotted") {
                         showProjectReview = true

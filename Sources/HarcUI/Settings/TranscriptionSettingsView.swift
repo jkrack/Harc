@@ -1,5 +1,4 @@
 import SwiftUI
-import HarcCore
 import HarcStore
 
 /// Everything that shapes what the transcript says. These knobs used to be
@@ -9,11 +8,11 @@ import HarcStore
 public struct TranscriptionSettingsView: View {
     @EnvironmentObject private var prefs: HarcPreferences
     @EnvironmentObject private var maintenance: LibraryMaintenanceStore
-    @State private var selection: Set<VocabularyEntry.ID> = []
-    @State private var newFrom: String = ""
-    @State private var newTo: String = ""
+    private let openWritingTools: (() -> Void)?
 
-    public init() {}
+    public init(openWritingTools: (() -> Void)? = nil) {
+        self.openWritingTools = openWritingTools
+    }
 
     public var body: some View {
         Group {
@@ -50,33 +49,10 @@ public struct TranscriptionSettingsView: View {
                     .foregroundStyle(Color.secondary)
             }
 
-            Section {
-                vocabularyList
-                addEntryRow
-                if !selection.isEmpty {
-                    HStack {
-                        Spacer()
-                        Button(role: .destructive) {
-                            prefs.deleteEntries(ids: selection)
-                            selection = []
-                        } label: {
-                            Text("Delete \(selection.count) selected")
-                                .font(.harcCaption)
-                        }
-                    }
+            if let openWritingTools {
+                Section {
+                    Button("Manage Vocabulary", action: openWritingTools)
                 }
-            } header: {
-                VStack(alignment: .leading, spacing: HarcSpacing.xs) {
-                    Text("Vocabulary")
-                    Text("Replace mis-heard words and acronyms in every new transcript — names, product terms, jargon.")
-                        .font(.harcLabel)
-                        .foregroundStyle(Color.secondary)
-                        .textCase(nil)
-                }
-            } footer: {
-                Text("Drag rows to reorder — rules apply top to bottom. Applies to new recordings only.")
-                    .font(.harcLabel)
-                    .foregroundStyle(Color.secondary)
             }
 
             librarySection
@@ -166,89 +142,5 @@ public struct TranscriptionSettingsView: View {
                     .font(.harcCaption)
             }
         }
-    }
-
-    @ViewBuilder
-    private var vocabularyList: some View {
-        if prefs.vocabulary.entries.isEmpty {
-            Text("No vocabulary entries yet. Add one below.")
-                .font(.harcLabel)
-                .foregroundStyle(Color.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        } else {
-            List(selection: $selection) {
-                ForEach(prefs.vocabulary.entries) { entry in
-                    VocabularyRow(entry: entry, prefs: prefs)
-                        .tag(entry.id)
-                }
-                .onMove { source, destination in
-                    prefs.moveEntries(fromOffsets: source, toOffset: destination)
-                }
-                .onDelete { indices in
-                    let ids = indices.map { prefs.vocabulary.entries[$0].id }
-                    prefs.deleteEntries(ids: Set(ids))
-                }
-            }
-            .frame(minHeight: 120, maxHeight: 260)
-        }
-    }
-
-    private var addEntryRow: some View {
-        HStack(spacing: HarcSpacing.sm) {
-            TextField("Heard", text: $newFrom)
-                .textFieldStyle(.roundedBorder)
-            Image(systemName: "arrow.right")
-                .foregroundStyle(Color.secondary)
-            TextField("Replace with", text: $newTo)
-                .textFieldStyle(.roundedBorder)
-            Button("Add") {
-                let from = newFrom.trimmingCharacters(in: .whitespacesAndNewlines)
-                let to = newTo.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !from.isEmpty, !to.isEmpty else { return }
-                prefs.addEntry(from: from, to: to)
-                newFrom = ""
-                newTo = ""
-            }
-            .disabled(
-                newFrom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    || newTo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            )
-        }
-    }
-}
-
-private struct VocabularyRow: View {
-    let entry: VocabularyEntry
-    @ObservedObject var prefs: HarcPreferences
-
-    var body: some View {
-        HStack(spacing: HarcSpacing.sm) {
-            Toggle(
-                "",
-                isOn: Binding(
-                    get: { entry.enabled },
-                    set: { _ in prefs.toggleEntry(id: entry.id) }
-                )
-            )
-            .labelsHidden()
-            .toggleStyle(.checkbox)
-
-            Text(entry.from)
-                .font(.harcBody)
-                .foregroundStyle(entry.enabled ? Color.primary : Color.secondary)
-                .strikethrough(!entry.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            Image(systemName: "arrow.right")
-                .foregroundStyle(Color.secondary)
-
-            Text(entry.to)
-                .font(.harcBody)
-                .foregroundStyle(entry.enabled ? Color.primary : Color.secondary)
-                .strikethrough(!entry.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.vertical, HarcSpacing.xs)
-        .opacity(entry.enabled ? 1 : 0.55)
     }
 }

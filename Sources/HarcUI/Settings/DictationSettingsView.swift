@@ -2,13 +2,24 @@ import SwiftUI
 import KeyboardShortcuts
 
 /// Dictation behaviour: hotkey, trigger style, insertion, sounds, keep-warm,
-/// and history. Modes have their own pane (`DictationModesSettingsView`).
+/// and history. Writing Tools holds modes and vocabulary.
 public struct DictationSettingsView: View {
     @EnvironmentObject private var prefs: HarcPreferences
+    private let openWritingTools: (() -> Void)?
 
-    public init() {}
+    public init(openWritingTools: (() -> Void)? = nil) {
+        self.openWritingTools = openWritingTools
+    }
 
     public var body: some View {
+        if let openWritingTools {
+            Section {
+                Button("Manage Modes and Vocabulary", action: openWritingTools)
+            } header: {
+                Text("Writing Tools")
+            }
+        }
+
         Section {
             KeyboardShortcuts.Recorder("Dictation hotkey", name: .pushToTalkDictation)
             Picker("Trigger", selection: $prefs.dictationTriggerStyle) {

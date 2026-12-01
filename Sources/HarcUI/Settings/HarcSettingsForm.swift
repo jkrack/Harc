@@ -83,11 +83,12 @@ public struct HarcSettingsForm: View {
             case .recording:
                 RecordingSettingsView()
             case .transcription:
-                TranscriptionSettingsView()
+                TranscriptionSettingsView(openWritingTools: openWritingTools)
             case .dictation:
-                DictationSettingsView()
+                DictationSettingsView(openWritingTools: openWritingTools)
             case .modes:
                 DictationModesSettingsView()
+                VocabularySettingsSection()
             case .ai:
                 AIModelsSettingsView()
             case .agents:
@@ -102,5 +103,10 @@ public struct HarcSettingsForm: View {
             if pane == .hostSync { HarcTideBackground() }
         }
         .navigationTitle(pane.title)
+    }
+
+    private func openWritingTools() {
+        query = ""
+        selection = .modes
     }
 }
