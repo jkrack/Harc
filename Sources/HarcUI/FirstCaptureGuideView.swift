@@ -57,7 +57,6 @@ struct FirstCaptureGuideView: View {
         }
         .padding(HarcSpacing.xl)
         .frame(width: 560, height: 590)
-        .accessibilityIdentifier("harc.firstCapture.guide")
     }
 
     private func choice(

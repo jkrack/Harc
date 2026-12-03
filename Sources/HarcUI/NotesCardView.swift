@@ -53,10 +53,23 @@ struct NotesCardView: View {
                 }
             }
 
-            TextEditor(text: $draft)
+            Group {
+                if expandsEditor {
+                    // Retained recording editors must explicitly restore native
+                    // editability after another section has disabled them.
+                    TranscriptDetailEditor(
+                        text: $draft,
+                        highlightRange: nil,
+                        onCommandClick: { _ in },
+                        contentRole: .notes
+                    )
+                } else {
+                    TextEditor(text: $draft)
+                        .focused($focused)
+                        .scrollContentBackground(.hidden)
+                }
+            }
                 .font(.harcBody)
-                .focused($focused)
-                .scrollContentBackground(.hidden)
                 .frame(minHeight: 40, maxHeight: expandsEditor ? .infinity : 140)
                 .accessibilityLabel(title)
                 .accessibilityIdentifier("harc.notes.editor")
@@ -65,8 +78,8 @@ struct NotesCardView: View {
                         Text("Add context, links, or follow-ups.")
                             .font(.harcBody)
                             .foregroundStyle(.tertiary)
-                            .padding(.top, 8)
-                            .padding(.leading, 5)
+                            .padding(.top, expandsEditor ? HarcSpacing.md : HarcSpacing.sm)
+                            .padding(.leading, expandsEditor ? 14 : 5) // token-exempt: match native editor insets.
                             .allowsHitTesting(false)
                     }
                 }

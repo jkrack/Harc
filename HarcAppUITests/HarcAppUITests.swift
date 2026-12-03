@@ -620,8 +620,10 @@ final class HarcAppUITests: XCTestCase {
         selectRecordingSection("My Notes")
         let notes = app.textViews["harc.notes.editor"]
         XCTAssertTrue(notes.waitForExistence(timeout: 5))
-        XCTAssertTrue(notes.isHittable)
-        let workspace = app.otherElements["harc.recording.workspace"]
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in notes.isHittable && notes.isEnabled },
+            object: notes)], timeout: 5), .completed)
+        let workspace = app.descendants(matching: .any)["harc.recording.workspace"]
         let viewport = app.scrollViews.containing(.textView, identifier: "harc.notes.editor").firstMatch
         XCTAssertTrue(workspace.waitForExistence(timeout: 5))
         XCTAssertTrue(viewport.waitForExistence(timeout: 5))
@@ -634,7 +636,7 @@ final class HarcAppUITests: XCTestCase {
         XCTAssertLessThanOrEqual(workspace.frame.maxY - viewport.frame.maxY, 40)
         let draft = "Check revised pricing.\nKeep **my notes** separate from the transcript."
         notes.click()
-        app.typeText(draft)
+        notes.typeText(draft)
         XCTAssertEqual(notes.value as? String, draft)
         XCTAssertTrue(app.staticTexts["Editing…"].exists)
 
@@ -697,10 +699,13 @@ final class HarcAppUITests: XCTestCase {
             row.click()
             selectRecordingSection("My Notes")
             XCTAssertTrue(notes.waitForExistence(timeout: 5))
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                predicate: NSPredicate { _, _ in notes.isHittable && notes.isEnabled },
+                object: notes)], timeout: 5), .completed)
             XCTAssertNotEqual(notes.value as? String, drafts[0])
             notes.click()
             app.typeKey("a", modifierFlags: .command)
-            app.typeText(draft)
+            notes.typeText(draft)
             XCTAssertEqual(notes.value as? String, draft)
             XCTAssertTrue(app.staticTexts["Editing…"].exists)
         }
@@ -739,6 +744,11 @@ final class HarcAppUITests: XCTestCase {
             predicate: NSPredicate { _, _ in section.isHittable && section.isEnabled },
             object: section)], timeout: 5), .completed, app.debugDescription)
         section.click()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in
+                if let value = section.value as? NSNumber { return value.intValue == 1 }
+                return section.value as? String == "1"
+            }, object: section)], timeout: 5), .completed, app.debugDescription)
     }
 
     func testTranscriptEditingPreservesSpecialCharactersAcrossRelaunch() throws {
