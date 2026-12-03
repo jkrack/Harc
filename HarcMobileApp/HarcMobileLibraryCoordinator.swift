@@ -168,6 +168,7 @@ final class HarcMobileLibraryCoordinator {
     private var activeRefreshID: UUID?
     private let refreshSessionOpener: HarcMobileLibraryRefreshSession.Opener?
     private var activeSearchID: UUID?
+    private var isForeground = true
 
     init(
         identity: InstallationSigningIdentity,
@@ -194,13 +195,25 @@ final class HarcMobileLibraryCoordinator {
     }
 
     func refresh() {
-        guard refreshTask == nil else { return }
+        guard isForeground, refreshTask == nil else { return }
         let refreshID = UUID()
         activeRefreshID = refreshID
         isRefreshing = true
         state = .refreshing
         refreshTask = Task { [weak self] in
             await self?.performRefresh(id: refreshID)
+        }
+    }
+
+    func setForeground(_ foreground: Bool) {
+        isForeground = foreground
+        if foreground {
+            // A background bootstrap could not read the completely protected
+            // cache. Restore its rows before a Host attempt, even when unpaired.
+            loadCachedView()
+            refresh()
+        } else {
+            shutdown()
         }
     }
 
@@ -698,7 +711,7 @@ final class HarcMobileLibraryCoordinator {
 
     private func checkCurrentRefresh(_ id: UUID) throws {
         try Task.checkCancellation()
-        guard activeRefreshID == id else { throw CancellationError() }
+        guard isForeground, activeRefreshID == id else { throw CancellationError() }
     }
 
     private func openRefreshSession() async throws -> HarcMobileLibraryRefreshSession {

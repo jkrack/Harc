@@ -250,6 +250,11 @@ print(Path('summary.json' if sys.argv[4] == 'summary' else 'tree.json').read_tex
                             'testCanonicalPlaybackPreservesRPCStatusWithoutTransportCause')
         detail_cases.extend('HarcMobileAppTests/HarcMobileLibraryRefreshPresentationTests/' + name
                             for name in ('interruptedFullResyncAndRetry', 'repeatedFullResyncIsBounded'))
+        protected_cache_suite = 'HarcMobileAppTests/HarcMobileProtectedLibraryCacheTests'
+        detail_suites.append(protected_cache_suite)
+        detail_cases.extend(protected_cache_suite + '/' + name for name in (
+            'lockUnlockNotifications', 'backgroundUnlockStaysClosed', 'lockBeforeCacheCreation',
+        ))
         detail_suites.append(transcription_suite)
         detail_cases.extend(transcription_cases)
         for pattern, expected, additions in [

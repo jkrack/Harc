@@ -160,11 +160,20 @@ final class HarcMobileAppModel {
     private var transferStore: HarcTransferStore?
     private var backgroundUploadClient:
         HarcBackgroundURLSessionUploadClientV1?
+    private let protectedLibraryCache: HarcMobileProtectedLibraryCache
+
+    init() {
+        protectedLibraryCache = HarcMobileProtectedLibraryCache(
+            protectedDataAvailable: UIApplication.shared.isProtectedDataAvailable,
+            isForeground: UIApplication.shared.applicationState != .background
+        )
+    }
 
     func bootstrap() async {
         guard !bootstrapCompleted else { return }
         bootstrapCompleted = true
         do {
+            synchronizeLibraryCacheAvailability()
             guard UIApplication.shared.isProtectedDataAvailable else {
                 readiness = .protectedDataUnavailable
                 return
@@ -230,7 +239,10 @@ final class HarcMobileAppModel {
                 rootDirectory: root,
                 installationDeviceID: identity.deviceID
             )
-            let libraryCache = try HarcLibraryCache(rootDirectory: root)
+            // Identity resolution can suspend across an unlock or background
+            // transition. Resample UIKit synchronously before opening SQLite.
+            synchronizeLibraryCacheAvailability()
+            let libraryCache = try protectedLibraryCache.makeCache(rootDirectory: root)
 #if DEBUG
             // Metadata-only navigation fixture, restricted to a freshly reset,
             // explicitly scoped UI-test root. It never creates audio or adoption.
@@ -358,8 +370,8 @@ final class HarcMobileAppModel {
             // has repaired any terminal task state, preventing a stale queued
             // recording from racing ahead of a persisted security block.
             transfer.reconcileBackgroundUploads()
-            library.refresh()
-            hostHealth.startMonitoring()
+            library.setForeground(protectedLibraryCache.isCacheAccessAvailable)
+            if protectedLibraryCache.isCacheAccessAvailable { hostHealth.startMonitoring() }
             let transcriptCandidates = (try? store.recordingOutboxes())?.map {
                 HarcMobileTranscriptRequest(capture: $0.finalizedCapture.capture,
                     audioURL: $0.finalizedCapture.masterFileURL)
@@ -370,16 +382,60 @@ final class HarcMobileAppModel {
                     self?.transcribeLocalRecording(master.originRecordingID.recordingUUID)
                 }
             }
+        } catch ClientStoreError.protectedDataUnavailable {
+            readiness = .protectedDataUnavailable
         } catch {
             readiness = .failed(error.localizedDescription)
         }
     }
 
     func retryAfterProtectedDataBecomesAvailable() async {
-        guard readiness == .protectedDataUnavailable else { return }
+        // The SwiftUI notification task may run after a later lock. The
+        // synchronous lifetime observer owns availability; never replay an
+        // old unlock event into it from this suspended task.
+        guard UIApplication.shared.isProtectedDataAvailable else { return }
+        guard readiness == .protectedDataUnavailable else {
+            libraryCoordinator?.setForeground(protectedLibraryCache.isCacheAccessAvailable)
+            return
+        }
         bootstrapCompleted = false
         readiness = .starting
         await bootstrap()
+    }
+
+    private func synchronizeLibraryCacheAvailability() {
+        let available = UIApplication.shared.isProtectedDataAvailable
+        if UIApplication.shared.applicationState == .active {
+            protectedLibraryCache.resumeForForeground(protectedDataAvailable: available)
+        } else {
+            protectedLibraryCache.updateProtectedDataAvailability(available)
+        }
+    }
+
+    func applicationDidBecomeActive() {
+        guard UIApplication.shared.applicationState == .active else { return }
+        let available = UIApplication.shared.isProtectedDataAvailable
+        protectedLibraryCache.resumeForForeground(protectedDataAvailable: available)
+        localTranscription?.setForeground(available)
+        transferCoordinator?.refreshLocalRecordings()
+        transferCoordinator?.reconcileBackgroundUploads()
+        libraryCoordinator?.setForeground(available)
+        if available { hostHealthCoordinator?.startMonitoring() }
+        if available, readiness == .protectedDataUnavailable {
+            Task { await retryAfterProtectedDataBecomesAvailable() }
+        }
+    }
+
+    func applicationWillResignActive() {
+        protectedLibraryCache.suspendForBackground()
+        libraryCoordinator?.setForeground(false)
+        localTranscription?.setForeground(false)
+        hostHealthCoordinator?.stopMonitoring()
+    }
+
+    func protectedDataWillBecomeUnavailable() {
+        protectedLibraryCache.protectedDataWillBecomeUnavailable()
+        libraryCoordinator?.setForeground(false)
     }
 
     private static func rebaseRelocatedArtifactPaths(

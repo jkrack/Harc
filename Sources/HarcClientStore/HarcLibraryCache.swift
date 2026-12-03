@@ -177,6 +177,18 @@ public final class HarcLibraryCache: @unchecked Sendable {
 
     public var databaseURL: URL { database.databaseURL }
 
+    /// Drain and close the completely protected cache before device lock or
+    /// application suspension. The transfer store has a separate lifetime.
+    public func suspendProtectedDataAccess() {
+        database.suspendProtectedDataAccess()
+    }
+
+    /// Permit a lazy reopen after protected data is available again. Every
+    /// reopened connection restores the same WAL durability and file policy.
+    public func resumeProtectedDataAccess() {
+        database.resumeProtectedDataAccess()
+    }
+
     public func state() throws -> ClientLibraryCacheState? {
         try database.read { db in
             guard let row = try Row.fetchOne(

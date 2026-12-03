@@ -40,6 +40,7 @@ TEST_OPTIONS=("${XCODE_OPTIONS[@]}" \
   -only-testing:HarcMobileAppTests/HarcMobileAudioSummaryRefreshTests \
   -only-testing:HarcMobileUITests/HarcMobileRecordingDetailUITests \
   -only-testing:HarcMobileAppTests/HarcMobileLibraryRefreshPresentationTests \
+  -only-testing:HarcMobileAppTests/HarcMobileProtectedLibraryCacheTests \
   -only-testing:HarcMobileAppTests/HarcMobilePlaybackSessionTests \
   -only-testing:HarcMobileAppTests/HarcMobileFinalizationRecoveryTests \
   -only-testing:HarcMobileAppTests/HarcMobileUploadPreparationTests \
@@ -92,6 +93,9 @@ python3 scripts/check-xcode-test-results.py \
   --require-test HarcMobileAppTests/HarcMobileLocalTranscriptionTests/testRestoreDoesNotStartUnrequestedHistoricalWork \
   --require-test HarcMobileAppTests/HarcMobileLibraryRefreshPresentationTests/interruptedFullResyncAndRetry \
   --require-test HarcMobileAppTests/HarcMobileLibraryRefreshPresentationTests/repeatedFullResyncIsBounded \
+  --require-test HarcMobileAppTests/HarcMobileProtectedLibraryCacheTests/lockUnlockNotifications \
+  --require-test HarcMobileAppTests/HarcMobileProtectedLibraryCacheTests/backgroundUnlockStaysClosed \
+  --require-test HarcMobileAppTests/HarcMobileProtectedLibraryCacheTests/lockBeforeCacheCreation \
   --require-test HarcMobileAppTests/HarcMobileAudioEnvelopeTests/testCanonicalPlaybackPreservesRPCStatusWithoutTransportCause \
   --require-bundle HarcMobileAppTests \
   --require-bundle HarcMobileUITests \

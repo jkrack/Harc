@@ -120,22 +120,31 @@ struct HarcMobileRootView: View {
         }
         .onReceive(
             NotificationCenter.default.publisher(
+                for: UIApplication.protectedDataWillBecomeUnavailableNotification
+            )
+        ) { _ in
+            model.protectedDataWillBecomeUnavailable()
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(
                 for: UIApplication.didBecomeActiveNotification
             )
         ) { _ in
-            model.localTranscription?.setForeground(true)
-            model.transferCoordinator?.refreshLocalRecordings()
-            model.transferCoordinator?.reconcileBackgroundUploads()
-            model.libraryCoordinator?.refresh()
-            model.hostHealthCoordinator?.startMonitoring()
+            model.applicationDidBecomeActive()
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(
+                for: UIApplication.willResignActiveNotification
+            )
+        ) { _ in
+            model.applicationWillResignActive()
         }
         .onReceive(
             NotificationCenter.default.publisher(
                 for: UIApplication.didEnterBackgroundNotification
             )
         ) { _ in
-            model.localTranscription?.setForeground(false)
-            model.hostHealthCoordinator?.stopMonitoring()
+            model.applicationWillResignActive()
         }
         .sheet(isPresented: $showsSetupAndSync) {
             HarcMobileSetupAndSyncView()
