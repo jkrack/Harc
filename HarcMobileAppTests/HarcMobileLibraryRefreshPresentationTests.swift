@@ -208,6 +208,28 @@ struct HarcMobileLibraryRefreshPresentationTests {
         }
     }
 
+    @Test("foreground restores cached rows after a suspended bootstrap even without a Host")
+    func foregroundRestoresSuspendedBootstrapCache() async throws {
+        try await withRefreshFixture(cached: true) { fixture in
+            fixture.cache.suspendProtectedDataAccess()
+            let coordinator = fixture.coordinator {
+                throw HarcMobileHostSessionConnectorError.notPaired
+            }
+            defer { coordinator.shutdown() }
+            coordinator.setForeground(false)
+            #expect(coordinator.recordings.isEmpty)
+            fixture.cache.resumeProtectedDataAccess()
+            coordinator.setForeground(true)
+            #expect(coordinator.recordings == [fixture.original])
+            try await waitUntil { !coordinator.isRefreshing }
+            #expect(coordinator.recordings == [fixture.original])
+            guard case .offline = coordinator.state else {
+                Issue.record("Retained cache must stay visible without a paired Host")
+                return
+            }
+        }
+    }
+
     @Test("backgrounding rejects late refresh completions and resumes from the retained cache",
           arguments: [false, true])
     func backgroundInterruptsRefresh(lateFailure: Bool) async throws {

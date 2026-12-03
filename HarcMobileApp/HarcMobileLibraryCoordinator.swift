@@ -207,7 +207,14 @@ final class HarcMobileLibraryCoordinator {
 
     func setForeground(_ foreground: Bool) {
         isForeground = foreground
-        if foreground { refresh() } else { shutdown() }
+        if foreground {
+            // A background bootstrap could not read the completely protected
+            // cache. Restore its rows before a Host attempt, even when unpaired.
+            loadCachedView()
+            refresh()
+        } else {
+            shutdown()
+        }
     }
 
     func shutdown() {

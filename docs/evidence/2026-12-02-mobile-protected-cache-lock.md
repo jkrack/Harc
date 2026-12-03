@@ -65,3 +65,10 @@ regressions also passed. Logs and results retain the `startup-fix-` prefix in
 the local evidence directory above. These are unsealed development observations;
 the updated pushed source still requires hosted validation, a fresh signed
 archive, and real iPhone lock/unlock testing.
+
+Foreground entry also reloads the reopened cache before attempting a Host
+refresh, so a coordinator created while suspended restores retained rows even
+without an adoption. The added suspended-bootstrap regression, complete cache
+lifecycle/refresh suites, and affected Library/Setup & Sync UI cases passed in
+a follow-up selection of 25 tests with the result-tree gate. This small follow-up
+uses the `foreground-` evidence prefix; it is not physical qualification.
