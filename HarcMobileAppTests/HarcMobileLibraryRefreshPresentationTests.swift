@@ -208,6 +208,46 @@ struct HarcMobileLibraryRefreshPresentationTests {
         }
     }
 
+    @Test("backgrounding rejects late refresh completions and resumes from the retained cache",
+          arguments: [false, true])
+    func backgroundInterruptsRefresh(lateFailure: Bool) async throws {
+        try await withRefreshFixture(cached: true) { fixture in
+            let pending = RefreshGate()
+            var opens = 0, aborts = 0
+            let coordinator = fixture.coordinator {
+                opens += 1
+                if opens > 1 { return try fixture.open(failingAt: nil) }
+                return HarcMobileLibraryRefreshSession(
+                    protectedEdits: nil,
+                    metadata: {
+                        await pending.wait()
+                        if lateFailure { throw RPCError(code: .unavailable, message: "late fixture") }
+                    },
+                    speakerProfiles: nil, finish: {}, abort: { aborts += 1 }
+                )
+            }
+            defer { coordinator.shutdown(); pending.release() }
+            coordinator.refresh()
+            try await waitUntil { pending.entered }
+            fixture.cache.suspendProtectedDataAccess()
+            coordinator.setForeground(false)
+            coordinator.refresh()
+            #expect(!coordinator.isRefreshing)
+            #expect(coordinator.state == .cancelled)
+            pending.release()
+            try await waitUntil { aborts == 1 }
+            #expect(coordinator.state == .cancelled)
+            #expect(coordinator.recordings == [fixture.original])
+            #expect(opens == 1)
+            fixture.cache.resumeProtectedDataAccess()
+            coordinator.setForeground(true)
+            try await waitUntil { !coordinator.isRefreshing }
+            guard case .ready = coordinator.state else { Issue.record("Unlock must allow a fresh refresh"); return }
+            #expect(coordinator.recordings == [fixture.updated])
+            #expect(opens == 2)
+        }
+    }
+
     @Test("cancelled response and cleanup cannot replace or clear a newer refresh",
           arguments: [false, true], [false, true])
     func staleMetadataResponse(oldFails: Bool, oldCompletesFirst: Bool) async throws {
