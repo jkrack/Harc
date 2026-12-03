@@ -598,6 +598,139 @@ final class HarcAppUITests: XCTestCase {
         }
     }
 
+    func testRecordingSectionsPreserveNotesAcrossNavigationAndRelaunch() throws {
+        app.launchEnvironment["HARC_UI_TEST_APPEARANCE"] = "dark"
+        app.launchEnvironment["HARC_UI_TEST_DEFER_NOTES_AUTOSAVE"] = "1"
+        launchFixtureLibrary()
+        let recording = seededRecordingRow()
+        XCTAssertTrue(recording.waitForExistence(timeout: 15))
+        recording.click()
+        let transcript = app.textViews["harc.transcript.editor"]
+        XCTAssertTrue(transcript.waitForExistence(timeout: 15))
+        let originalTranscript = try XCTUnwrap(transcript.value as? String)
+        let waveform = app.descendants(matching: .any)["harc.player.waveform.ready"]
+        XCTAssertTrue(waveform.waitForExistence(timeout: 15))
+        waveform.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        let elapsed = app.staticTexts["harc.player.elapsed"]
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value != nil AND NOT value BEGINSWITH %@", "0:00 / "),
+            object: elapsed)], timeout: 5), .completed)
+        let pausedPosition = try XCTUnwrap(elapsed.value as? String)
+
+        selectRecordingSection("My Notes")
+        let notes = app.textViews["harc.notes.editor"]
+        XCTAssertTrue(notes.waitForExistence(timeout: 5))
+        XCTAssertTrue(notes.isHittable)
+        XCTAssertGreaterThan(notes.frame.height, 150, "Notes should use the available detail height")
+        let draft = "Check revised pricing.\nKeep **my notes** separate from the transcript."
+        notes.click()
+        app.typeText(draft)
+        XCTAssertEqual(notes.value as? String, draft)
+        XCTAssertTrue(app.staticTexts["Editing…"].exists)
+
+        // Leave before the debounce finishes, then return to the same editor.
+        selectRecordingSection("Summary")
+        XCTAssertTrue(notes.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(staticText(containing: "pricing risk remains open").waitForExistence(timeout: 5))
+        XCTAssertTrue(waveform.exists)
+        XCTAssertEqual(elapsed.value as? String, pausedPosition)
+        let summaryScreenshot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        summaryScreenshot.name = "recording-summary-dark"
+        summaryScreenshot.lifetime = .keepAlways
+        add(summaryScreenshot)
+        selectRecordingSection("My Notes")
+        XCTAssertEqual(notes.value as? String, draft)
+        let screenshot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        screenshot.name = "recording-my-notes-dark"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+
+        app.typeKey("s", modifierFlags: .command)
+        XCTAssertTrue(app.staticTexts["harc.notes.saved"].waitForExistence(timeout: 10))
+        // Find always brings the transcript back, including from My Notes.
+        app.typeKey("f", modifierFlags: .command)
+        XCTAssertTrue(app.textFields["Find in transcript"].waitForExistence(timeout: 5))
+        XCTAssertTrue(transcript.isHittable)
+        XCTAssertEqual(transcript.value as? String, originalTranscript)
+
+        app.terminate()
+        launchFixtureLibrary()
+        XCTAssertTrue(recording.waitForExistence(timeout: 15))
+        recording.click()
+        selectRecordingSection("My Notes")
+        XCTAssertEqual(notes.value as? String, draft)
+    }
+
+    func testRecordingNotesStayBoundWhenSwitchingRecordings() throws {
+        app.launchEnvironment["HARC_UI_TEST_APPEARANCE"] = "light"
+        app.launchEnvironment["HARC_UI_TEST_DEFER_NOTES_AUTOSAVE"] = "1"
+        app.launchEnvironment["HARC_UI_TEST_LIBRARY_STATE"] = "origins"
+        launchFixtureLibrary()
+        let rows = app.staticTexts.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@", "harc.library.recording."))
+        // A row's title, metadata, and excerpt share its identifier on macOS.
+        // Count recording identities rather than accessibility text children.
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in
+                Set(rows.allElementsBoundByIndex.map { $0.identifier }).count == 2
+            }, object: rows)], timeout: 30), .completed, app.debugDescription)
+        let identifiers = Set(rows.allElementsBoundByIndex.map { $0.identifier }).sorted()
+        XCTAssertEqual(identifiers.count, 2)
+        let firstID = identifiers[0]
+        let secondID = identifiers[1]
+        let first = rows.matching(identifier: firstID).firstMatch
+        let second = rows.matching(identifier: secondID).firstMatch
+        let notes = app.textViews["harc.notes.editor"]
+        let drafts = ["First recording: confirm pricing.", "Second recording: send the plan."]
+
+        for (row, draft) in [(first, drafts[0]), (second, drafts[1])] {
+            row.click()
+            selectRecordingSection("My Notes")
+            XCTAssertTrue(notes.waitForExistence(timeout: 5))
+            XCTAssertNotEqual(notes.value as? String, drafts[0])
+            notes.click()
+            app.typeKey("a", modifierFlags: .command)
+            app.typeText(draft)
+            XCTAssertEqual(notes.value as? String, draft)
+            XCTAssertTrue(app.staticTexts["Editing…"].exists)
+        }
+
+        // Each recording keeps its own draft even when switched before autosave.
+        first.click()
+        selectRecordingSection("My Notes")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", drafts[0]), object: notes)], timeout: 10), .completed)
+        app.typeKey("s", modifierFlags: .command)
+        XCTAssertTrue(app.staticTexts["harc.notes.saved"].waitForExistence(timeout: 10))
+        let screenshot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        screenshot.name = "recording-my-notes-light"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        app.terminate()
+        launchFixtureLibrary()
+        for (identifier, draft) in [(firstID, drafts[0]), (secondID, drafts[1])] {
+            let row = app.staticTexts.matching(identifier: identifier).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 15))
+            row.click()
+            selectRecordingSection("My Notes")
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "value == %@", draft), object: notes)], timeout: 10), .completed)
+        }
+    }
+
+    private func selectRecordingSection(_ title: String) {
+        app.activate()
+        let picker = app.descendants(matching: .any)["harc.recording.sections"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 10), app.debugDescription)
+        let section = picker.descendants(matching: .any).matching(NSPredicate(
+            format: "label == %@ OR value == %@", title, title)).firstMatch
+        XCTAssertTrue(section.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in section.isHittable && section.isEnabled },
+            object: section)], timeout: 5), .completed, app.debugDescription)
+        section.click()
+    }
+
     func testTranscriptEditingPreservesSpecialCharactersAcrossRelaunch() throws {
         launchFixtureLibrary()
         let editor = app.textViews["harc.transcript.editor"]
@@ -665,6 +798,10 @@ final class HarcAppUITests: XCTestCase {
         app.typeText(replacement)
         XCTAssertNotNil(waitForFile(pathExtension: "md", containing: replacement))
 
+        selectRecordingSection("Summary")
+        selectRecordingSection("My Notes")
+        selectRecordingSection("Transcript")
+        editor.click()
         app.typeKey("z", modifierFlags: .command)
         XCTAssertEqual(editor.value as? String, original, app.debugDescription)
         XCTAssertNotNil(waitForFile(pathExtension: "md", containing: original))

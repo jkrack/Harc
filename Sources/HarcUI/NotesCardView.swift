@@ -16,6 +16,9 @@ struct NotesCardView: View {
     let itemID: Int64
     /// Current persisted value, from the observing parent.
     let notes: String?
+    var title = "Notes"
+    var expandsEditor = false
+    var isActive = true
     let onSave: (String?) async throws -> Void
 
     @State private var draft = ""
@@ -28,7 +31,7 @@ struct NotesCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: HarcSpacing.sm) {
             HStack {
-                Text("Notes")
+                Text(title)
                     .font(.harcCaption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -42,6 +45,11 @@ struct NotesCardView: View {
                     Text("Editing…")
                         .font(.harcCaption)
                         .foregroundStyle(.tertiary)
+                } else {
+                    Text("Saved")
+                        .font(.harcCaption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("harc.notes.saved")
                 }
             }
 
@@ -49,7 +57,9 @@ struct NotesCardView: View {
                 .font(.harcBody)
                 .focused($focused)
                 .scrollContentBackground(.hidden)
-                .frame(minHeight: 40, maxHeight: 140)
+                .frame(minHeight: 40, maxHeight: expandsEditor ? .infinity : 140)
+                .accessibilityLabel(title)
+                .accessibilityIdentifier("harc.notes.editor")
                 .overlay(alignment: .topLeading) {
                     if draft.isEmpty {
                         Text("Add context, links, or follow-ups.")
@@ -62,7 +72,17 @@ struct NotesCardView: View {
                 }
         }
         .padding(HarcSpacing.md)
+        .frame(maxWidth: .infinity, maxHeight: expandsEditor ? .infinity : nil, alignment: .topLeading)
         .background(HarcTideStyle.cardFill, in: RoundedRectangle(cornerRadius: HarcTideStyle.cardRadius))
+        .background {
+            if isActive {
+                Button("Save notes now") { flush() }
+                    .keyboardShortcut("s", modifiers: [.command])
+                    .frame(width: 0, height: 0)
+                    .opacity(0)
+                    .accessibilityHidden(true)
+            }
+        }
         .task(id: itemID) {
             draft = notes ?? ""
             lastLoaded = notes
@@ -83,16 +103,35 @@ struct NotesCardView: View {
             dirty = true
             scheduleAutosave()
         }
+        .onChange(of: isActive) { _, active in
+            if !active {
+                focused = false
+                flush()
+            }
+        }
         .onDisappear { flush() }
     }
 
     private func scheduleAutosave() {
         autosaveTask?.cancel()
         autosaveTask = Task { [text = draft] in
-            try? await Task.sleep(for: .seconds(1.5))
+            try? await Task.sleep(for: autosaveDelay)
             guard !Task.isCancelled else { return }
             await save(text: text)
         }
+    }
+
+    private var autosaveDelay: Duration {
+        #if DEBUG
+        // Let isolated UI tests leave a section/recording with an unsaved
+        // draft deliberately, without racing the normal debounce interval.
+        let environment = ProcessInfo.processInfo.environment
+        if environment["HARC_UI_TESTING"] == "1",
+           environment["HARC_UI_TEST_DEFER_NOTES_AUTOSAVE"] == "1" {
+            return .seconds(30)
+        }
+        #endif
+        return .seconds(1.5)
     }
 
     private func flush() {
