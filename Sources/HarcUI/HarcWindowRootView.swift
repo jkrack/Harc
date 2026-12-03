@@ -39,8 +39,15 @@ public struct HarcWindowRootView: View {
     let store: RecordingStore
     let canReviewProjects: @MainActor () -> Bool
     @State private var showProjectReview = false
-    @State private var showQuickThoughts = false
-    @State private var quickThoughtIsPractice = false
+    private enum QuickThoughtPresentation: Hashable, Identifiable {
+        case regular
+        case dictationPractice
+
+        var id: Self { self }
+    }
+    // Carry the mode in the presentation itself. Separate Boolean state can
+    // open the sheet with the previous mode on its first presentation.
+    @State private var quickThoughtPresentation: QuickThoughtPresentation?
     @State private var pendingFirstCaptureChoice: FirstCaptureChoice?
     let quickThoughts: QuickThoughtStore?
     let quickThoughtDictation: DictationController?
@@ -329,14 +336,14 @@ public struct HarcWindowRootView: View {
                 dismiss: { bridge.showsFirstCaptureGuide = false }
             )
         }
-        .sheet(isPresented: $showQuickThoughts) {
+        .sheet(item: $quickThoughtPresentation) { presentation in
             if let quickThoughts, let quickThoughtDictation {
                 QuickThoughtsView(
                     store: quickThoughts,
                     dictation: quickThoughtDictation,
                     dictationState: quickThoughtDictation.state,
                     recordingState: recordingState,
-                    isDictationPractice: quickThoughtIsPractice
+                    isDictationPractice: presentation == .dictationPractice
                 )
             }
         }
@@ -470,8 +477,7 @@ public struct HarcWindowRootView: View {
                   !bridge.recordingStopInFlight, bridge.selectedMicrophoneAvailable else { return }
             bridge.onStartRecording()
         case .quickThought, .dictation:
-            quickThoughtIsPractice = choice == .dictation
-            showQuickThoughts = true
+            quickThoughtPresentation = choice == .dictation ? .dictationPractice : .regular
         case .setup:
             bridge.onOpenActivity()
         case nil:
@@ -506,8 +512,7 @@ public struct HarcWindowRootView: View {
             ToolbarItemGroup {
                 if quickThoughts != nil, quickThoughtDictation != nil {
                     Button("Quick Thoughts", systemImage: "text.bubble") {
-                        quickThoughtIsPractice = false
-                        showQuickThoughts = true
+                        quickThoughtPresentation = .regular
                     }
                     .help("Open Quick Thoughts")
                     .accessibilityIdentifier("libraryQuickThoughts")

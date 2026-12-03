@@ -59,12 +59,24 @@ final class HarcAppUITests: XCTestCase {
         }
         XCTAssertTrue(practice.isHittable)
         practice.click()
-        XCTAssertTrue(app.staticTexts["harc.dictationPractice.instructions"].waitForExistence(timeout: 10))
+        let instructions = app.staticTexts["harc.dictationPractice.instructions"]
+        XCTAssertTrue(instructions.waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["Speak"].isEnabled)
         XCTAssertFalse(app.buttons["Stop and Add"].exists, "Opening practice must not request the microphone")
         XCTAssertFalse(app.staticTexts["Recording"].exists)
+        let practiceShot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        practiceShot.name = "Mac-dictation-practice"
+        practiceShot.lifetime = .keepAlways
+        add(practiceShot)
         app.buttons["Done"].click()
+        XCTAssertTrue(app.buttons["Done"].waitForNonExistence(timeout: 10))
         XCTAssertTrue(entry.waitForExistence(timeout: 10))
+        app.buttons["libraryQuickThoughts"].click()
+        XCTAssertTrue(app.buttons["Speak"].waitForExistence(timeout: 10))
+        XCTAssertFalse(instructions.exists,
+                       "The ordinary toolbar action must leave practice mode")
+        app.buttons["Done"].click()
+        XCTAssertTrue(app.buttons["Done"].waitForNonExistence(timeout: 10))
     }
 
     func testProjectConnectionsExplicitSingleSourceConsent() throws {
