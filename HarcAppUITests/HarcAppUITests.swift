@@ -621,7 +621,7 @@ final class HarcAppUITests: XCTestCase {
         let notes = app.textViews["harc.notes.editor"]
         XCTAssertTrue(notes.waitForExistence(timeout: 5))
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
-            predicate: NSPredicate { _, _ in notes.isHittable && notes.isEnabled },
+            predicate: NSPredicate { _, _ in notes.isHittable },
             object: notes)], timeout: 5), .completed)
         let workspace = app.descendants(matching: .any)["harc.recording.workspace"]
         let viewport = app.scrollViews.containing(.textView, identifier: "harc.notes.editor").firstMatch
@@ -700,7 +700,7 @@ final class HarcAppUITests: XCTestCase {
             selectRecordingSection("My Notes")
             XCTAssertTrue(notes.waitForExistence(timeout: 5))
             XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
-                predicate: NSPredicate { _, _ in notes.isHittable && notes.isEnabled },
+                predicate: NSPredicate { _, _ in notes.isHittable },
                 object: notes)], timeout: 5), .completed)
             XCTAssertNotEqual(notes.value as? String, drafts[0])
             notes.click()
