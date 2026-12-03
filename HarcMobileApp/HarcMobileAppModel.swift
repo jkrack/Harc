@@ -173,6 +173,7 @@ final class HarcMobileAppModel {
         guard !bootstrapCompleted else { return }
         bootstrapCompleted = true
         do {
+            synchronizeLibraryCacheAvailability()
             guard UIApplication.shared.isProtectedDataAvailable else {
                 readiness = .protectedDataUnavailable
                 return
@@ -238,6 +239,9 @@ final class HarcMobileAppModel {
                 rootDirectory: root,
                 installationDeviceID: identity.deviceID
             )
+            // Identity resolution can suspend across an unlock or background
+            // transition. Resample UIKit synchronously before opening SQLite.
+            synchronizeLibraryCacheAvailability()
             let libraryCache = try protectedLibraryCache.makeCache(rootDirectory: root)
 #if DEBUG
             // Metadata-only navigation fixture, restricted to a freshly reset,
@@ -399,6 +403,15 @@ final class HarcMobileAppModel {
         await bootstrap()
     }
 
+    private func synchronizeLibraryCacheAvailability() {
+        let available = UIApplication.shared.isProtectedDataAvailable
+        if UIApplication.shared.applicationState == .active {
+            protectedLibraryCache.resumeForForeground(protectedDataAvailable: available)
+        } else {
+            protectedLibraryCache.updateProtectedDataAvailability(available)
+        }
+    }
+
     func applicationDidBecomeActive() {
         guard UIApplication.shared.applicationState == .active else { return }
         let available = UIApplication.shared.isProtectedDataAvailable
@@ -408,6 +421,9 @@ final class HarcMobileAppModel {
         transferCoordinator?.reconcileBackgroundUploads()
         libraryCoordinator?.setForeground(available)
         if available { hostHealthCoordinator?.startMonitoring() }
+        if available, readiness == .protectedDataUnavailable {
+            Task { await retryAfterProtectedDataBecomesAvailable() }
+        }
     }
 
     func applicationWillResignActive() {

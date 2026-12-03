@@ -88,6 +88,34 @@ struct HarcMobileProtectedLibraryCacheTests {
         }
     }
 
+    @Test("current bootstrap availability repairs an early snapshot without reopening a background cache",
+          arguments: [false, true])
+    func refreshesEarlyStartupAvailability(foreground: Bool) throws {
+        try withRoot { root in
+            let lifetime = HarcMobileProtectedLibraryCache(
+                protectedDataAvailable: false, isForeground: foreground,
+                notifications: NotificationCenter()
+            )
+            #expect(throws: ClientStoreError.protectedDataUnavailable) {
+                try lifetime.makeCache(rootDirectory: root)
+            }
+            // No unlock notification was observed between initialization and
+            // bootstrap's current UIKit sample.
+            lifetime.updateProtectedDataAvailability(true)
+            let cache = try lifetime.makeCache(rootDirectory: root)
+            #expect(lifetime.isCacheAccessAvailable == foreground)
+            if foreground {
+                #expect(try cache.state() == nil)
+            } else {
+                #expect(throws: ClientStoreError.protectedDataUnavailable) { try cache.state() }
+                lifetime.resumeForForeground(protectedDataAvailable: true)
+                #expect(try cache.state() == nil)
+            }
+            lifetime.updateProtectedDataAvailability(false)
+            #expect(throws: ClientStoreError.protectedDataUnavailable) { try cache.state() }
+        }
+    }
+
     private func withRoot(_ body: (URL) throws -> Void) throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("protected-cache-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }

@@ -71,16 +71,24 @@ final class HarcMobileProtectedLibraryCache: @unchecked Sendable {
     }
 
     func protectedDataWillBecomeUnavailable() {
-        lock.withLock {
-            availability.set(false)
-            cache?.suspendProtectedDataAccess()
-        }
+        updateProtectedDataAvailability(false)
     }
 
     func protectedDataDidBecomeAvailable() {
+        updateProtectedDataAvailability(true)
+    }
+
+    /// Bootstrap can begin after UIKit changed availability but before this
+    /// owner observed an unlock. Accept a freshly sampled current value, while
+    /// retaining the separate foreground gate established by lifecycle events.
+    func updateProtectedDataAvailability(_ available: Bool) {
         lock.withLock {
-            availability.set(true)
-            if isForeground { cache?.resumeProtectedDataAccess() }
+            availability.set(available)
+            if available && isForeground {
+                cache?.resumeProtectedDataAccess()
+            } else {
+                cache?.suspendProtectedDataAccess()
+            }
         }
     }
 

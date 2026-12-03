@@ -45,3 +45,23 @@ archive or physical lock-state qualification. Full exact-source hosted CI,
 archive/signature preflight, Apple processing, and the real iPhone lock/unlock
 regression remain release follow-up checks. Public App Store qualification
 remains NO-GO under the current candidate gap register.
+
+## Startup availability correction
+
+The first hosted iOS 26.5 UI run exposed a startup-state regression: app
+accessibility snapshots remained on the protected-data-unavailable screen even
+though the simulator was running unlocked. Bootstrap now samples current UIKit
+availability and foreground state before work and again after asynchronous
+identity resolution. A current active event retries a bootstrap that was
+blocked earlier. This does not replay a delayed unlock notification or reopen
+an inactive cache.
+
+The complete production mobile selection then passed locally on the warmed
+iPhone 17 / iOS 27.0 simulator: 156 app and UI tests, zero failures or skips.
+The result-tree gate verified all production-required cases and the new
+parameterized early-startup-availability case. This included the cached Library
+navigation case that failed in the earlier local diagnostic. All 243 tooling
+regressions also passed. Logs and results retain the `startup-fix-` prefix in
+the local evidence directory above. These are unsealed development observations;
+the updated pushed source still requires hosted validation, a fresh signed
+archive, and real iPhone lock/unlock testing.
