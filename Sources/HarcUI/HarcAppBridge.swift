@@ -24,6 +24,9 @@ public final class HarcAppBridge: ObservableObject {
 
     @Published public var frontmostAppName: String? = nil
     @Published public var frontmostPasteDenied: Bool = false
+    /// Retained across Library creation so the welcome handoff cannot be lost
+    /// to window timing. Showing or dismissing the guide never starts capture.
+    @Published public var showsFirstCaptureGuide = false
     /// Meter pulses must not invalidate the Library's broad bridge observer.
     /// Only the small recording surfaces observe this nested object.
     public let recordingMeters = RecordingMeterState()
@@ -176,6 +179,8 @@ public final class HarcAppBridge: ObservableObject {
     @Published public var remoteRelayAuthorizationInProgress: Bool = false
 
     public var onStartStop: () -> Void = {}
+    /// For delayed start handoffs. Must never toggle a newer capture off.
+    public var onStartRecording: () -> Void = {}
     /// Stop from the recording island. Kept separate from the general toggle
     /// so the app can publish saving feedback synchronously with the click,
     /// before the asynchronous capture-finalization pipeline begins.

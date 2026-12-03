@@ -8,6 +8,22 @@ import UIKit
 
 @MainActor
 final class HarcMobileCaptureExperienceTests: XCTestCase {
+    func testFirstCaptureGuideDoesNotMislabelExistingOrUnrecoverableAudioAsEmpty() {
+        func offer(idle: Bool = true, count: Int = 0, recovered: Int = 0,
+                   listingError: Bool = false, rejectedMetadata: Bool = false) -> Bool {
+            HarcMobileRecordingGuideView.shouldOffer(
+                isIdle: idle, localRecordingCount: count, recoveredCount: recovered,
+                hasListingError: listingError, hasRejectedMetadata: rejectedMetadata
+            )
+        }
+        XCTAssertTrue(offer()) // No pairing, network or speech-model prerequisite.
+        XCTAssertFalse(offer(idle: false))
+        XCTAssertFalse(offer(count: 1))
+        XCTAssertFalse(offer(recovered: 1))
+        XCTAssertFalse(offer(listingError: true))
+        XCTAssertFalse(offer(rejectedMetadata: true))
+    }
+
     func testCaptureFeedbackWaitsForDurableTerminalState() {
         let id = UUID()
         let active: [HarcMobileCaptureCoordinator.State] = [

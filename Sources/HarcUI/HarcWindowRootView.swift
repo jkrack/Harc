@@ -40,6 +40,8 @@ public struct HarcWindowRootView: View {
     let canReviewProjects: @MainActor () -> Bool
     @State private var showProjectReview = false
     @State private var showQuickThoughts = false
+    @State private var quickThoughtIsPractice = false
+    @State private var pendingFirstCaptureChoice: FirstCaptureChoice?
     let quickThoughts: QuickThoughtStore?
     let quickThoughtDictation: DictationController?
     @State private var projectReviewNavigation = UUID()
@@ -310,13 +312,30 @@ public struct HarcWindowRootView: View {
         } message: { rec in
             Text("\u{201C}\(rec.displayTitle)\u{201D} will be removed from the library and the audio + transcript files will be deleted from disk.")
         }
+        .sheet(isPresented: $bridge.showsFirstCaptureGuide, onDismiss: finishFirstCaptureChoice) {
+            FirstCaptureGuideView(
+                canStartRecording: !recordingState.isActiveOrPreparing
+                    && !bridge.recordingStopInFlight && bridge.selectedMicrophoneAvailable,
+                offersThoughts: quickThoughts != nil && quickThoughtDictation != nil,
+                choose: { choice in
+                    pendingFirstCaptureChoice = choice
+                    bridge.showsFirstCaptureGuide = false
+                },
+                openSetup: {
+                    pendingFirstCaptureChoice = .setup
+                    bridge.showsFirstCaptureGuide = false
+                },
+                dismiss: { bridge.showsFirstCaptureGuide = false }
+            )
+        }
         .sheet(isPresented: $showQuickThoughts) {
             if let quickThoughts, let quickThoughtDictation {
                 QuickThoughtsView(
                     store: quickThoughts,
                     dictation: quickThoughtDictation,
                     dictationState: quickThoughtDictation.state,
-                    recordingState: recordingState
+                    recordingState: recordingState,
+                    isDictationPractice: quickThoughtIsPractice
                 )
             }
         }
@@ -439,6 +458,26 @@ public struct HarcWindowRootView: View {
         peopleVM.stop()
     }
 
+    private func finishFirstCaptureChoice() {
+        let choice = pendingFirstCaptureChoice
+        pendingFirstCaptureChoice = nil
+        switch choice {
+        case .recording:
+            // A shortcut can start capture while the sheet is dismissing.
+            // Never let a queued start become a toggle that stops that capture.
+            guard !recordingState.isActiveOrPreparing,
+                  !bridge.recordingStopInFlight, bridge.selectedMicrophoneAvailable else { return }
+            bridge.onStartRecording()
+        case .quickThought, .dictation:
+            quickThoughtIsPractice = choice == .dictation
+            showQuickThoughts = true
+        case .setup:
+            bridge.onOpenActivity()
+        case nil:
+            break
+        }
+    }
+
     @ViewBuilder
     var split: some View {
         NavigationSplitView {
@@ -466,6 +505,7 @@ public struct HarcWindowRootView: View {
             ToolbarItemGroup {
                 if quickThoughts != nil, quickThoughtDictation != nil {
                     Button("Quick Thoughts", systemImage: "text.bubble") {
+                        quickThoughtIsPractice = false
                         showQuickThoughts = true
                     }
                     .help("Open Quick Thoughts")

@@ -17,6 +17,7 @@ struct HarcMobileRootView: View {
     @State private var selectedTab: RootTab = .record
     @State private var showsLocalRecordings = false
     @State private var showsSetupAndSync = false
+    @State private var showsRecordingGuide = false
     @State private var captureAccessoryStartedAt: Date?
     @State private var libraryQuery = ""
     @State private var libraryDay: Date?
@@ -139,6 +140,17 @@ struct HarcMobileRootView: View {
         }
         .sheet(isPresented: $showsSetupAndSync) {
             HarcMobileSetupAndSyncView()
+        }
+        .sheet(isPresented: $showsRecordingGuide) {
+            NavigationStack {
+                HarcMobileRecordingGuideView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showsRecordingGuide = false }
+                                .accessibilityIdentifier("harc.mobile.firstCapture.done")
+                        }
+                    }
+            }
         }
     }
 
@@ -626,6 +638,30 @@ struct HarcMobileRootView: View {
                             stop: { coordinator.stop() },
                             reset: { coordinator.resetTerminalState() }
                         )
+
+                        if let transfer = model.transferCoordinator,
+                           HarcMobileRecordingGuideView.shouldOffer(
+                            isIdle: coordinator.state == .idle,
+                            localRecordingCount: transfer.localRecordings.count,
+                            recoveredCount: recovered,
+                            hasListingError: transfer.localRecordingsError != nil,
+                            hasRejectedMetadata: !model.rejectedCaptureMetadataFiles.isEmpty
+                           ) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Your first recording").font(.headline)
+                                Text("Record a few sentences, stop, then play back the saved audio. You can record without pairing a Mac.")
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Button("Recording guide", systemImage: "questionmark.circle") {
+                                    showsRecordingGuide = true
+                                }
+                                .accessibilityIdentifier("harc.mobile.firstCapture.open")
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(16)
+                            .background(HarcTideStyle.cardFill, in: RoundedRectangle(cornerRadius: 18))
+                            .padding(.top, 20)
+                        }
 
                         if recovered > 0 {
                             Label(

@@ -381,6 +381,7 @@ jobs:
             --require-test HarcAppUITests/HarcAppUITests/testPlaybackControlsSeekAndPauseLight \
             --require-test HarcAppUITests/HarcAppUITests/testTranscriptEditingPreservesSpecialCharactersAcrossRelaunch \
             --require-test HarcAppUITests/HarcAppUITests/testRecordStopPersistsGoldenTranscriptAcrossRelaunch \
+            --require-test HarcAppUITests/HarcAppUITests/testFirstCaptureGuideDismissalAndDictationPractice \
             --output build/validation/macos-execution-gate.json
 
       - name: Verify embedded helpers

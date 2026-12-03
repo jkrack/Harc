@@ -131,12 +131,17 @@ extension HarcWindowRootView {
                         inspectorContent(recording: recording)
                     }
             } else {
-                ContentUnavailableView(
-                    libraryVM.recordings.isEmpty ? "Ready for your first recording" : "Choose a recording",
-                    systemImage: "waveform",
-                    description: Text(libraryVM.recordings.isEmpty
-                                      ? emptyStateSubtitle : "Pick a person or recording from the sidebar.")
-                )
+                ContentUnavailableView {
+                    Label(libraryVM.recordings.isEmpty ? "Ready for your first recording" : "Choose a recording", systemImage: "waveform")
+                } description: {
+                    Text(libraryVM.recordings.isEmpty
+                         ? emptyStateSubtitle : "Pick a person or recording from the sidebar.")
+                } actions: {
+                    Button("First Capture Guide", systemImage: "sparkles") {
+                        bridge.showsFirstCaptureGuide = true
+                    }
+                    .accessibilityIdentifier("harc.library.firstCapture")
+                }
             }
         }
     }

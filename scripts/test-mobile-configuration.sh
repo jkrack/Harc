@@ -31,6 +31,7 @@ TEST_OPTIONS=("${XCODE_OPTIONS[@]}" \
   -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
   -only-testing:HarcMobileAppTests/HarcMobileConfigurationTests \
   -only-testing:HarcMobileAppTests/HarcMobileCaptureExperienceTests \
+  -only-testing:HarcMobileUITests/HarcMobileReleaseReadinessUITests/testFirstCaptureGuideIsOptionalAndReopensFromSetup \
   -only-testing:HarcMobileAppTests/HarcMobileCapturePipelineTests \
   -only-testing:HarcMobileAppTests/HarcMobileSyncStatusPresentationTests \
   -only-testing:HarcMobileAppTests/HarcMobileLocalLibraryTests \
@@ -94,6 +95,8 @@ python3 scripts/check-xcode-test-results.py \
   --require-test HarcMobileAppTests/HarcMobileLibraryRefreshPresentationTests/repeatedFullResyncIsBounded \
   --require-test HarcMobileAppTests/HarcMobileAudioEnvelopeTests/testCanonicalPlaybackPreservesRPCStatusWithoutTransportCause \
   --require-bundle HarcMobileAppTests \
+  --require-test HarcMobileAppTests/HarcMobileCaptureExperienceTests/testFirstCaptureGuideDoesNotMislabelExistingOrUnrecoverableAudioAsEmpty \
+  --require-test HarcMobileUITests/HarcMobileReleaseReadinessUITests/testFirstCaptureGuideIsOptionalAndReopensFromSetup \
   --require-bundle HarcMobileUITests \
   --require-test HarcMobileUITests/HarcMobileReleaseReadinessUITests/testRefreshStatusProbePreservesPredicateAndRedactsLabels \
   --require-test HarcMobileUITests/HarcMobileReleaseReadinessUITests/testRecordEmptyTodayRemainsNavigableAtLargestText \

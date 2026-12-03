@@ -747,6 +747,11 @@ physical microphone, storage protection, or endurance behavior.
 For isolated local Mac testing, `HARC_MAC_DIAGNOSTIC_SUFFIX=.TideDiagnostic`
 gives the app a separate bundle identity; keep `HARC_UI_TESTING=1` and temporary
 test roots as well. A separate bundle ID alone does not isolate library data.
+Fixture roots and bundle IDs also do not isolate system-wide keyboard or mouse
+input. Run input-synthesizing UI suites in hosted CI or an explicitly reserved
+isolated desktop, never on the owner's actively used desktop. If test input
+reaches another app, stop the runner immediately and preserve the attempt as
+failed or interrupted; do not retry on that shared session.
 In DEBUG UI tests, `RecordingDestination` resolves capture and recovery cache
 paths under the same test root (`RecordingCache`), including the process-specific
 fallback when the explicit root is absent. Never scan the normal recording cache

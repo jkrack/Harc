@@ -8,6 +8,7 @@ struct QuickThoughtsView: View {
     let dictation: DictationController
     @ObservedObject var dictationState: DictationState
     @ObservedObject var recordingState: RecordingState
+    var isDictationPractice = false
 
     @Environment(\.dismiss) private var dismiss
     @FocusState private var editorFocused: Bool
@@ -26,7 +27,7 @@ struct QuickThoughtsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: HarcSpacing.md) {
             HStack {
-                Text("Quick Thoughts").font(.harcTitle)
+                Text(isDictationPractice ? "Try Dictation" : "Quick Thoughts").font(.harcTitle)
                 Spacer()
                 Button("New Thought", systemImage: "square.and.pencil") {
                     store.flush()
@@ -40,6 +41,14 @@ struct QuickThoughtsView: View {
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(speaking)
+            }
+
+            if isDictationPractice {
+                Text("Choose Speak, say a sentence, then Stop and Add. Review the text and choose Copy. Your practice is saved in Quick Thoughts; nothing is pasted into another app.")
+                    .font(.harcCaption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("harc.dictationPractice.instructions")
             }
 
             if let loadError = store.loadError {
@@ -82,8 +91,8 @@ struct QuickThoughtsView: View {
         .interactiveDismissDisabled(speaking || store.hasUnsavedChanges)
         .onAppear {
             if store.loadError == nil {
-                selection = store.thoughts.first?.id ?? store.newThought()
-                editorFocused = store.thoughts.first?.hasContent == false
+                selection = isDictationPractice ? store.newThought() : (store.thoughts.first?.id ?? store.newThought())
+                editorFocused = selected?.hasContent == false
             }
         }
         .onChange(of: selection) { _, _ in

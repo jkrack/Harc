@@ -59,6 +59,13 @@ struct HarcMobileSetupAndSyncView: View {
 
                 Section("This iPhone") {
                     NavigationLink {
+                        HarcMobileRecordingGuideView()
+                    } label: {
+                        Label("Recording guide", systemImage: "questionmark.circle")
+                    }
+                    .accessibilityIdentifier("harc.mobile.firstCapture.setupLink")
+
+                    NavigationLink {
                         HarcMobileLocalRecordingsView()
                     } label: {
                         Label {

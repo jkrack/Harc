@@ -161,7 +161,7 @@ struct WelcomeSetupSection: View {
         .onAppear { model.refreshPermissions() }
     }
 
-    // MARK: Speech model (required, automatic)
+    // MARK: Speech processing (separate from durable capture)
 
     private var speechModelRow: some View {
         setupRow(

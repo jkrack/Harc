@@ -33,6 +33,40 @@ final class HarcAppUITests: XCTestCase {
         rootURL = nil
     }
 
+    func testFirstCaptureGuideDismissalAndDictationPractice() {
+        app.launchEnvironment["HARC_UI_TEST_LIBRARY_STATE"] = "empty"
+        app.launchEnvironment["HARC_UI_TEST_FAKE_RECORDING"] = "1"
+        app.launch()
+        app.activate()
+        let entry = app.buttons["harc.library.firstCapture"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 60))
+        XCTAssertTrue(entry.isHittable)
+        entry.click()
+        let done = app.buttons["harc.firstCapture.done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "Mac-first-capture-guide"
+        shot.lifetime = .keepAlways
+        add(shot)
+        done.click()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["Recording"].exists, "Dismissing guidance must not start capture")
+        entry.click()
+        let practice = app.buttons["harc.firstCapture.dictation"]
+        XCTAssertTrue(practice.waitForExistence(timeout: 10))
+        for _ in 0..<4 where !practice.isHittable {
+            app.scrollViews["harc.firstCapture.content"].scroll(byDeltaX: 0, deltaY: -240)
+        }
+        XCTAssertTrue(practice.isHittable)
+        practice.click()
+        XCTAssertTrue(app.staticTexts["harc.dictationPractice.instructions"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Speak"].isEnabled)
+        XCTAssertFalse(app.buttons["Stop and Add"].exists, "Opening practice must not request the microphone")
+        XCTAssertFalse(app.staticTexts["Recording"].exists)
+        app.buttons["Done"].click()
+        XCTAssertTrue(entry.waitForExistence(timeout: 10))
+    }
+
     func testProjectConnectionsExplicitSingleSourceConsent() throws {
         app.launchEnvironment["HARC_UI_TEST_PROJECT_REVIEW"] = "host"
         app.launch()
@@ -743,7 +777,13 @@ final class HarcAppUITests: XCTestCase {
 
         let recordButton = app.buttons["harc.library.capture.recordButton"]
         XCTAssertTrue(recordButton.waitForExistence(timeout: 8), app.debugDescription)
-        recordButton.click()
+        let guide = app.buttons["harc.library.firstCapture"]
+        XCTAssertTrue(guide.waitForExistence(timeout: 8))
+        guide.click()
+        let start = app.buttons["harc.firstCapture.recording"]
+        XCTAssertTrue(start.waitForExistence(timeout: 8))
+        XCTAssertTrue(start.isEnabled)
+        start.click()
         XCTAssertTrue(app.staticTexts["Recording"].waitForExistence(timeout: 4), app.debugDescription)
         XCTAssertTrue(app.buttons["harc.library.capture.recordButton"].waitForExistence(timeout: 4), app.debugDescription)
 
