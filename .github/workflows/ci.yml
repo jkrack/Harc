@@ -380,6 +380,9 @@ jobs:
             --require-test HarcAppUITests/HarcAppUITests/testPlaybackControlsSeekAndPause \
             --require-test HarcAppUITests/HarcAppUITests/testPlaybackControlsSeekAndPauseLight \
             --require-test HarcAppUITests/HarcAppUITests/testTranscriptEditingPreservesSpecialCharactersAcrossRelaunch \
+            --require-test HarcAppUITests/HarcAppUITests/testRecordingSectionsPreserveNotesAcrossNavigationAndRelaunch \
+            --require-test HarcAppUITests/HarcAppUITests/testRecordingNotesStayBoundWhenSwitchingRecordings \
+            --require-test HarcAppUITests/HarcAppUITests/testUndoAfterAutosaveRestoresPersistedTranscript \
             --require-test HarcAppUITests/HarcAppUITests/testRecordStopPersistsGoldenTranscriptAcrossRelaunch \
             --output build/validation/macos-execution-gate.json
 

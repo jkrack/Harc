@@ -10,6 +10,7 @@ import AppKit
 /// background attribute to an arbitrary range (find match, playback word
 /// highlight) and report clicked character offsets for click-to-seek.
 public struct TranscriptDetailEditor: NSViewRepresentable {
+    @Environment(\.isEnabled) private var isEnabled
     @Binding public var text: String
     public let highlightRange: NSRange?
     public let onCommandClick: (Int) -> Void
@@ -44,7 +45,8 @@ public struct TranscriptDetailEditor: NSViewRepresentable {
         textView.setAccessibilityIdentifier("harc.transcript.editor")
         textView.setAccessibilityLabel("Transcript")
         textView.setAccessibilityHelp("Click a timed word or speaker turn to seek. Text remains editable.")
-        textView.isEditable = true
+        textView.isEditable = isEnabled
+        textView.isSelectable = isEnabled
         textView.isRichText = false
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
@@ -81,6 +83,11 @@ public struct TranscriptDetailEditor: NSViewRepresentable {
     public func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let textView = scrollView.documentView as? NSTextView else { return }
+        textView.isEditable = isEnabled
+        textView.isSelectable = isEnabled
+        if !isEnabled, textView.window?.firstResponder === textView {
+            _ = textView.window?.makeFirstResponder(nil)
+        }
         if textView.string != text {
             let selected = textView.selectedRanges
             textView.string = text

@@ -244,6 +244,7 @@ public struct SummaryCardView: View {
                 Text(markdown: recording.summaryMarkdown ?? "")
                     .font(.harcBody)
                     .foregroundStyle(Color.primary)
+                    .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                 if showActionItems, let items = parsedActionItems, !items.isEmpty {
                     actionItemsLabel

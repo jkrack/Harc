@@ -116,7 +116,7 @@ public struct HarcWindowRootView: View {
     @State var speakerBoundaries: [Int] = []
     @State var titleDraft: String = ""
     @State var librarySearchFocusToken = 0
-    @State var showTideNotes = false
+    @State var recordingDetailSection: RecordingDetailSection = .transcript
     @State var showTideActions = false
     /// The one playback transport for the pane — the transcript's
     /// ⌘-click-to-seek and word highlight drive the same clock the waveform
@@ -281,6 +281,7 @@ public struct HarcWindowRootView: View {
         .onDisappear(perform: handleDisappear)
         .onChange(of: selection) { old, _ in
             flushPendingDetailEdits(previousSelection: old)
+            recordingDetailSection = .transcript
             persistNavigationSnapshot()
             resolvedSpeakerLabels = [:]
             resolvedSpeakerLabelRecordingID = nil
