@@ -14,6 +14,18 @@
     <description>Local speech-to-text for macOS — meeting capture and dictation.</description>
     <language>en</language>
     <item>
+      <title>Harc v0.14.24</title>
+      <link>https://github.com/jkrack/Harc/releases/tag/v0.14.24</link>
+      <sparkle:version>81</sparkle:version>
+      <sparkle:shortVersionString>0.14.24</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <pubDate>Thu, 03 Dec 2026 03:36:34 +0000</pubDate>
+      <enclosure
+        url="https://github.com/jkrack/Harc/releases/download/v0.14.24/Harc-local.dmg"
+        sparkle:edSignature="yh3Qcp3FOqHconx+5kQNzpJ0Js3vSdwiXS0MB0bBkZrH6GsjFfdSM3YgMUd5uQ/o65IGNuv2BlohWozX9wibBw==" length="52508833"
+        type="application/octet-stream"/>
+    </item>
+    <item>
       <title>Harc v0.14.22</title>
       <link>https://github.com/jkrack/Harc/releases/tag/v0.14.22</link>
       <sparkle:version>77</sparkle:version>
