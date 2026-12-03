@@ -299,6 +299,8 @@ extension HarcWindowRootView {
                     )
                 }
             }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("harc.recording.workspace")
         }
         .navigationTitle(recording.displayTitle)
         .background(transcriptKeyboardShortcuts())

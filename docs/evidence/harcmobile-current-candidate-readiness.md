@@ -1,12 +1,12 @@
 # HarcMobile current-candidate readiness
 
-**Updated:** 2026-11-30
-**Candidate configuration:** HarcMobile 0.14.24 (81), iOS 26+, iPhone only
+**Updated:** 2026-12-02
+**Candidate configuration:** HarcMobile 0.14.25 (82), iOS 26+, iPhone only
 **Decision:** NO-GO for App Store submission; candidate identification is not qualification.
 **Sealed phone release source:** Not selected. Archive identity, executable digest, CDHash,
 provisioning profile, and exact-build qualification manifests are unrecorded.
 
-Version 0.14.24 (81) is provisional source preparation. Verify that build 81
+Version 0.14.25 (82) is provisional source preparation. Verify that build 82
 has not been used in App Store Connect before creating or uploading a signed
 candidate; if it has, allocate an unused build and repeat the exact-source
 checks. Build 79 was used by earlier, different release inputs. No earlier
@@ -16,6 +16,11 @@ This is the active candidate and gap register. Update its configuration when
 source version/build changes, then attach evidence scoped to the exact pushed
 candidate commit. A matching version line lets repository preflight identify
 what is being prepared; it does not transfer old passes or close external gates.
+
+The shared source configuration advanced from 0.14.24 (81) on December 2 for
+Mac Sparkle preparation. No 0.14.25 phone artifact is selected, submitted or
+qualified by that Mac release. Dated phone evidence below keeps its original
+version, source and artifact identity.
 
 Source preparation inputs were refreshed on 2026-10-23 to match the shared
 `project.yml` configuration, 0.14.19 (74). This identifies preparation inputs only:
@@ -381,7 +386,7 @@ logs, result bundles, hardware/OS identity, and artifact digests together.
 
 | Gate | Current status | Required closure |
 | --- | --- | --- |
-| Candidate version/build identification | Identified only | Match source 0.14.24 (81); verify build uniqueness in App Store Connect before signing and retain exact source and artifact receipts. No 0.14.24 phone artifact is selected or qualified; earlier evidence retains its original identity. |
+| Candidate version/build identification | Identified only | Match source 0.14.25 (82); verify build uniqueness in App Store Connect before signing and retain exact source and artifact receipts. No 0.14.25 phone artifact is selected or qualified; earlier evidence retains its original identity. |
 | Repository input preflight | Source inputs and public URLs passed during preparation | `xcodegen generate` and source/public-URL preflight passed in the isolated readiness checkout. Repeat on the clean committed candidate and retain its exit status. This does not close the gates below. |
 | Packaged iPhone configuration/privacy assertions | Local simulator diagnostic pass, 2026-10-19 | 71 logical tests passed with zero failures or skips on iOS 27.0: 57 XCTest app cases, 12 Swift Testing cases, and two UI cases. App source was `3224c78` with the SSD test harness being edited; this is not sealed release evidence. Repeat on the sealed release artifact. |
 | Package, Mac app, embedded helpers | Historical PR #136 exact-head CI pass | Run `39177518324` passed package/protocol/relay validation, the Mac app/UI regression, helpers and mobile configuration at the tree merged as `3afdccf`. Repeat affected gates on the current candidate and retain exact release-artifact identity. Keep Mac distribution on Sparkle. |

@@ -621,7 +621,17 @@ final class HarcAppUITests: XCTestCase {
         let notes = app.textViews["harc.notes.editor"]
         XCTAssertTrue(notes.waitForExistence(timeout: 5))
         XCTAssertTrue(notes.isHittable)
-        XCTAssertGreaterThan(notes.frame.height, 150, "Notes should use the available detail height")
+        let workspace = app.otherElements["harc.recording.workspace"]
+        let viewport = app.scrollViews.containing(.textView, identifier: "harc.notes.editor").firstMatch
+        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
+        XCTAssertTrue(viewport.waitForExistence(timeout: 5))
+        // The hosted 1024x768 window has only a 120-point notes viewport
+        // below playback. Check that it fills its workspace rather than
+        // imposing a minimum larger than the available window height.
+        XCTAssertGreaterThan(viewport.frame.height, 40)
+        XCTAssertGreaterThanOrEqual(viewport.frame.height, workspace.frame.height - 72,
+                                   "Notes should fill the workspace after its header and padding")
+        XCTAssertLessThanOrEqual(workspace.frame.maxY - viewport.frame.maxY, 40)
         let draft = "Check revised pricing.\nKeep **my notes** separate from the transcript."
         notes.click()
         app.typeText(draft)
