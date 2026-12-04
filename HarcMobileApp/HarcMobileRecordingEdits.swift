@@ -142,12 +142,20 @@ final class HarcMobileRecordingEdits {
         if !isReady {
             do {
                 let loaded = try await files.loadAll()
-                for entry in loaded {
-                    entries[entry.reference] = entry; saved[entry.reference] = entry
-                    statuses[entry.reference] = entry.needsSync ? .waitingForMac : (entry.binding == nil ? .savedOnPhone : .synced)
+                // Bootstrap and a foreground event may both await restoration.
+                // Only the first completion can install its snapshot; later
+                // completions must preserve any typing since the editor opened.
+                if !isReady {
+                    for entry in loaded {
+                        entries[entry.reference] = entry; saved[entry.reference] = entry
+                        statuses[entry.reference] = entry.needsSync ? .waitingForMac : (entry.binding == nil ? .savedOnPhone : .synced)
+                    }
+                    isReady = true; restoreError = false
                 }
-                isReady = true; restoreError = false
-            } catch { restoreError = true; return }
+            } catch {
+                if !isReady { restoreError = true }
+                return
+            }
         }
         persistPending()
         synchronize()
