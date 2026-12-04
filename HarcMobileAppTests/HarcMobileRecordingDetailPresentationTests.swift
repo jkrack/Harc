@@ -598,6 +598,57 @@ final class HarcMobileRecordingDetailPresentationTests: XCTestCase {
         edits.setForeground(false)
     }
 
+    @MainActor
+    func testPinAcknowledgementKeepsPhoneOverrideUntilLibraryCacheCatchesUp() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = HarcMobileRecordingEditFiles(root: root)
+        let summary = try hostRecording(origin: localRecording().originID)
+        let reference = HarcMobileRecordingReference.origin(try XCTUnwrap(summary.originID))
+        let host = RecordingEditHostFixture(summary: summary)
+        host.applyImmediately = true; host.hidePinFromCache = true
+        let edits = HarcMobileRecordingEdits(files: files)
+        await edits.start(coordinator: host, foreground: true)
+        edits.setPinned(true, for: reference)
+        try await waitUntil { host.pinValues == [true] }
+        await edits.flushNotes()
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertFalse(try XCTUnwrap(host.recordings.first).pinned)
+        XCTAssertTrue(edits.isPinned(reference, hostValue: false))
+        XCTAssertTrue(edits.entries[reference]?.pinPending == true)
+        edits.setForeground(false)
+        let restored = HarcMobileRecordingEdits(files: files)
+        await restored.start(coordinator: host, foreground: true)
+        XCTAssertTrue(restored.isPinned(reference, hostValue: false))
+        host.revealServerSnapshot()
+        restored.synchronize()
+        try await waitUntil { restored.entries[reference]?.pinPending == false }
+        XCTAssertTrue(restored.isPinned(reference, hostValue: try XCTUnwrap(host.recordings.first).pinned))
+        XCTAssertEqual(host.pinValues, [true])
+        restored.setForeground(false)
+    }
+
+    @MainActor
+    func testSettledPinDoesNotOverwriteLaterMacChange() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let summary = try hostRecording(origin: localRecording().originID)
+        let reference = HarcMobileRecordingReference.origin(try XCTUnwrap(summary.originID))
+        let host = RecordingEditHostFixture(summary: summary)
+        host.applyImmediately = true; host.hidePinFromCache = true
+        let edits = HarcMobileRecordingEdits(files: .init(root: root))
+        await edits.start(coordinator: host, foreground: true)
+        edits.setPinned(true, for: reference)
+        try await waitUntil { host.pinValues == [true] }
+        try await Task.sleep(for: .seconds(2))
+        try host.editPinOnMac(false)
+        edits.synchronize()
+        try await waitUntil { edits.entries[reference]?.pinPending == false }
+        XCTAssertEqual(host.pinValues, [true], "An old acknowledged intent must not be signed again")
+        XCTAssertFalse(edits.isPinned(reference, hostValue: false))
+        edits.setForeground(false)
+    }
+
     func testNotesFilesRejectSymlinkedDirectoryWithoutChangingTarget() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -666,6 +717,8 @@ private final class RecordingEditHostFixture: HarcMobileRecordingEditSyncing {
     var conflicts: [VisibleLibraryConflict] = []
     var binding = "fixture-original-authority"
     var notes = ""
+    var serverSummary: LibraryRecordingSummary?
+    var hidePinFromCache = false
     var applyImmediately = false
     var submissions: [String] = []
     var pinValues: [Bool] = []
@@ -678,7 +731,7 @@ private final class RecordingEditHostFixture: HarcMobileRecordingEditSyncing {
         pendingKinds.values.contains(kind)
     }
     func recordingDetail(canonicalID: CanonicalRecordingID) async throws -> LibraryRecordingDetail {
-        try .init(summary: XCTUnwrap(recordings.first), notesMarkdown: notes)
+        try .init(summary: XCTUnwrap(serverSummary ?? recordings.first), notesMarkdown: notes)
     }
     func mutationKind(for conflict: VisibleLibraryConflict) throws -> OfflineMetadataMutationKind? { .setNotes }
     func acceptHostValue(for conflict: VisibleLibraryConflict) throws {}
@@ -698,10 +751,20 @@ private final class RecordingEditHostFixture: HarcMobileRecordingEditSyncing {
         notes = submissions.last ?? ""
         pending.removeAll()
         pendingKinds.removeAll()
-        if let summary = recordings.first {
-            recordings = [try .init(canonicalID: summary.canonicalID, originID: summary.originID,
+        if let summary = serverSummary ?? recordings.first {
+            serverSummary = try .init(canonicalID: summary.canonicalID, originID: summary.originID,
                 revision: summary.revision.next(), startedAt: summary.startedAt,
-                pinned: pinValues.last ?? summary.pinned, processing: summary.processing)]
+                pinned: pinValues.last ?? summary.pinned, processing: summary.processing)
+            if !hidePinFromCache || pinValues.isEmpty { revealServerSnapshot() }
         }
+    }
+    func revealServerSnapshot() {
+        if let serverSummary { recordings = [serverSummary] }
+    }
+    func editPinOnMac(_ pinned: Bool) throws {
+        let summary = try XCTUnwrap(serverSummary ?? recordings.first)
+        serverSummary = try .init(canonicalID: summary.canonicalID, originID: summary.originID,
+            revision: summary.revision.next(), startedAt: summary.startedAt,
+            pinned: pinned, processing: summary.processing)
     }
 }

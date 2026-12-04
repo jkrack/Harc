@@ -30,6 +30,7 @@ struct HarcMobileRecordingEdit: Codable, Equatable, Sendable {
     var pinned: Bool?
     var pinPending = false
     var pinOperation: OperationID?
+    var pinSubmittedValue: Bool?
     var binding: String?
 
     var needsSync: Bool { notes.isDirty || notes.hasQueuedSubmission || pinPending }
@@ -347,18 +348,33 @@ final class HarcMobileRecordingEdits {
                         if let op = current.pinOperation,
                            try coordinator.pendingMetadataOperationIDs().contains(op) { continue }
                         let value = current.pinned ?? detail.summary.pinned
-                        if current.pinOperation != nil, detail.summary.pinned == value {
-                            current.pinPending = false; current.pinOperation = nil; entries[reference] = current
+                        if detail.summary.pinned == value {
+                            // Acknowledgement can precede Library-cache refresh.
+                            // Retain the phone override until the row can render
+                            // the same confirmed value from its cached summary.
+                            if summary.pinned == value {
+                                current.pinPending = false; current.pinOperation = nil
+                                current.pinSubmittedValue = nil; entries[reference] = current
+                            }
+                        } else if current.pinOperation != nil, current.pinSubmittedValue == value {
+                            // This exact intent settled, then another Mac edit
+                            // overtook it. Never renew the old intent over that edit.
+                            current.pinned = detail.summary.pinned
+                            current.pinPending = false; current.pinOperation = nil
+                            current.pinSubmittedValue = nil; entries[reference] = current
                         } else {
                             let result = try await coordinator.submitMetadataMutationWithOperationID(
                                 summary: detail.summary, mutation: .setPinned(value), onQueued: { [weak self] op in
                                     guard let self, var latest = entries[reference] else { return }
-                                    latest.pinOperation = op; entries[reference] = latest
+                                    latest.pinOperation = op; latest.pinSubmittedValue = value
+                                    entries[reference] = latest
                                     do { try await files.save(latest); saved[reference] = latest }
                                     catch { statuses[reference] = .saveFailed; throw error }
                                 })
-                            if result.outcome == .applied, var latest = entries[reference], latest.pinned == value {
-                                latest.pinPending = false; latest.pinOperation = nil; entries[reference] = latest
+                            if result.outcome == .applied, var latest = entries[reference], latest.pinned == value,
+                               coordinator.recordings.first(where: { $0.canonicalID == summary.canonicalID })?.pinned == value {
+                                latest.pinPending = false; latest.pinOperation = nil
+                                latest.pinSubmittedValue = nil; entries[reference] = latest
                             } else if result.outcome == .conflict { statuses[reference] = .waitingForMac }
                         }
                     }
