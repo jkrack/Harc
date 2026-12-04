@@ -256,6 +256,9 @@ print(Path('summary.json' if sys.argv[4] == 'summary' else 'tree.json').read_tex
             'testPinWaitsForQueuedNotesRevisionBeforeSending',
             'testPinAcknowledgementKeepsPhoneOverrideUntilLibraryCacheCatchesUp',
             'testSettledPinDoesNotOverwriteLaterMacChange',
+            'testLateDetailCannotBindPhoneNotesToAnotherHost',
+            'testForeignRecordingDetailCannotPopulatePhoneNotes',
+            'testRetainedMetadataCannotRouteToAnotherAuthorityOfSameLibrary',
             'testNotesFilesRejectSymlinkedDirectoryWithoutChangingTarget',
         ))
         detail_cases.append('HarcMobileAppTests/HarcMobileLocalLibraryTests/'

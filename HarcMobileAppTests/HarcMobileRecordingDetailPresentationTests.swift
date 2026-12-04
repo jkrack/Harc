@@ -1,6 +1,8 @@
 import Foundation
 import HarcDomain
 import HarcClientStore
+import HarcIdentity
+import HarcProtocol
 import XCTest
 @testable import HarcMobile
 
@@ -518,7 +520,7 @@ final class HarcMobileRecordingDetailPresentationTests: XCTestCase {
         let host = RecordingEditHostFixture(summary: summary)
         let edits = HarcMobileRecordingEdits(files: .init(root: root))
         await edits.start(coordinator: host, foreground: true)
-        await edits.observe(try .init(summary: summary), reference: reference)
+        edits.observe(try .init(summary: summary), reference: reference, expectedBinding: try host.recordingEditBinding())
         edits.editNotes("Notes for original adopted Mac", for: reference)
         host.binding = "different-authority"
         try await waitUntil { edits.status(for: reference) == .differentMac }
@@ -649,6 +651,86 @@ final class HarcMobileRecordingDetailPresentationTests: XCTestCase {
         edits.setForeground(false)
     }
 
+    @MainActor
+    func testLateDetailCannotBindPhoneNotesToAnotherHost() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let summary = try hostRecording(origin: localRecording().originID)
+        let reference = HarcMobileRecordingReference.origin(try XCTUnwrap(summary.originID))
+        let host = RecordingEditHostFixture(summary: summary)
+        host.changesAuthorityDuringRead = true
+        let edits = HarcMobileRecordingEdits(files: .init(root: root))
+        await edits.start(coordinator: host, foreground: true)
+        edits.editNotes("Keep these notes on this iPhone", for: reference)
+        try await waitUntil { host.detailReadCount > 0 }
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertNil(edits.entries[reference]?.binding)
+        XCTAssertTrue(host.submissions.isEmpty)
+        XCTAssertEqual(edits.text(for: reference), "Keep these notes on this iPhone")
+        edits.setForeground(false)
+    }
+
+    @MainActor
+    func testForeignRecordingDetailCannotPopulatePhoneNotes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let reference = HarcMobileRecordingReference.origin(try localRecording().originID)
+        let foreign = try hostRecording(origin: localRecording(deviceByte: 2).originID)
+        let host = RecordingEditHostFixture()
+        let edits = HarcMobileRecordingEdits(files: .init(root: root))
+        await edits.start(coordinator: host, foreground: true)
+        XCTAssertFalse(edits.observe(try .init(summary: foreign, notesMarkdown: "Other recording"),
+            reference: reference, expectedBinding: try host.recordingEditBinding()))
+        XCTAssertNil(edits.entries[reference])
+        XCTAssertEqual(edits.text(for: reference), "")
+        edits.setForeground(false)
+    }
+
+    func testRetainedMetadataCannotRouteToAnotherAuthorityOfSameLibrary() throws {
+        let key = SoftwareP256SigningKey()
+        let authority = SoftwareP256SigningKey().publicKey.hostAuthorityID
+        let library = LibraryID(UUID())
+        let operation = OperationID(UUID())
+        let canonical = CanonicalRecordingID(UUID())
+        let grant = GrantID(UUID())
+        let issuedAt = TransportTrustFixtures.nowMilliseconds
+        let expiresAt = issuedAt + HarcProtocolLimits.initialCommandLifetimeMilliseconds
+        var payload = Harc_V1_MetadataMutationV1()
+        payload.protocol = HarcProtocolVersion.v1.protobufV1()
+        payload.libraryID = Harc_V1_LibraryIDV1(library)
+        payload.hostAuthorityID = Harc_V1_HostAuthorityIDV1(authority)
+        payload.requestingDeviceID = Harc_V1_DeviceIDV1(key.publicKey.deviceID)
+        payload.grantID = Harc_V1_GrantIDV1(grant)
+        payload.grantEpoch = 1
+        payload.operationID = Harc_V1_OperationIDV1(operation)
+        payload.issuedAtUnixMs = issuedAt; payload.expiresAtUnixMs = expiresAt
+        payload.canonicalRecordingID = Harc_V1_CanonicalRecordingIDV1(canonical)
+        payload.expectedRevision = EntityRevision.initial.rawValue
+        var notes = Harc_V1_SetNotesMarkdownMutationV1(); notes.markdown = "Synthetic protected notes"
+        payload.mutation = .setNotesMarkdown(notes)
+        let bytes = try payload.serializedData()
+        let envelope = try HarcSignedEnvelopeV1(messageType: .metadataMutation, protocolVersion: .v1,
+            libraryID: library, hostAuthorityID: authority, signerDeviceID: key.publicKey.deviceID,
+            grantID: grant.rawValue, grantEpoch: 1, operationID: operation.rawValue,
+            issuedAtUnixMilliseconds: issuedAt, expiresAtUnixMilliseconds: expiresAt,
+            payloadType: .metadataMutation, expectedRevision: EntityRevision.initial.rawValue,
+            payloadSHA256: HarcSignedEnvelopeV1.payloadDigest(bytes))
+        let signed = try HarcSignedObjectV1.sign(header: envelope, exactPayloadBytes: bytes, using: key)
+        let queued = try OfflineMetadataMutation(operationID: operation, libraryID: library,
+            canonicalRecordingID: canonical, expectedRevision: .initial, kind: .setNotes,
+            exactPayload: signed.exactFramedBytes,
+            createdAt: Date(timeIntervalSince1970: Double(issuedAt) / 1_000))
+        XCTAssertTrue(try HarcMobileSignedMetadataMutation.matchesDestination(queued,
+            libraryID: library, hostAuthorityID: authority, devicePublicKey: key.publicKey))
+        XCTAssertFalse(try HarcMobileSignedMetadataMutation.matchesDestination(queued,
+            libraryID: library, hostAuthorityID: SoftwareP256SigningKey().publicKey.hostAuthorityID,
+            devicePublicKey: key.publicKey))
+        XCTAssertFalse(try HarcMobileSignedMetadataMutation.matchesDestination(queued,
+            libraryID: LibraryID(UUID()), hostAuthorityID: authority, devicePublicKey: key.publicKey))
+        XCTAssertThrowsError(try HarcMobileSignedMetadataMutation.matchesDestination(queued,
+            libraryID: library, hostAuthorityID: authority, devicePublicKey: SoftwareP256SigningKey().publicKey))
+    }
+
     func testNotesFilesRejectSymlinkedDirectoryWithoutChangingTarget() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -719,6 +801,8 @@ private final class RecordingEditHostFixture: HarcMobileRecordingEditSyncing {
     var notes = ""
     var serverSummary: LibraryRecordingSummary?
     var hidePinFromCache = false
+    var changesAuthorityDuringRead = false
+    var detailReadCount = 0
     var applyImmediately = false
     var submissions: [String] = []
     var pinValues: [Bool] = []
@@ -731,13 +815,17 @@ private final class RecordingEditHostFixture: HarcMobileRecordingEditSyncing {
         pendingKinds.values.contains(kind)
     }
     func recordingDetail(canonicalID: CanonicalRecordingID) async throws -> LibraryRecordingDetail {
-        try .init(summary: XCTUnwrap(serverSummary ?? recordings.first), notesMarkdown: notes)
+        detailReadCount += 1
+        let detail = try LibraryRecordingDetail(summary: XCTUnwrap(serverSummary ?? recordings.first), notesMarkdown: notes)
+        if changesAuthorityDuringRead { binding += "-changed" }
+        return detail
     }
     func mutationKind(for conflict: VisibleLibraryConflict) throws -> OfflineMetadataMutationKind? { .setNotes }
     func acceptHostValue(for conflict: VisibleLibraryConflict) throws {}
     func submitMetadataMutationWithOperationID(summary: LibraryRecordingSummary,
-        mutation: HarcMobileMetadataMutation,
+        mutation: HarcMobileMetadataMutation, expectedBinding: String?,
         onQueued: (@MainActor (OperationID) async throws -> Void)?) async throws -> HarcMobileLibraryCoordinator.MetadataSubmission {
+        guard expectedBinding == binding else { throw CocoaError(.fileReadNoPermission) }
         let op = OperationID(UUID())
         pending.insert(op)
         pendingKinds[op] = mutation.queueKind

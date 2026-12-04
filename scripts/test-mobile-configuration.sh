@@ -94,6 +94,9 @@ python3 scripts/check-xcode-test-results.py \
   --require-test HarcMobileAppTests/HarcMobileRecordingDetailPresentationTests/testPinWaitsForQueuedNotesRevisionBeforeSending \
   --require-test HarcMobileAppTests/HarcMobileRecordingDetailPresentationTests/testPinAcknowledgementKeepsPhoneOverrideUntilLibraryCacheCatchesUp \
   --require-test HarcMobileAppTests/HarcMobileRecordingDetailPresentationTests/testSettledPinDoesNotOverwriteLaterMacChange \
+  --require-test HarcMobileAppTests/HarcMobileRecordingDetailPresentationTests/testLateDetailCannotBindPhoneNotesToAnotherHost \
+  --require-test HarcMobileAppTests/HarcMobileRecordingDetailPresentationTests/testForeignRecordingDetailCannotPopulatePhoneNotes \
+  --require-test HarcMobileAppTests/HarcMobileRecordingDetailPresentationTests/testRetainedMetadataCannotRouteToAnotherAuthorityOfSameLibrary \
   --require-test HarcMobileAppTests/HarcMobileRecordingDetailPresentationTests/testNotesFilesRejectSymlinkedDirectoryWithoutChangingTarget \
   --require-test HarcMobileAppTests/HarcMobileLocalLibraryTests/testRemovingPhoneCopyWithoutVerifiedReceiptFailsAndPreservesMaster \
   --require-test HarcMobileAppTests/HarcMobileLocalTranscriptionTests/testPreviewPersistsSeparatelyAndExactRetryReusesIt \

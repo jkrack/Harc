@@ -1074,8 +1074,10 @@ struct HarcMobileRecordingDetailView: View {
     model.libraryCoordinator?.refresh()
     guard let coordinator = model.libraryCoordinator, let summary = resolved.host else { return }
     do {
+      let binding = try coordinator.recordingEditBinding()
       let loaded = try await coordinator.recordingDetail(canonicalID: summary.canonicalID)
       guard !Task.isCancelled, generation == detailRequestGeneration,
+        try coordinator.recordingEditBinding() == binding,
         loaded.summary.canonicalID == summary.canonicalID,
         loaded.summary.originID == summary.originID
       else { return }
@@ -1090,7 +1092,7 @@ struct HarcMobileRecordingDetailView: View {
       tagsDraft.receive(
         text: loaded.summary.tags.joined(separator: ", "), summary: loaded.summary,
         pendingOperations: pending)
-      await model.recordingEdits?.observe(loaded, reference: reference)
+      model.recordingEdits?.observe(loaded, reference: reference, expectedBinding: binding)
       model.recordingEdits?.synchronize()
       for label in loaded.speakerLabels {
         var draft = speakerDrafts[label.speakerIndex] ?? HarcMobileRecordingTextDraft()

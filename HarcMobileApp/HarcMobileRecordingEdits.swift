@@ -14,7 +14,7 @@ protocol HarcMobileRecordingEditSyncing: AnyObject {
     func hasPendingEdit(summary: LibraryRecordingSummary, kind: OfflineMetadataMutationKind) throws -> Bool
     func recordingDetail(canonicalID: CanonicalRecordingID) async throws -> LibraryRecordingDetail
     func submitMetadataMutationWithOperationID(summary: LibraryRecordingSummary,
-        mutation: HarcMobileMetadataMutation,
+        mutation: HarcMobileMetadataMutation, expectedBinding: String?,
         onQueued: (@MainActor (OperationID) async throws -> Void)?) async throws -> HarcMobileLibraryCoordinator.MetadataSubmission
     func mutationKind(for conflict: VisibleLibraryConflict) throws -> OfflineMetadataMutationKind?
     func acceptHostValue(for conflict: VisibleLibraryConflict) throws
@@ -232,25 +232,28 @@ final class HarcMobileRecordingEdits {
         persistPending(); synchronize()
     }
 
-    func observe(_ detail: LibraryRecordingDetail, reference: HarcMobileRecordingReference) async {
-        guard isReady, foreground, let coordinator else { return }
+    @discardableResult
+    func observe(_ detail: LibraryRecordingDetail, reference: HarcMobileRecordingReference,
+                 expectedBinding binding: String) -> Bool {
+        guard isReady, foreground, let coordinator else { return false }
         do {
-            let binding = try coordinator.recordingEditBinding()
+            guard try coordinator.recordingEditBinding() == binding,
+                  reference.resolve(local: [], host: [detail.summary]).host != nil else { return false }
             var entry = entries[reference] ?? .init(reference: reference)
             guard entry.binding == nil || entry.binding == binding else {
-                statuses[reference] = .differentMac; return
+                statuses[reference] = .differentMac; return false
             }
             entry.binding = binding
             entries[reference] = entry
             let hostText = detail.notesMarkdown ?? ""
             guard entry.notes.bindLocalDraft(to: detail.summary, hostText: hostText) else {
-                conflicts[reference] = detail; statuses[reference] = .conflict; persistPending(); return
+                conflicts[reference] = detail; statuses[reference] = .conflict; persistPending(); return true
             }
             if try coordinator.conflicts.contains(where: {
                 guard $0.canonicalRecordingID == detail.summary.canonicalID else { return false }
                 return try coordinator.mutationKind(for: $0) == .setNotes
             }) {
-                conflicts[reference] = detail; statuses[reference] = .conflict; persistPending(); return
+                conflicts[reference] = detail; statuses[reference] = .conflict; persistPending(); return true
             }
             let pending = try coordinator.pendingMetadataOperationIDs()
             entry.notes.receive(text: hostText, summary: detail.summary, pendingOperations: pending)
@@ -258,7 +261,8 @@ final class HarcMobileRecordingEdits {
             if !entry.pinPending { entry.pinned = detail.summary.pinned }
             entries[reference] = entry
             persistPending()
-        } catch { /* Local text stays available while Host/cache access is suspended. */ }
+            return true
+        } catch { return false } // Protected cache access may be suspended.
     }
 
     private func persistPending() {
@@ -303,9 +307,10 @@ final class HarcMobileRecordingEdits {
                       statuses[reference] != .differentMac,
                       let summary = reference.resolve(local: [], host: coordinator.recordings).host else { continue }
                 do {
+                    let binding = try coordinator.recordingEditBinding()
                     let detail = try await coordinator.recordingDetail(canonicalID: summary.canonicalID)
                     guard foreground, !Task.isCancelled else { return }
-                    await observe(detail, reference: reference)
+                    guard observe(detail, reference: reference, expectedBinding: binding) else { continue }
                     guard var current = entries[reference], statuses[reference] != .conflict,
                           statuses[reference] != .differentMac else { continue }
                     // A changed Mac value is never silently overwritten by autosave.
@@ -325,7 +330,7 @@ final class HarcMobileRecordingEdits {
                         entries[reference] = current
                         let outcome = try await coordinator.submitMetadataMutationWithOperationID(
                             summary: detail.summary, mutation: .setNotesMarkdown(normalized.isEmpty ? nil : normalized),
-                            onQueued: { [weak self] operation in
+                            expectedBinding: binding, onQueued: { [weak self] operation in
                                 guard let self, var latest = entries[reference] else { return }
                                 latest.notes.markQueued(submitted: submitted, expectedServerText: normalized, operationID: operation)
                                 entries[reference] = latest
@@ -334,12 +339,13 @@ final class HarcMobileRecordingEdits {
                             })
                         if outcome.outcome == .conflict {
                             let fresh = try await coordinator.recordingDetail(canonicalID: summary.canonicalID)
+                            guard try coordinator.recordingEditBinding() == binding else { continue }
                             conflicts[reference] = fresh; statuses[reference] = .conflict
                         }
                         // A successful save is confirmed by exact operation settlement and a fresh GET.
                         if outcome.outcome == .applied {
                             let fresh = try await coordinator.recordingDetail(canonicalID: summary.canonicalID)
-                            await observe(fresh, reference: reference)
+                            guard observe(fresh, reference: reference, expectedBinding: binding) else { continue }
                         }
                     } else if current.pinPending, !current.notes.hasQueuedSubmission {
                         // Both fields use the recording revision. Wait for the
@@ -364,7 +370,7 @@ final class HarcMobileRecordingEdits {
                             current.pinSubmittedValue = nil; entries[reference] = current
                         } else {
                             let result = try await coordinator.submitMetadataMutationWithOperationID(
-                                summary: detail.summary, mutation: .setPinned(value), onQueued: { [weak self] op in
+                                summary: detail.summary, mutation: .setPinned(value), expectedBinding: binding, onQueued: { [weak self] op in
                                     guard let self, var latest = entries[reference] else { return }
                                     latest.pinOperation = op; latest.pinSubmittedValue = value
                                     entries[reference] = latest

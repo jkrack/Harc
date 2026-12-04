@@ -242,10 +242,15 @@ final class HarcMobileLibraryCoordinator {
     func submitMetadataMutationWithOperationID(
         summary: LibraryRecordingSummary,
         mutation: HarcMobileMetadataMutation,
+        expectedBinding: String? = nil,
         onQueued: (@MainActor (OperationID) async throws -> Void)? = nil
     ) async throws -> MetadataSubmission {
         guard let snapshot = try transferStore.activeAdoption() else {
             throw HarcMobileHostSessionConnectorError.notPaired
+        }
+        if let expectedBinding {
+            let actual = snapshot.tuple.libraryID.description + ":" + snapshot.tuple.hostAuthorityID.rawBytes.base64EncodedString()
+            guard expectedBinding == actual else { throw HarcMobileHostSessionConnectorError.notPaired }
         }
         let adoption = try HarcPersistedAdoptionValidatorV1.validate(
             snapshot,
@@ -276,6 +281,10 @@ final class HarcMobileLibraryCoordinator {
                 routeURL: routeURL
             )
             do {
+                guard opened.adoption.hostTrust.libraryID == adoption.hostTrust.libraryID,
+                      opened.adoption.hostTrust.hostAuthorityID == adoption.hostTrust.hostAuthorityID else {
+                    throw HarcMobileHostSessionConnectorError.notPaired
+                }
                 let authorization = try HarcLibraryAuthorization(
                     openedSession: opened.session
                 )
@@ -323,13 +332,17 @@ final class HarcMobileLibraryCoordinator {
         guard isForeground, let adoption = try transferStore.activeAdoption() else {
             throw HarcMobileHostSessionConnectorError.notPaired
         }
-        return adoption.tuple.libraryID.description + ":" + adoption.tuple.hostAuthorityID.description
+        return adoption.tuple.libraryID.description + ":" + adoption.tuple.hostAuthorityID.rawBytes.base64EncodedString()
     }
 
     func hasPendingEdit(summary: LibraryRecordingSummary, kind: OfflineMetadataMutationKind) throws -> Bool {
         guard let adoption = try transferStore.activeAdoption() else { return false }
         return try cache.offlineMutations().contains {
-            $0.libraryID == adoption.tuple.libraryID && $0.canonicalRecordingID == summary.canonicalID && $0.kind == kind
+            guard $0.libraryID == adoption.tuple.libraryID,
+                  $0.canonicalRecordingID == summary.canonicalID, $0.kind == kind else { return false }
+            return try HarcMobileSignedMetadataMutation.matchesDestination($0,
+                libraryID: adoption.tuple.libraryID, hostAuthorityID: adoption.tuple.hostAuthorityID,
+                devicePublicKey: identity.publicKey)
         }
     }
 
@@ -445,12 +458,12 @@ final class HarcMobileLibraryCoordinator {
             guard detail.summary.canonicalID == canonicalID else {
                 throw HarcMobileLibraryError.malformedResponse
             }
+            try await opened.connection.shutdownGracefully()
             guard let current = try transferStore.activeAdoption(),
                   current.tuple.libraryID == opened.adoption.hostTrust.libraryID,
                   current.tuple.hostAuthorityID == opened.adoption.hostTrust.hostAuthorityID else {
                 throw HarcMobileHostSessionConnectorError.notPaired
             }
-            try await opened.connection.shutdownGracefully()
             return detail
         } catch {
             await opened.connection.shutdownImmediately()
@@ -987,9 +1000,13 @@ final class HarcMobileLibraryCoordinator {
             .libraryMetadataWrite
         ) else { return }
         for queued in try cache.offlineMutations() {
-            guard queued.libraryID == opened.adoption.grant.libraryID else {
-                throw HarcMobileLibraryError.malformedResponse
-            }
+            guard queued.libraryID == opened.adoption.grant.libraryID else { continue }
+            // Historical authentication identifies retained bytes; it never
+            // renews an expired command. The Host still checks live authority.
+            guard try HarcMobileSignedMetadataMutation.matchesDestination(queued,
+                libraryID: opened.adoption.hostTrust.libraryID,
+                hostAuthorityID: opened.adoption.hostTrust.hostAuthorityID,
+                devicePublicKey: identity.publicKey) else { continue }
             guard queued.state == .queued || queued.state == .sending else {
                 continue
             }
