@@ -72,6 +72,15 @@ final class HarcMobileLocalLibraryTests: XCTestCase {
         }
     }
 
+    func testRemovingPhoneCopyWithoutVerifiedReceiptFailsAndPreservesMaster() throws {
+        try withRecording { store, url in
+            let recording = try XCTUnwrap(HarcMobileLocalRecording.load(from: store).first)
+            XCTAssertThrowsError(try HarcMobileLocalRecording.removeVerifiedPlaybackCopy(recording, store: store))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+            XCTAssertNil(try store.cleanupIntent(for: recording.originID))
+        }
+    }
+
     private func validatedOfflineAdoption() async throws -> ValidatedClientAdoptionEvidence {
         let fixture = try BootstrapClientFixture(deviceKey: deviceKey)
         let rpc = BootstrapClientFakeRPC(fixture: fixture)

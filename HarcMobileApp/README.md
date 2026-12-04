@@ -15,11 +15,27 @@ status, and the scoped Host Library cache. Library sync supports snapshots,
 deltas, search, detail, verified audio playback, signed metadata mutations, and
 explicit conflict handling.
 
-Library always presents device-owned masters in **On This iPhone**, independently
-of Host adoption, reachability, search, and transfer progress. Playback uses the
-protected local master directly. **Host Library** is a separate cached/remote
-section; its failures must not hide local audio. Forgetting a Host retires trust
-and the saved route, without deleting captures or their durable outbox records.
+Library combines local recordings and the scoped Mac cache, matching only the full
+origin identity. Mac reachability never hides device-owned audio. Unnamed rows
+use the recording date and time; new Host and accepted edge transcripts receive
+a bounded, on-device topic hint. A custom title always takes precedence. Summary
+hints may refine the automatic title later; no cloud model is introduced.
+
+Notes save independently of the Host, including before the first transfer.
+`HarcMobileRecordingEdits` retains the latest draft and exact pending operation
+across navigation and restart. Its actor writes atomic, synchronized, completely
+protected files without mapped reads. Later typing never replaces an unfinished
+signed operation. Sync requires the original Host/Library binding, and a changed
+Mac value requires an explicit conflict choice. Local saving and Mac sync are
+reported separately; failed barriers never count as a successful phone save.
+
+Library rows expose Pin/Unpin, Sync now when eligible, and confirmed removal of
+the iPhone playback copy. Full-swipe removal is disabled. Unsynced masters remain
+protected by the verified-receipt gate. Removing the playback master preserves
+the Mac recording, notes, signed receipts and immutable transfer provenance
+(including retained transfer artifacts); it is not a complete audio-data purge.
+Forgetting a Host retires trust and the route without deleting captures or outbox
+records. Title and tag editing lives in Recording details, outside Notes.
 
 Finalization registers the protected master in the outbox before audio-session
 deactivation. If the process stops or the store callback fails between file

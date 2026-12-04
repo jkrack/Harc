@@ -85,10 +85,20 @@ enum HarcMobileUnifiedLibrary {
     }
 
     static func localTitle(_ recording: HarcMobileLocalRecording) -> String {
-        "Recording " + recording.startedAt.formatted(
-            date: .omitted,
-            time: .shortened
-        )
+        fallbackTitle(startedAt: recording.startedAt)
+    }
+
+    static func fallbackTitle(startedAt: Date) -> String {
+        "Recording · " + startedAt.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+    }
+
+    static func title(_ recording: LibraryRecordingSummary) -> String {
+        for candidate in [recording.title, recording.suggestedTitle] {
+            if let value = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty {
+                return value
+            }
+        }
+        return fallbackTitle(startedAt: recording.startedAt)
     }
 
     private static func dayTitle(

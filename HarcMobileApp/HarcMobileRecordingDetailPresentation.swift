@@ -2,7 +2,7 @@ import Foundation
 import HarcDomain
 
 /// This identity stays stable when a local recording reaches the Mac.
-enum HarcMobileRecordingReference: Hashable {
+enum HarcMobileRecordingReference: Hashable, Codable, Sendable {
     case origin(OriginRecordingID)
     case canonical(CanonicalRecordingID)
 
@@ -158,7 +158,7 @@ enum HarcMobilePostRecordingDecision {
 
 /// Each editor owns the exact revision against which its text was drafted.
 /// Refreshing other recording details must not silently rebase an unsaved edit.
-struct HarcMobileRecordingTextDraft: Equatable {
+struct HarcMobileRecordingTextDraft: Equatable, Codable, Sendable {
     var text: String
     private(set) var baselineText: String
     private(set) var baselineSummary: LibraryRecordingSummary?
@@ -219,10 +219,19 @@ struct HarcMobileRecordingTextDraft: Equatable {
             queuedOperationID = nil
             return
         }
-        guard baselineSummary == nil || !isDirty else { return }
+        guard !isDirty else { return }
         self.text = text
         baselineText = text
         baselineSummary = summary
+    }
+
+    mutating func bindLocalDraft(to summary: LibraryRecordingSummary, hostText: String) -> Bool {
+        guard baselineSummary == nil, queuedOperationID == nil else { return true }
+        guard !isDirty || hostText == baselineText || hostText == text else { return false }
+        if !isDirty { text = hostText }
+        baselineText = hostText
+        baselineSummary = summary
+        return true
     }
 
     /// A post-save fetch may already contain another client's later edit. Only

@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import HarcAudioMobile
+import HarcCore
 import HarcClientStore
 import HarcClientTransport
 import HarcDomain
@@ -94,6 +95,29 @@ struct HarcMobileLocalRecording: Identifiable, Equatable {
             }
             .sorted { $0.startedAt > $1.startedAt }
     }
+}
+
+extension HarcMobileLocalRecording {
+    /// Explicit user removal only after the exact durable receipt gate. Keep
+    /// outbox, signed receipt, capture sidecar and immutable transfer provenance.
+    static func removeVerifiedPlaybackCopy(_ recording: HarcMobileLocalRecording, store: HarcTransferStore) throws {
+        guard let outbox = try store.recordingOutbox(for: recording.originID),
+              outbox.stateMachine.state == .committed,
+              outbox.integrityBlock == nil,
+              outbox.finalizedCapture.masterFileURL == recording.masterFileURL,
+              let receipt = try store.verifiedRecordingReceipt(for: recording.originID),
+              receipt.canonicalPCMSHA256 == outbox.finalizedCapture.capture.canonicalPCMSHA256,
+              receipt.totalCanonicalFrames == outbox.finalizedCapture.capture.totalCanonicalFrames,
+              try store.requestCleanup(for: recording.originID).isEligible else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        let url = recording.masterFileURL
+        let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard info.isRegularFile == true, info.isSymbolicLink != true else { throw CocoaError(.fileWriteNoPermission) }
+        try FileManager.default.removeItem(at: url)
+        try DurableFileIO.synchronizeDirectory(at: url.deletingLastPathComponent())
+    }
+
 }
 
 @MainActor
@@ -237,6 +261,11 @@ final class HarcMobileTransferCoordinator {
             )
             refreshLocalRecordings()
         }
+    }
+
+    func removeVerifiedLocalCopy(_ recording: HarcMobileLocalRecording) throws {
+        defer { refreshLocalRecordings() }
+        try HarcMobileLocalRecording.removeVerifiedPlaybackCopy(recording, store: store)
     }
 
     func refreshLocalRecordings() {
