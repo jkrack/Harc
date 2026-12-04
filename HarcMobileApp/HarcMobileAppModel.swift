@@ -154,6 +154,7 @@ final class HarcMobileAppModel {
     private(set) var captureCoordinator: HarcMobileCaptureCoordinator?
     private(set) var pairingCoordinator: HarcMobilePairingCoordinator?
     private(set) var transferCoordinator: HarcMobileTransferCoordinator?
+    private(set) var recordingEdits: HarcMobileRecordingEdits?
     private(set) var libraryCoordinator: HarcMobileLibraryCoordinator?
     private(set) var hostHealthCoordinator:
         HarcMobileHostHealthCoordinator?
@@ -338,6 +339,10 @@ final class HarcMobileAppModel {
                 routeURL: routeURL
             )
             libraryCoordinator = library
+            let edits = HarcMobileRecordingEdits(files: HarcMobileRecordingEditFiles(
+                root: root.appendingPathComponent("RecordingEdits", isDirectory: true)))
+            recordingEdits = edits
+            await edits.start(coordinator: library, foreground: protectedLibraryCache.isCacheAccessAvailable)
             let hostHealth = HarcMobileHostHealthCoordinator(
                 identity: identity,
                 store: store,
@@ -420,6 +425,7 @@ final class HarcMobileAppModel {
         transferCoordinator?.refreshLocalRecordings()
         transferCoordinator?.reconcileBackgroundUploads()
         libraryCoordinator?.setForeground(available)
+        recordingEdits?.setForeground(available)
         if available { hostHealthCoordinator?.startMonitoring() }
         if available, readiness == .protectedDataUnavailable {
             Task { await retryAfterProtectedDataBecomesAvailable() }
@@ -429,6 +435,7 @@ final class HarcMobileAppModel {
     func applicationWillResignActive() {
         protectedLibraryCache.suspendForBackground()
         libraryCoordinator?.setForeground(false)
+        recordingEdits?.setForeground(false)
         localTranscription?.setForeground(false)
         hostHealthCoordinator?.stopMonitoring()
     }
@@ -436,6 +443,7 @@ final class HarcMobileAppModel {
     func protectedDataWillBecomeUnavailable() {
         protectedLibraryCache.protectedDataWillBecomeUnavailable()
         libraryCoordinator?.setForeground(false)
+        recordingEdits?.setForeground(false)
     }
 
     private static func rebaseRelocatedArtifactPaths(

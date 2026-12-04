@@ -241,7 +241,8 @@ final class HarcMobileLibraryCoordinator {
 
     func submitMetadataMutationWithOperationID(
         summary: LibraryRecordingSummary,
-        mutation: HarcMobileMetadataMutation
+        mutation: HarcMobileMetadataMutation,
+        onQueued: (@MainActor (OperationID) async throws -> Void)? = nil
     ) async throws -> MetadataSubmission {
         guard let snapshot = try transferStore.activeAdoption() else {
             throw HarcMobileHostSessionConnectorError.notPaired
@@ -265,6 +266,8 @@ final class HarcMobileLibraryCoordinator {
         )
         try cache.persistOfflineMutation(signed.queued)
         loadQueueView()
+        try await onQueued?(signed.queued.operationID)
+        try Task.checkCancellation()
 
         do {
             let opened = try await HarcMobileHostSessionConnector.open(
@@ -313,6 +316,20 @@ final class HarcMobileLibraryCoordinator {
                 message: "Your edit is protected on this client and will retry when the Host is reachable."
             )
             return .init(outcome: .queuedOffline, operationID: signed.queued.operationID)
+        }
+    }
+
+    func recordingEditBinding() throws -> String {
+        guard isForeground, let adoption = try transferStore.activeAdoption() else {
+            throw HarcMobileHostSessionConnectorError.notPaired
+        }
+        return adoption.tuple.libraryID.description + ":" + adoption.tuple.hostAuthorityID.description
+    }
+
+    func hasPendingEdit(summary: LibraryRecordingSummary, kind: OfflineMetadataMutationKind) throws -> Bool {
+        guard let adoption = try transferStore.activeAdoption() else { return false }
+        return try cache.offlineMutations().contains {
+            $0.libraryID == adoption.tuple.libraryID && $0.canonicalRecordingID == summary.canonicalID && $0.kind == kind
         }
     }
 
@@ -427,6 +444,11 @@ final class HarcMobileLibraryCoordinator {
             let detail = try response.recording.domainValue()
             guard detail.summary.canonicalID == canonicalID else {
                 throw HarcMobileLibraryError.malformedResponse
+            }
+            guard let current = try transferStore.activeAdoption(),
+                  current.tuple.libraryID == opened.adoption.hostTrust.libraryID,
+                  current.tuple.hostAuthorityID == opened.adoption.hostTrust.hostAuthorityID else {
+                throw HarcMobileHostSessionConnectorError.notPaired
             }
             try await opened.connection.shutdownGracefully()
             return detail

@@ -245,6 +245,18 @@ print(Path('summary.json' if sys.argv[4] == 'summary' else 'tree.json').read_tex
         )]
         detail_cases.append('HarcMobileAppTests/HarcMobileAudioEnvelopeTests/'
                             'testLongLocalPlaybackSeeksExactlyWhilePaused')
+        detail_cases.append(detail_suite + '/testNotesAutosaveAndLibraryPinSurviveRelaunchWithoutMac')
+        detail_cases.extend('HarcMobileAppTests/HarcMobileRecordingDetailPresentationTests/' + name for name in (
+            'testNotesAutosaveBeforeHostAndSurviveRelaunch',
+            'testNewerTypingSurvivesQueuedNotesAndRelaunchThenSyncs',
+            'testAutosaveKeepsBothVersionsWhenMacNotesChanged',
+            'testNotesDoNotAutomaticallyFollowAnotherHostAuthority',
+            'testFailedPhoneWriteNeverClaimsSavedAndCanRetry',
+            'testNotesAndPinBothSyncAfterLocalRelaunch',
+            'testNotesFilesRejectSymlinkedDirectoryWithoutChangingTarget',
+        ))
+        detail_cases.append('HarcMobileAppTests/HarcMobileLocalLibraryTests/'
+                            'testRemovingPhoneCopyWithoutVerifiedReceiptFailsAndPreservesMaster')
         # Reviewed backlog additions retain the original selection and gate.
         detail_cases.append('HarcMobileAppTests/HarcMobileAudioEnvelopeTests/'
                             'testCanonicalPlaybackPreservesRPCStatusWithoutTransportCause')

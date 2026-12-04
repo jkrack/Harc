@@ -84,6 +84,15 @@ python3 scripts/check-xcode-test-results.py \
   --require-test HarcMobileAppTests/HarcMobileAudioEnvelopeTests/testLongLocalPlaybackSeeksExactlyWhilePaused \
   --require-test HarcMobileUITests/HarcMobileRecordingDetailUITests/testLocalDetailRemainsUsableAtLargestDynamicType \
   --require-test HarcMobileUITests/HarcMobileRecordingDetailUITests/testStorageWarningSurvivesDoneRecentAndLibrary \
+  --require-test HarcMobileUITests/HarcMobileRecordingDetailUITests/testNotesAutosaveAndLibraryPinSurviveRelaunchWithoutMac \
+  --require-test HarcMobileAppTests/HarcMobileRecordingDetailPresentationTests/testNotesAutosaveBeforeHostAndSurviveRelaunch \
+  --require-test HarcMobileAppTests/HarcMobileRecordingDetailPresentationTests/testNewerTypingSurvivesQueuedNotesAndRelaunchThenSyncs \
+  --require-test HarcMobileAppTests/HarcMobileRecordingDetailPresentationTests/testAutosaveKeepsBothVersionsWhenMacNotesChanged \
+  --require-test HarcMobileAppTests/HarcMobileRecordingDetailPresentationTests/testNotesDoNotAutomaticallyFollowAnotherHostAuthority \
+  --require-test HarcMobileAppTests/HarcMobileRecordingDetailPresentationTests/testFailedPhoneWriteNeverClaimsSavedAndCanRetry \
+  --require-test HarcMobileAppTests/HarcMobileRecordingDetailPresentationTests/testNotesAndPinBothSyncAfterLocalRelaunch \
+  --require-test HarcMobileAppTests/HarcMobileRecordingDetailPresentationTests/testNotesFilesRejectSymlinkedDirectoryWithoutChangingTarget \
+  --require-test HarcMobileAppTests/HarcMobileLocalLibraryTests/testRemovingPhoneCopyWithoutVerifiedReceiptFailsAndPreservesMaster \
   --require-test HarcMobileAppTests/HarcMobileLocalTranscriptionTests/testPreviewPersistsSeparatelyAndExactRetryReusesIt \
   --require-test HarcMobileAppTests/HarcMobileLocalTranscriptionTests/testRejectsWrongAudioBindingAndInvalidTimeline \
   --require-test HarcMobileAppTests/HarcMobileLocalTranscriptionTests/testCaptureSuspendsQueueAndModelFailureLeavesAudioUntouched \

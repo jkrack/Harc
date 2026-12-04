@@ -460,7 +460,8 @@ actor HarcHostProcessingWorker {
             phase = .projectionPublication
             _ = try await store.publishHostProcessedProjectionIfNotReady(
                 recordingID: recordingID, speakerEvidence: publishedSpeakerEvidence,
-                speakerOutcome: speakerOutcome, structuredTranscriptData: structuredTranscriptData
+                speakerOutcome: speakerOutcome, structuredTranscriptData: structuredTranscriptData,
+                suggestedTitle: TitleSuggester.fromTranscript(renderedText)
             )
             failureCounts.removeValue(forKey: request.canonicalRecordingID)
             metadataRetryCounts.removeValue(forKey: request.canonicalRecordingID)

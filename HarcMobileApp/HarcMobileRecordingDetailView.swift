@@ -54,6 +54,8 @@ struct HarcMobileRecordingDetailView: View {
   @State private var localAudio: HarcMobileLocalRecordingAudioController?
   @State private var hostAudio: HarcMobileRecordingAudioController?
   @State private var retainedLocal: HarcMobileLocalRecording?
+  @State private var showsMetadata = false
+  @FocusState private var notesFocused: Bool
   @State private var showsExport = false
   @State private var showsCopyConfirmation = false
   @State private var didCopyPrompt = false
@@ -111,7 +113,7 @@ struct HarcMobileRecordingDetailView: View {
         return candidate
       }
     }
-    return resolved.local.map(HarcMobileUnifiedLibrary.localTitle) ?? "Recording"
+    return startedAt.map(HarcMobileUnifiedLibrary.fallbackTitle) ?? "Recording"
   }
   private var startedAt: Date? { resolved.local?.startedAt ?? currentSummary?.startedAt }
   private var recordingDuration: TimeInterval {
@@ -138,7 +140,8 @@ struct HarcMobileRecordingDetailView: View {
     storageExhausted || resolved.local?.finalizationReason == .storageExhausted
   }
   private var hasUnsavedEdits: Bool {
-    titleDraft.hasUnsavedChanges || tagsDraft.hasUnsavedChanges || notesDraft.hasUnsavedChanges
+    titleDraft.hasUnsavedChanges || tagsDraft.hasUnsavedChanges
+      || (model.recordingEdits?.hasUnpersistedNoteText(reference) == true)
       || speakerDrafts.values.contains(where: \.hasUnsavedChanges)
       || !newSpeakerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
@@ -154,7 +157,7 @@ struct HarcMobileRecordingDetailView: View {
   var body: some View {
     VStack(spacing: 0) {
       detailList
-      newRecordingFooter
+      if !notesFocused { newRecordingFooter }
     }
     .navigationTitle("Recording")
     .navigationBarTitleDisplayMode(.inline)
@@ -163,6 +166,10 @@ struct HarcMobileRecordingDetailView: View {
     .toolbar(.hidden, for: .tabBar)
     .background { HarcTideBackground() }
     .toolbar {
+      ToolbarItemGroup(placement: .keyboard) {
+        Spacer()
+        Button("Done") { notesFocused = false }
+      }
       if done != nil {
         ToolbarItem(placement: .topBarLeading) {
           Button("Done") { requestLeave(.done) }
@@ -182,6 +189,9 @@ struct HarcMobileRecordingDetailView: View {
               localAudio?.stop()
               showsExport = true
             }.disabled(captureBusy)
+          }
+          if currentSummary != nil {
+            Button("Recording details", systemImage: "info.circle") { showsMetadata = true }
           }
           Button("Refresh", systemImage: "arrow.clockwise") { Task { await loadDetail() } }
         } label: {
@@ -212,6 +222,26 @@ struct HarcMobileRecordingDetailView: View {
       Text(
         "The title, summary, actions, notes, and transcript will be copied to this iPhone’s clipboard for five minutes. Pasting into another app shares that text outside your paired Mac and iPhone."
       )
+    }
+    .sheet(isPresented: $showsMetadata) {
+      NavigationStack {
+        Form {
+          Section("Title") {
+            TextField("Title", text: $titleDraft.text)
+            Button("Save title") {
+              submitMetadata(.setTitle(titleDraft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : titleDraft.text))
+            }.disabled(isSavingMetadata)
+          }
+          Section("Tags") {
+            TextField("Tags separated by commas", text: $tagsDraft.text)
+            Button("Save tags") { submitMetadata(.replaceTags(tagsDraft.text.split(separator: ",").map(String.init))) }
+              .disabled(isSavingMetadata)
+          }
+          if let mutationMessage { Text(mutationMessage).font(.footnote) }
+        }
+        .navigationTitle("Recording details")
+        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showsMetadata = false } } }
+      }.interactiveDismissDisabled(titleDraft.hasUnsavedChanges || tagsDraft.hasUnsavedChanges)
     }
     .sheet(isPresented: $showsExport) {
       if let local = resolved.local {
@@ -245,25 +275,31 @@ struct HarcMobileRecordingDetailView: View {
   private var detailList: some View {
     List {
       Section {
-        recordingHeader.listRowSeparator(.hidden)
-        playbackControls
+        if selectedSection == .notes {
+          Text(title).font(.headline).accessibilityIdentifier("harc.mobile.detail.title")
+        } else {
+          recordingHeader.listRowSeparator(.hidden)
+        }
+        if selectedSection != .notes { playbackControls }
       }
       Section { sectionPicker }
-      if currentSummary != nil {
+      if currentSummary != nil, selectedSection != .notes {
         Section {
           Label(presentation.processingTitle, systemImage: presentation.processingSymbol)
             .font(.subheadline.weight(.medium))
           Text(presentation.processingMessage).font(.footnote).foregroundStyle(.secondary)
         }
       }
-      if let detail, let coordinator = model.libraryCoordinator {
+      if selectedSection == .notes {
+        notesEditor
+      } else if let detail, let coordinator = model.libraryCoordinator {
         hostContent(detail, coordinator: coordinator)
       } else if selectedSection == .transcript, let origin = localTranscriptOrigin {
         HarcMobileLocalTranscriptSection(recordingID: origin.recordingUUID)
       } else {
         Section(selectedSection.rawValue) { pendingContent }
       }
-      if let errorMessage {
+      if let errorMessage, selectedSection != .notes {
         Section {
           Label(errorMessage, systemImage: "wifi.slash")
             .font(.footnote).foregroundStyle(.secondary)
@@ -665,54 +701,7 @@ struct HarcMobileRecordingDetailView: View {
         )
       }
     }
-    if selectedSection == .notes {
-      Section("Edit on Host") {
-        TextField("Title", text: $titleDraft.text)
-        Button("Save title") {
-          let trimmed = titleDraft.text.trimmingCharacters(
-            in: .whitespacesAndNewlines
-          )
-          submitMetadata(
-            .setTitle(trimmed.isEmpty ? nil : titleDraft.text)
-          )
-        }
-        TextField(
-          "Tags separated by commas",
-          text: $tagsDraft.text
-        )
-        Button("Replace tags") {
-          submitMetadata(
-            .replaceTags(
-              tagsDraft.text.split(separator: ",").map {
-                String($0)
-              })
-          )
-        }
-        TextEditor(text: $notesDraft.text)
-          .frame(minHeight: 90)
-          .accessibilityLabel("Notes")
-        Button("Save notes") {
-          let trimmed = notesDraft.text.trimmingCharacters(
-            in: .whitespacesAndNewlines
-          )
-          submitMetadata(
-            .setNotesMarkdown(
-              trimmed.isEmpty ? nil : notesDraft.text
-            )
-          )
-        }
-        Button(
-          detail.summary.pinned
-            ? "Unpin recording"
-            : "Pin recording"
-        ) {
-          submitMetadata(
-            .setPinned(!detail.summary.pinned)
-          )
-        }
-        .disabled(isSavingMetadata)
-      }
-    }
+
     if isSavingMetadata || mutationMessage != nil {
       Section("Edit status") {
         if isSavingMetadata { ProgressView("Signing and sending…") }
@@ -721,6 +710,7 @@ struct HarcMobileRecordingDetailView: View {
     }
     let visibleConflicts = coordinator.conflicts.filter {
       $0.canonicalRecordingID == detail.summary.canonicalID
+        && (try? coordinator.mutationKind(for: $0)) != .setNotes
     }
     if !visibleConflicts.isEmpty {
       Section("Edit conflicts") {
@@ -810,7 +800,10 @@ struct HarcMobileRecordingDetailView: View {
 
   private func requestLeave(_ action: LeaveAction) {
     pendingLeave = action
-    if hasUnsavedEdits { confirmsDiscard = true } else { performLeave() }
+    Task {
+      await model.recordingEdits?.flushNotes()
+      if hasUnsavedEdits { confirmsDiscard = true } else { performLeave() }
+    }
   }
   private func performLeave() {
     let action = pendingLeave
@@ -837,11 +830,11 @@ struct HarcMobileRecordingDetailView: View {
 
   private func copyForPrompt() {
     guard let detail else { return }
-    var parts = ["# \(detail.summary.title ?? detail.summary.suggestedTitle ?? "Recording")"]
+    var parts = ["# \(HarcMobileUnifiedLibrary.title(detail.summary))"]
     for (heading, text) in [
       ("Summary", detail.summaryMarkdown),
       ("Action items", detail.actionItemsMarkdown),
-      ("Notes", detail.notesMarkdown),
+      ("Notes", model.recordingEdits?.entries[reference]?.notes.text ?? detail.notesMarkdown),
     ] {
       if let text, !text.isEmpty { parts.append("## \(heading)\n\(text)") }
     }
@@ -1038,6 +1031,40 @@ struct HarcMobileRecordingDetailView: View {
     }
   }
 
+  @ViewBuilder private var notesEditor: some View {
+    Section {
+      if let edits = model.recordingEdits, !edits.restoreError {
+        TextEditor(text: Binding(get: { edits.text(for: reference) },
+                                 set: { edits.editNotes($0, for: reference) }))
+          .frame(height: dynamicTypeSize.isAccessibilitySize ? 320 : 240)
+          .focused($notesFocused)
+          .accessibilityLabel("Notes")
+          .accessibilityIdentifier("harc.mobile.detail.notes")
+        Text(edits.status(for: reference).label)
+          .font(.footnote).foregroundStyle(.secondary)
+          .accessibilityIdentifier("harc.mobile.detail.notes.status")
+        if edits.status(for: reference) == .saveFailed {
+          Button("Try saving again") { edits.retrySaving() }
+        }
+        if edits.status(for: reference) == .differentMac {
+          Text("These notes belong to your previous Mac pairing. They remain saved on this iPhone.").font(.footnote)
+        }
+        if edits.status(for: reference) == .conflict {
+          Text("Your notes are safe on this iPhone. Notes on your Mac have changed; choose which version to keep.")
+            .font(.footnote)
+          Text(edits.macNotesForConflict(reference) ?? "No notes on Mac")
+            .font(.callout).lineLimit(6).textSelection(.enabled)
+          Button("Keep iPhone notes") { edits.resolveNotes(reference, useMac: false) }
+          Button("Use Mac notes") { edits.resolveNotes(reference, useMac: true) }
+        }
+      } else {
+        Text("Couldn’t open saved notes. Your existing notes have been kept.")
+      }
+    } header: { Text("Notes") } footer: {
+      Text("Saves on this iPhone as you type. Syncs when your Mac is available.")
+    }
+  }
+
   private func loadDetail() async {
     detailRequestGeneration += 1
     let generation = detailRequestGeneration
@@ -1061,8 +1088,8 @@ struct HarcMobileRecordingDetailView: View {
       tagsDraft.receive(
         text: loaded.summary.tags.joined(separator: ", "), summary: loaded.summary,
         pendingOperations: pending)
-      notesDraft.receive(
-        text: loaded.notesMarkdown ?? "", summary: loaded.summary, pendingOperations: pending)
+      await model.recordingEdits?.observe(loaded, reference: reference)
+      model.recordingEdits?.synchronize()
       for label in loaded.speakerLabels {
         var draft = speakerDrafts[label.speakerIndex] ?? HarcMobileRecordingTextDraft()
         draft.receive(text: label.displayName, summary: loaded.summary, pendingOperations: pending)
