@@ -42,6 +42,41 @@ final class HarcMobileReleaseReadinessUITests: XCTestCase {
         waitForExpectations(timeout: 10)
     }
 
+    func testFirstCaptureGuideIsOptionalAndReopensFromSetup() {
+        for category in ["UICTContentSizeCategoryL", "UICTContentSizeCategoryAccessibilityXXXL"] {
+            let app = makeApp(rootID: UUID().uuidString, additionalArguments: [
+                "-UIPreferredContentSizeCategoryName", category,
+            ])
+            app.launch()
+            let start = app.buttons["harc.mobile.record.start"]
+            XCTAssertTrue(start.waitForExistence(timeout: 20))
+            let guide = app.buttons["harc.mobile.firstCapture.open"]
+            XCTAssertTrue(guide.waitForExistence(timeout: 10))
+            for _ in 0..<6 where !guide.isHittable { app.swipeUp() }
+            XCTAssertTrue(guide.isHittable)
+            guide.tap()
+            XCTAssertTrue(app.navigationBars["Recording guide"].waitForExistence(timeout: 10))
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = "iPhone-first-capture-guide-\(category)"
+            shot.lifetime = .keepAlways
+            add(shot)
+            app.buttons["harc.mobile.firstCapture.done"].tap()
+            XCTAssertTrue(app.navigationBars["Recording guide"].waitForNonExistence(timeout: 10))
+            XCTAssertTrue(start.isEnabled)
+            XCTAssertFalse(app.buttons["harc.mobile.record.stop"].exists)
+            for _ in 0..<6 where !app.buttons["harc.mobile.host.health"].isHittable { app.swipeDown() }
+            openSetupAndSync(in: app)
+            let reopen = app.buttons["harc.mobile.firstCapture.setupLink"]
+            for _ in 0..<6 where !reopen.isHittable { app.swipeUp() }
+            XCTAssertTrue(reopen.isHittable)
+            reopen.tap()
+            XCTAssertTrue(app.navigationBars["Recording guide"].waitForExistence(timeout: 10))
+            XCTAssertFalse(app.buttons["harc.mobile.record.stop"].exists)
+            app.terminate()
+            XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))
+        }
+    }
+
     func testSetupMacCardRemainsUsableAtNormalAndLargestText() {
         for category in ["UICTContentSizeCategoryL", "UICTContentSizeCategoryAccessibilityXXXL"] {
             let app = makeApp(rootID: UUID().uuidString, additionalArguments: [

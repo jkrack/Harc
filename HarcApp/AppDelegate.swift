@@ -156,6 +156,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
                 Task { await self.toggleRecording() }
             }
         }
+        bridge.onStartRecording = { [weak self] in
+            Task { @MainActor [weak self] in
+                // Recheck when the dispatched task actually executes, rather
+                // than sending a delayed request through the toggle action.
+                guard let self, !self.state.isActiveOrPreparing,
+                      !self.bridge.recordingStopInFlight else { return }
+                self.lastStartAttemptAt = Date()
+                await self.startRecording()
+            }
+        }
         bridge.onStopRecording = { [weak self] in
             guard let self,
                   self.state.isActiveOrPreparing,
@@ -3927,6 +3937,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
 
         let root = WelcomeFlowView(
             onFinish: { [weak self] in
+                self?.bridge.showsFirstCaptureGuide = true
                 self?.completeWelcomeFlow(openLibraryAfterClose: true)
             },
             onSkip: { [weak self] in

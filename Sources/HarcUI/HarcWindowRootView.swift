@@ -39,7 +39,16 @@ public struct HarcWindowRootView: View {
     let store: RecordingStore
     let canReviewProjects: @MainActor () -> Bool
     @State private var showProjectReview = false
-    @State private var showQuickThoughts = false
+    private enum QuickThoughtPresentation: Hashable, Identifiable {
+        case regular
+        case dictationPractice
+
+        var id: Self { self }
+    }
+    // Carry the mode in the presentation itself. Separate Boolean state can
+    // open the sheet with the previous mode on its first presentation.
+    @State private var quickThoughtPresentation: QuickThoughtPresentation?
+    @State private var pendingFirstCaptureChoice: FirstCaptureChoice?
     let quickThoughts: QuickThoughtStore?
     let quickThoughtDictation: DictationController?
     @State private var projectReviewNavigation = UUID()
@@ -116,7 +125,7 @@ public struct HarcWindowRootView: View {
     @State var speakerBoundaries: [Int] = []
     @State var titleDraft: String = ""
     @State var librarySearchFocusToken = 0
-    @State var showTideNotes = false
+    @State var recordingDetailSection: RecordingDetailSection = .transcript
     @State var showTideActions = false
     /// The one playback transport for the pane — the transcript's
     /// ⌘-click-to-seek and word highlight drive the same clock the waveform
@@ -281,6 +290,7 @@ public struct HarcWindowRootView: View {
         .onDisappear(perform: handleDisappear)
         .onChange(of: selection) { old, _ in
             flushPendingDetailEdits(previousSelection: old)
+            recordingDetailSection = .transcript
             persistNavigationSnapshot()
             resolvedSpeakerLabels = [:]
             resolvedSpeakerLabelRecordingID = nil
@@ -310,13 +320,30 @@ public struct HarcWindowRootView: View {
         } message: { rec in
             Text("\u{201C}\(rec.displayTitle)\u{201D} will be removed from the library and the audio + transcript files will be deleted from disk.")
         }
-        .sheet(isPresented: $showQuickThoughts) {
+        .sheet(isPresented: $bridge.showsFirstCaptureGuide, onDismiss: finishFirstCaptureChoice) {
+            FirstCaptureGuideView(
+                canStartRecording: !recordingState.isActiveOrPreparing
+                    && !bridge.recordingStopInFlight && bridge.selectedMicrophoneAvailable,
+                offersThoughts: quickThoughts != nil && quickThoughtDictation != nil,
+                choose: { choice in
+                    pendingFirstCaptureChoice = choice
+                    bridge.showsFirstCaptureGuide = false
+                },
+                openSetup: {
+                    pendingFirstCaptureChoice = .setup
+                    bridge.showsFirstCaptureGuide = false
+                },
+                dismiss: { bridge.showsFirstCaptureGuide = false }
+            )
+        }
+        .sheet(item: $quickThoughtPresentation) { presentation in
             if let quickThoughts, let quickThoughtDictation {
                 QuickThoughtsView(
                     store: quickThoughts,
                     dictation: quickThoughtDictation,
                     dictationState: quickThoughtDictation.state,
-                    recordingState: recordingState
+                    recordingState: recordingState,
+                    isDictationPractice: presentation == .dictationPractice
                 )
             }
         }
@@ -439,6 +466,25 @@ public struct HarcWindowRootView: View {
         peopleVM.stop()
     }
 
+    private func finishFirstCaptureChoice() {
+        let choice = pendingFirstCaptureChoice
+        pendingFirstCaptureChoice = nil
+        switch choice {
+        case .recording:
+            // A shortcut can start capture while the sheet is dismissing.
+            // Never let a queued start become a toggle that stops that capture.
+            guard !recordingState.isActiveOrPreparing,
+                  !bridge.recordingStopInFlight, bridge.selectedMicrophoneAvailable else { return }
+            bridge.onStartRecording()
+        case .quickThought, .dictation:
+            quickThoughtPresentation = choice == .dictation ? .dictationPractice : .regular
+        case .setup:
+            bridge.onOpenActivity()
+        case nil:
+            break
+        }
+    }
+
     @ViewBuilder
     var split: some View {
         NavigationSplitView {
@@ -466,7 +512,7 @@ public struct HarcWindowRootView: View {
             ToolbarItemGroup {
                 if quickThoughts != nil, quickThoughtDictation != nil {
                     Button("Quick Thoughts", systemImage: "text.bubble") {
-                        showQuickThoughts = true
+                        quickThoughtPresentation = .regular
                     }
                     .help("Open Quick Thoughts")
                     .accessibilityIdentifier("libraryQuickThoughts")

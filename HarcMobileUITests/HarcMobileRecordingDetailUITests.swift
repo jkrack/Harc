@@ -67,12 +67,15 @@ final class HarcMobileRecordingDetailUITests: XCTestCase {
         keepScreenshot(app, named: "Local-recording-detail-pending")
 
         app.buttons["harc.mobile.detail.done"].tap()
+        XCTAssertTrue(app.buttons["harc.mobile.detail.done"].waitForNonExistence(timeout: 10),
+                      "The detail must close before driving controls behind it")
         XCTAssertTrue(app.buttons["harc.mobile.record.recent"].waitForExistence(timeout: 10))
         openRecent(in: app)
         assertSavedDetail(in: app)
         XCTAssertEqual(app.staticTexts["harc.mobile.detail.title"].label, title)
         XCTAssertEqual(app.buttons["harc.mobile.detail.play"].label, "Play")
         app.buttons["harc.mobile.detail.done"].tap()
+        XCTAssertTrue(app.buttons["harc.mobile.detail.done"].waitForNonExistence(timeout: 10))
 
         app.tabBars.buttons["Library"].tap()
         let libraryRow = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
@@ -164,6 +167,7 @@ final class HarcMobileRecordingDetailUITests: XCTestCase {
         }
         XCTAssertTrue(doneHittable, doneDiagnostic)
         done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 10))
         XCTAssertTrue(app.buttons["harc.mobile.record.recent"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["harc.mobile.record.stop"].exists)
     }
@@ -174,10 +178,13 @@ final class HarcMobileRecordingDetailUITests: XCTestCase {
         assertStorageWarning(in: app)
         let title = app.staticTexts["harc.mobile.detail.title"].label
         app.buttons["harc.mobile.detail.done"].tap()
+        XCTAssertTrue(app.buttons["harc.mobile.detail.done"].waitForNonExistence(timeout: 10),
+                      "Wait for dismissal before scrolling for Recent recording")
         openRecent(in: app)
         assertStorageWarning(in: app)
         XCTAssertEqual(app.staticTexts["harc.mobile.detail.title"].label, title)
         app.buttons["harc.mobile.detail.done"].tap()
+        XCTAssertTrue(app.buttons["harc.mobile.detail.done"].waitForNonExistence(timeout: 10))
         app.tabBars.buttons["Library"].tap()
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
         reveal(row, in: app)

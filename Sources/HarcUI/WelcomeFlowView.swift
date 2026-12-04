@@ -93,8 +93,8 @@ public final class WelcomeFlowModel: ObservableObject {
             id: "dictation",
             eyebrow: "Dictation",
             title: "Speak anywhere, type nowhere",
-            body: "Hold the dictation hotkey (⌃⌥D out of the box), speak, release — the text lands at your cursor in whatever app you're in. Modes can clean it up, turn it into an email, or answer a question about your selected text, all with the local model.",
-            primaryPoint: "Inserting at the cursor needs the Accessibility permission — enable it below or later from Settings.",
+            body: "Hold the dictation hotkey (⌃⌥D out of the box), speak, then release to get text. For a first try, practice inside Harc so you can review the text before copying it. Optional modes can clean it up or turn it into an email with a local model.",
+            primaryPoint: "Automatic paste is optional and needs Accessibility permission. You can try dictation inside Harc without it.",
             secondaryPoint: "Change the hotkey below; modes live in Settings.",
             symbolName: "mic.badge.plus",
             tint: .purple
@@ -102,9 +102,9 @@ public final class WelcomeFlowModel: ObservableObject {
         WelcomeFlowStep(
             id: "setup",
             eyebrow: "Set up",
-            title: "Get the models and permissions in place",
-            body: "Apple's on-device speech recognition prepares automatically and may download language assets. Audio is not uploaded for transcription. Recording works once speech recognition is ready. Summaries and dictation modes use a second, optional model you can grab now or later.",
-            primaryPoint: "Everything below is one-time. Downloads come from Hugging Face; nothing you record ever leaves this Mac.",
+            title: "Prepare for your first capture",
+            body: "Allow microphone access and choose a recording folder. You can record audio while the speech engine prepares. Audio is not uploaded for transcription. Summaries and dictation modes use a separate, optional model you can download now or later.",
+            primaryPoint: "Optional AI models download from Hugging Face. Standalone recording and processing stay on this Mac; pairing with a Host is a separate choice.",
             secondaryPoint: "You can skip any of this — each item is also reachable from Settings.",
             symbolName: "arrow.down.circle",
             tint: .indigo
@@ -112,10 +112,10 @@ public final class WelcomeFlowModel: ObservableObject {
         WelcomeFlowStep(
             id: "start",
             eyebrow: "Start",
-            title: "Make the first capture boring",
-            body: "Use the menu bar button or hotkey to start and stop. Harc saves the audio, transcript, JSON, and searchable library row.",
-            primaryPoint: "Reliability beats live text. Stop when the meeting ends.",
-            secondaryPoint: "Copy or paste the full transcript into your LLM when it is ready.",
+            title: "Try your first capture",
+            body: "Next, choose a short recording, a Quick Thought, or dictation practice inside Harc. Each path shows you where to find and copy the result.",
+            primaryPoint: "Saved audio and a finished transcript are separate steps. Speech processing can finish after you stop.",
+            secondaryPoint: "You can revisit this guide from the Library's empty detail pane.",
             symbolName: "record.circle",
             tint: HarcBrand.live
         ),
@@ -407,17 +407,16 @@ public struct WelcomeFlowView: View {
                         model.goForward()
                     }
                 } label: {
-                    Label(model.isLastStep ? "Start Using Harc" : "Next", systemImage: model.isLastStep ? "checkmark" : "chevron.right")
+                    Label(model.isLastStep ? "Choose First Capture" : "Next", systemImage: model.isLastStep ? "arrow.right" : "chevron.right")
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
-                .accessibilityLabel(model.isLastStep ? "Start Using Harc" : "Next")
+                .accessibilityLabel(model.isLastStep ? "Choose First Capture" : "Next")
                 .accessibilityIdentifier("harc.welcome.next")
             }
             .padding([.horizontal, .top], 28)
 
-            // Honest acknowledgment when leaving setup behind an unfinished
-            // download — recording works the moment the model lands.
+            // Speech readiness is independent of durable audio capture.
             if model.isLastStep, let setup {
                 WelcomeSTTFootnote(setup: setup)
                     .padding(.horizontal, HarcSpacing.xxl)
@@ -457,7 +456,7 @@ private struct WelcomeSTTFootnote: View {
 
     var body: some View {
         if !setup.sttReady {
-            Text("The speech model finishes downloading in the background — recording unlocks when it's ready.")
+            Text("You can record audio while speech recognition prepares. Transcription may need another try when the speech engine is ready.")
                 .font(.harcCaption)
                 .foregroundStyle(.secondary)
         }

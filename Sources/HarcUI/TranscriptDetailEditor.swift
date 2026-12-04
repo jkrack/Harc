@@ -1,18 +1,25 @@
 import SwiftUI
 import AppKit
 
-/// The transcript, editable in place — the Library detail pane's single
-/// text surface, replacing the separate editor window that used to duplicate
-/// this recording's toolbar, transport, find bar and waveform.
+/// Native editing for the transcript and expanded recording notes. Both retain
+/// their native editor across section changes and restore editing availability
+/// explicitly when revealed.
 ///
 /// SwiftUI wrapper around `NSTextView` (not `TextEditor`) because the two
 /// things this surface must do are things `TextEditor` cannot: apply a
 /// background attribute to an arbitrary range (find match, playback word
 /// highlight) and report clicked character offsets for click-to-seek.
 public struct TranscriptDetailEditor: NSViewRepresentable {
+    public enum ContentRole: Equatable {
+        case transcript
+        case notes
+    }
+
+    @Environment(\.isEnabled) private var isEnabled
     @Binding public var text: String
     public let highlightRange: NSRange?
     public let onCommandClick: (Int) -> Void
+    public let contentRole: ContentRole
     /// Session time (ms) for a character offset, or nil to draw no stamp —
     /// the timestamp gutter (audit P1-6). The caller returns nil while the
     /// editor is dirty: offsets shift under edits and a stale WordIndex
@@ -24,27 +31,34 @@ public struct TranscriptDetailEditor: NSViewRepresentable {
         text: Binding<String>,
         highlightRange: NSRange?,
         onCommandClick: @escaping (Int) -> Void,
-        timestampForOffset: ((Int) -> Int?)? = nil
+        timestampForOffset: ((Int) -> Int?)? = nil,
+        contentRole: ContentRole = .transcript
     ) {
         self._text = text
         self.highlightRange = highlightRange
         self.onCommandClick = onCommandClick
         self.timestampForOffset = timestampForOffset
+        self.contentRole = contentRole
     }
 
     public func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
+        let scroll = contentRole == .notes ? NSTextView.scrollableTextView() : NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
         scroll.drawsBackground = false
         scroll.backgroundColor = .clear
 
-        let textView = CmdClickTextView()
-        textView.setAccessibilityIdentifier("harc.transcript.editor")
-        textView.setAccessibilityLabel("Transcript")
-        textView.setAccessibilityHelp("Click a timed word or speaker turn to seek. Text remains editable.")
-        textView.isEditable = true
+        let textView: NSTextView = contentRole == .transcript
+            ? CmdClickTextView()
+            : (scroll.documentView as? NSTextView ?? NSTextView())
+        textView.setAccessibilityIdentifier(contentRole == .transcript ? "harc.transcript.editor" : "harc.notes.editor")
+        textView.setAccessibilityLabel(contentRole == .transcript ? "Transcript" : "My Notes")
+        textView.setAccessibilityHelp(contentRole == .transcript
+            ? "Click a timed word or speaker turn to seek. Text remains editable."
+            : "Personal notes for this recording. Press Command-S to save now.")
+        textView.isEditable = isEnabled
+        textView.isSelectable = isEnabled
         textView.isRichText = false
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
@@ -58,8 +72,10 @@ public struct TranscriptDetailEditor: NSViewRepresentable {
         textView.autoresizingMask = [.width]
         textView.textContainer?.widthTracksTextView = true
         textView.string = text
-        textView.onCommandClick = { [weak coordinator = context.coordinator] offset in
-            coordinator?.parent.onCommandClick(offset)
+        if let transcriptView = textView as? CmdClickTextView {
+            transcriptView.onCommandClick = { [weak coordinator = context.coordinator] offset in
+                coordinator?.parent.onCommandClick(offset)
+            }
         }
 
         scroll.documentView = textView
@@ -74,18 +90,23 @@ public struct TranscriptDetailEditor: NSViewRepresentable {
             scroll.rulersVisible = true
         }
 
-        Self.applySpeakerChannel(to: textView)
+        if contentRole == .transcript { Self.applySpeakerChannel(to: textView) }
         return scroll
     }
 
     public func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let textView = scrollView.documentView as? NSTextView else { return }
+        textView.isEditable = isEnabled
+        textView.isSelectable = isEnabled
+        if !isEnabled, textView.window?.firstResponder === textView {
+            _ = textView.window?.makeFirstResponder(nil)
+        }
         if textView.string != text {
             let selected = textView.selectedRanges
             textView.string = text
             textView.selectedRanges = selected
-            Self.applySpeakerChannel(to: textView)
+            if contentRole == .transcript { Self.applySpeakerChannel(to: textView) }
         }
         if let ruler = scrollView.verticalRulerView as? TranscriptTimestampRuler {
             // Rebind every pass: the closure captures the current document
@@ -236,7 +257,9 @@ public struct TranscriptDetailEditor: NSViewRepresentable {
             if parent.text != newValue {
                 parent.text = newValue
             }
-            TranscriptDetailEditor.applySpeakerChannel(to: tv)
+            if parent.contentRole == .transcript {
+                TranscriptDetailEditor.applySpeakerChannel(to: tv)
+            }
         }
     }
 }

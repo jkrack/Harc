@@ -9,6 +9,12 @@ import HarcModels
 import HarcSummarize
 import AppKit
 
+enum RecordingDetailSection: String, CaseIterable, Hashable {
+    case transcript = "Transcript"
+    case summary = "Summary"
+    case notes = "My Notes"
+}
+
 // Detail-pane view code for `HarcWindowRootView`, split out of the main
 // view file. Same type, same stored state — relocated into an extension to
 // keep each file focused. Members it shares with the rest of the view are
@@ -131,12 +137,17 @@ extension HarcWindowRootView {
                         inspectorContent(recording: recording)
                     }
             } else {
-                ContentUnavailableView(
-                    libraryVM.recordings.isEmpty ? "Ready for your first recording" : "Choose a recording",
-                    systemImage: "waveform",
-                    description: Text(libraryVM.recordings.isEmpty
-                                      ? emptyStateSubtitle : "Pick a person or recording from the sidebar.")
-                )
+                ContentUnavailableView {
+                    Label(libraryVM.recordings.isEmpty ? "Ready for your first recording" : "Choose a recording", systemImage: "waveform")
+                } description: {
+                    Text(libraryVM.recordings.isEmpty
+                         ? emptyStateSubtitle : "Pick a person or recording from the sidebar.")
+                } actions: {
+                    Button("First Capture Guide", systemImage: "sparkles") {
+                        bridge.showsFirstCaptureGuide = true
+                    }
+                    .accessibilityIdentifier("harc.library.firstCapture")
+                }
             }
         }
     }
@@ -203,7 +214,17 @@ extension HarcWindowRootView {
                     model: playerModel
                 )
 
-                if transcriptFindVisible {
+                Picker("Recording content", selection: $recordingDetailSection) {
+                    ForEach(RecordingDetailSection.allCases, id: \.self) { section in
+                        Text(section.rawValue).tag(section)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .font(.harcLabel)
+                .accessibilityIdentifier("harc.recording.sections")
+
+                if transcriptFindVisible, recordingDetailSection == .transcript {
                     transcriptFindBar()
                         .frame(maxWidth: .infinity)
                 }
@@ -215,7 +236,9 @@ extension HarcWindowRootView {
                         .accessibilityIdentifier("harc.transcript.overlap-warning")
                 }
 
-                vocabularySuggestionBar
+                if recordingDetailSection == .transcript {
+                    vocabularySuggestionBar
+                }
             }
             // The header and transcript share the available detail width so
             // the document responds continuously as the split view or window
@@ -225,27 +248,59 @@ extension HarcWindowRootView {
             .padding(.top, 8)
             .padding(.bottom, 16)
 
-            // The transcript, editable in place. This pane is the single
-            // surface — the separate editor window, its second toolbar,
-            // second find bar and hash-derived waveform are gone.
-            GeometryReader { geometry in
-                if geometry.size.width >= 760 { // token-exempt: two-column detail breakpoint.
-                    HStack(alignment: .top, spacing: 18) {
-                        transcriptEditorBody
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        detailInsights(recording: recording)
-                            .frame(width: 350) // token-exempt: Tide insight column.
+            ZStack(alignment: .topLeading) {
+                // Keep the native editor's undo history and scroll position
+                // when reading a summary or writing personal notes.
+                transcriptWorkspace(recording: recording)
+                    .opacity(recordingDetailSection == .transcript ? 1 : 0)
+                    .disabled(recordingDetailSection != .transcript)
+                    .allowsHitTesting(recordingDetailSection == .transcript)
+                    .accessibilityHidden(recordingDetailSection != .transcript)
+
+                if recordingDetailSection == .summary {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: HarcSpacing.md) {
+                            recordingSummaryCard(recording: recording, showActionItems: true)
+                            if let speakers = detailDocument?.speakers, !speakers.isEmpty {
+                                tideTalkTimeCard(speakers)
+                            }
+                        }
+                        .padding(.bottom, HarcSpacing.lg)
                     }
-                    .padding(.horizontal, 24)
-                } else {
-                    VStack(spacing: 8) {
-                        transcriptEditorBody
-                        detailInsights(recording: recording)
-                            .frame(maxHeight: 150)
-                    }
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, HarcSpacing.xl)
+                }
+
+                // Retain one recording-bound editor across section changes.
+                // Rebuilding it on each visit can replace an unsaved draft
+                // with the older value still arriving from the Library.
+                if let recID = recording.id {
+                    NotesCardView(
+                        itemID: recID,
+                        notes: recording.notesMarkdown,
+                        title: "My Notes",
+                        expandsEditor: true,
+                        isActive: recordingDetailSection == .notes,
+                        onSave: { [store] text in
+                            try await store.updateNotes(id: recID, markdown: text)
+                        }
+                    )
+                    .id(recID)
+                    .padding(.horizontal, HarcSpacing.xl)
+                    .padding(.bottom, HarcSpacing.lg)
+                    .opacity(recordingDetailSection == .notes ? 1 : 0)
+                    .disabled(recordingDetailSection != .notes)
+                    .allowsHitTesting(recordingDetailSection == .notes)
+                    .accessibilityHidden(recordingDetailSection != .notes)
+                } else if recordingDetailSection == .notes {
+                    ContentUnavailableView(
+                        "Notes will be available after saving",
+                        systemImage: "note.text",
+                        description: Text("Your recording is still being added to the Library.")
+                    )
                 }
             }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("harc.recording.workspace")
         }
         .navigationTitle(recording.displayTitle)
         .background(transcriptKeyboardShortcuts())
@@ -284,6 +339,47 @@ extension HarcWindowRootView {
         }
     }
 
+    private func transcriptWorkspace(recording: Recording) -> some View {
+        GeometryReader { geometry in
+            if geometry.size.width >= 760 { // token-exempt: two-column detail breakpoint.
+                HStack(alignment: .top, spacing: HarcSpacing.lg) {
+                    transcriptEditorBody
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    detailInsights(recording: recording)
+                        .frame(width: 350) // token-exempt: Tide insight column.
+                }
+                .padding(.horizontal, HarcSpacing.xl)
+            } else {
+                VStack(spacing: HarcSpacing.sm) {
+                    transcriptEditorBody
+                    detailInsights(recording: recording)
+                        .frame(maxHeight: 150) // token-exempt: compact insight preview.
+                }
+                .padding(.horizontal, HarcSpacing.lg)
+            }
+        }
+    }
+
+    private func recordingSummaryCard(recording: Recording, showActionItems: Bool) -> some View {
+        SummaryCardView(
+            recording: recording,
+            store: store,
+            activeSummarizerID: prefs.activeSummarizerID,
+            hasTranscript: hasTranscriptContent,
+            showActionItems: showActionItems,
+            onClearSummary: { id in
+                Task {
+                    do {
+                        try await store.clearSummaryStatus(id: id)
+                        mutationFailure = nil
+                    } catch {
+                        reportMutationFailure(.clearSummary(recording.displayTitle), error: error)
+                    }
+                }
+            }
+        )
+    }
+
     /// Length of the saved audio, or nil when the recording has none worth
     /// showing (no end time, or at most a second).
     private func recordedDuration(of recording: Recording) -> String? {
@@ -314,23 +410,7 @@ extension HarcWindowRootView {
                 if hasTranscriptContent || recording.summaryMarkdown?.harcTrimmedNonEmpty != nil
                     || recording.summaryStatusKind != nil
                     || recording.id.map({ queueStore.isQueued($0) || queueStore.current == $0 }) == true {
-                    SummaryCardView(
-                        recording: recording,
-                        store: store,
-                        activeSummarizerID: prefs.activeSummarizerID,
-                        hasTranscript: hasTranscriptContent,
-                        showActionItems: false,
-                        onClearSummary: { id in
-                            Task {
-                                do {
-                                    try await store.clearSummaryStatus(id: id)
-                                    mutationFailure = nil
-                                } catch {
-                                    reportMutationFailure(.clearSummary(recording.displayTitle), error: error)
-                                }
-                            }
-                        }
-                    )
+                    recordingSummaryCard(recording: recording, showActionItems: false)
                 }
                 HStack(alignment: .top, spacing: 10) {
                     if let markdown = recording.actionItemsMarkdown?.harcTrimmedNonEmpty {
@@ -342,29 +422,25 @@ extension HarcWindowRootView {
                             .frame(maxWidth: .infinity)
                     }
                 }
-                if recording.notesMarkdown?.harcTrimmedNonEmpty != nil || showTideNotes {
-                    if let recID = recording.id {
-                        NotesCardView(
-                            itemID: recID,
-                            notes: recording.notesMarkdown,
-                            onSave: { [store] text in
-                                try await store.updateNotes(id: recID, markdown: text)
-                            }
-                        )
-                    }
-                } else if recording.id != nil {
+                if recording.id != nil {
                     Button {
-                        showTideNotes = true
+                        recordingDetailSection = .notes
                     } label: {
-                        Label("Add notes", systemImage: "plus")
-                            .font(.harcCaption)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, HarcSpacing.md)
-                            .padding(.vertical, HarcSpacing.sm)
-                            .contentShape(Rectangle())
+                        VStack(alignment: .leading, spacing: HarcSpacing.sm) {
+                            Label("My Notes", systemImage: "note.text")
+                                .font(.harcCaption.weight(.semibold))
+                            Text(recording.notesMarkdown?.harcTrimmedNonEmpty ?? "Add context, links, or follow-ups.")
+                                .font(.harcBody)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(3)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(HarcSpacing.md)
+                        .background(HarcTideStyle.cardFill, in: RoundedRectangle(cornerRadius: HarcTideStyle.cardRadius))
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(HarcTideStyle.cyan)
+                    .help("Open your notes for this recording")
                 }
             }
             .padding(.bottom, HarcSpacing.md)
@@ -825,6 +901,7 @@ extension HarcWindowRootView {
     func transcriptKeyboardShortcuts() -> some View {
         HStack {
             Button("Find in transcript") {
+                recordingDetailSection = .transcript
                 transcriptFindVisible = true
                 transcriptSearchFocused = true
             }
@@ -834,14 +911,17 @@ extension HarcWindowRootView {
                 Task { await performAutosave(text: editorText) }
             }
             .keyboardShortcut("s", modifiers: [.command])
+            .disabled(recordingDetailSection != .transcript)
             Button("Next speaker") {
                 jumpToSpeakerBoundary(forward: true)
             }
             .keyboardShortcut(.downArrow, modifiers: [.command])
+            .disabled(recordingDetailSection != .transcript)
             Button("Previous speaker") {
                 jumpToSpeakerBoundary(forward: false)
             }
             .keyboardShortcut(.upArrow, modifiers: [.command])
+            .disabled(recordingDetailSection != .transcript)
         }
         .frame(width: 0, height: 0)
         .opacity(0)
