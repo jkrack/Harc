@@ -332,7 +332,9 @@ final class HarcMobileRecordingEdits {
                             let fresh = try await coordinator.recordingDetail(canonicalID: summary.canonicalID)
                             await observe(fresh, reference: reference)
                         }
-                    } else if current.pinPending {
+                    } else if current.pinPending, !current.notes.hasQueuedSubmission {
+                        // Both fields use the recording revision. Wait for the
+                        // notes operation to settle before signing a pin edit.
                         guard try !coordinator.hasPendingEdit(summary: summary, kind: .setPinned) else { continue }
                         if let op = current.pinOperation,
                            try coordinator.pendingMetadataOperationIDs().contains(op) { continue }

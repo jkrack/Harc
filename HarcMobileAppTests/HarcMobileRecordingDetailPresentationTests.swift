@@ -572,6 +572,32 @@ final class HarcMobileRecordingDetailPresentationTests: XCTestCase {
         restored.setForeground(false)
     }
 
+    @MainActor
+    func testPinWaitsForQueuedNotesRevisionBeforeSending() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let summary = try hostRecording(origin: localRecording().originID)
+        let reference = HarcMobileRecordingReference.origin(try XCTUnwrap(summary.originID))
+        let host = RecordingEditHostFixture(summary: summary)
+        let edits = HarcMobileRecordingEdits(files: .init(root: root))
+        await edits.start(coordinator: host, foreground: true)
+        edits.editNotes("Queued notes", for: reference)
+        try await waitUntil { host.submissions.count == 1 }
+        edits.setPinned(true, for: reference)
+        await edits.flushNotes()
+        // Exercise the autosave controller's delayed next cycle while the exact
+        // notes operation is outstanding. Local pinning remains immediate.
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertTrue(edits.isPinned(reference))
+        XCTAssertTrue(host.pinValues.isEmpty, "Pin must use the revision after queued notes settle")
+        try host.completeQueuedNotes()
+        host.applyImmediately = true
+        edits.synchronize()
+        try await waitUntil { host.pinValues == [true] && host.recordings.first?.pinned == true }
+        try await waitUntil { edits.status(for: reference) == .synced }
+        edits.setForeground(false)
+    }
+
     func testNotesFilesRejectSymlinkedDirectoryWithoutChangingTarget() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -644,10 +670,13 @@ private final class RecordingEditHostFixture: HarcMobileRecordingEditSyncing {
     var submissions: [String] = []
     var pinValues: [Bool] = []
     var pending = Set<OperationID>()
+    var pendingKinds: [OperationID: OfflineMetadataMutationKind] = [:]
     init(summary: LibraryRecordingSummary? = nil) { recordings = summary.map { [$0] } ?? [] }
     func recordingEditBinding() throws -> String { binding }
     func pendingMetadataOperationIDs() throws -> Set<OperationID> { pending }
-    func hasPendingEdit(summary: LibraryRecordingSummary, kind: OfflineMetadataMutationKind) throws -> Bool { !pending.isEmpty }
+    func hasPendingEdit(summary: LibraryRecordingSummary, kind: OfflineMetadataMutationKind) throws -> Bool {
+        pendingKinds.values.contains(kind)
+    }
     func recordingDetail(canonicalID: CanonicalRecordingID) async throws -> LibraryRecordingDetail {
         try .init(summary: XCTUnwrap(recordings.first), notesMarkdown: notes)
     }
@@ -658,6 +687,7 @@ private final class RecordingEditHostFixture: HarcMobileRecordingEditSyncing {
         onQueued: (@MainActor (OperationID) async throws -> Void)?) async throws -> HarcMobileLibraryCoordinator.MetadataSubmission {
         let op = OperationID(UUID())
         pending.insert(op)
+        pendingKinds[op] = mutation.queueKind
         try await onQueued?(op)
         if case .setNotesMarkdown(let text) = mutation { submissions.append(text ?? "") }
         if case .setPinned(let value) = mutation { pinValues.append(value) }
@@ -667,6 +697,7 @@ private final class RecordingEditHostFixture: HarcMobileRecordingEditSyncing {
     func completeQueuedNotes() throws {
         notes = submissions.last ?? ""
         pending.removeAll()
+        pendingKinds.removeAll()
         if let summary = recordings.first {
             recordings = [try .init(canonicalID: summary.canonicalID, originID: summary.originID,
                 revision: summary.revision.next(), startedAt: summary.startedAt,
