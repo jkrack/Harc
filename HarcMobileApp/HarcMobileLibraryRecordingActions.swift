@@ -56,7 +56,7 @@ struct HarcMobileLibraryRecordingActions: ViewModifier {
     private var pinAction: some View {
         Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") { togglePin() }
             .tint(HarcMobilePalette.action)
-            .disabled(model.recordingEdits == nil || model.recordingEdits?.restoreError == true)
+            .disabled(model.recordingEdits?.isReady != true)
     }
     private var syncAction: some View {
         Button("Sync now", systemImage: "arrow.triangle.2.circlepath") {

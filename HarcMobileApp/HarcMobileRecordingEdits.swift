@@ -131,7 +131,7 @@ final class HarcMobileRecordingEdits {
     private var syncRequested = false
     private var coordinator: (any HarcMobileRecordingEditSyncing)?
     private var foreground = false
-    private var restored = false
+    private(set) var isReady = false
 
     init(files: HarcMobileRecordingEditFiles) { self.files = files }
 
@@ -139,14 +139,14 @@ final class HarcMobileRecordingEdits {
         self.coordinator = coordinator
         self.foreground = foreground
         guard foreground else { return }
-        if !restored {
+        if !isReady {
             do {
                 let loaded = try await files.loadAll()
                 for entry in loaded {
                     entries[entry.reference] = entry; saved[entry.reference] = entry
                     statuses[entry.reference] = entry.needsSync ? .waitingForMac : (entry.binding == nil ? .savedOnPhone : .synced)
                 }
-                restored = true; restoreError = false
+                isReady = true; restoreError = false
             } catch { restoreError = true; return }
         }
         persistPending()
@@ -183,7 +183,7 @@ final class HarcMobileRecordingEdits {
     }
 
     func editNotes(_ text: String, for reference: HarcMobileRecordingReference) {
-        guard restored, !restoreError else { return }
+        guard isReady, !restoreError else { return }
         guard text.utf8.count <= HarcMobileRecordingEditFiles.maximumNoteBytes else { return }
         var entry = entries[reference] ?? .init(reference: reference)
         entry.notes.text = text
@@ -192,7 +192,7 @@ final class HarcMobileRecordingEdits {
     }
 
     func setPinned(_ value: Bool, for reference: HarcMobileRecordingReference) {
-        guard restored, !restoreError else { return }
+        guard isReady, !restoreError else { return }
         var entry = entries[reference] ?? .init(reference: reference)
         entry.pinned = value; entry.pinPending = true
         entries[reference] = entry; statuses[reference] = .saving
@@ -224,7 +224,7 @@ final class HarcMobileRecordingEdits {
     }
 
     func observe(_ detail: LibraryRecordingDetail, reference: HarcMobileRecordingReference) async {
-        guard restored, foreground, let coordinator else { return }
+        guard isReady, foreground, let coordinator else { return }
         do {
             let binding = try coordinator.recordingEditBinding()
             var entry = entries[reference] ?? .init(reference: reference)
@@ -253,7 +253,7 @@ final class HarcMobileRecordingEdits {
     }
 
     private func persistPending() {
-        guard restored, persistenceTask == nil else { return }
+        guard isReady, persistenceTask == nil else { return }
         persistenceTask = Task { [weak self] in
             guard let self else { return }
             var didWrite = false
@@ -280,7 +280,7 @@ final class HarcMobileRecordingEdits {
     /// Called on Library refresh as well as editing. Only one signed mutation
     /// per field is outstanding; later typing is independently saved on iPhone.
     func synchronize() {
-        guard restored, foreground, let coordinator else { return }
+        guard isReady, foreground, let coordinator else { return }
         guard syncTask == nil else { syncRequested = true; return }
         syncTask = Task { [weak self] in
             guard let self else { return }

@@ -1033,7 +1033,7 @@ struct HarcMobileRecordingDetailView: View {
 
   @ViewBuilder private var notesEditor: some View {
     Section {
-      if let edits = model.recordingEdits, !edits.restoreError {
+      if let edits = model.recordingEdits, edits.isReady {
         TextEditor(text: Binding(get: { edits.text(for: reference) },
                                  set: { edits.editNotes($0, for: reference) }))
           .frame(height: dynamicTypeSize.isAccessibilitySize ? 320 : 240)
@@ -1057,8 +1057,10 @@ struct HarcMobileRecordingDetailView: View {
           Button("Keep iPhone notes") { edits.resolveNotes(reference, useMac: false) }
           Button("Use Mac notes") { edits.resolveNotes(reference, useMac: true) }
         }
-      } else {
+      } else if model.recordingEdits?.restoreError == true {
         Text("Couldn’t open saved notes. Your existing notes have been kept.")
+      } else {
+        ProgressView("Opening notes…")
       }
     } header: { Text("Notes") } footer: {
       Text("Saves on this iPhone as you type. Syncs when your Mac is available.")
