@@ -19,6 +19,7 @@ enum HarcDesktopClientRecovery {
     struct Outcome: Sendable {
         let report: ClientRecoverSyncReport
         let blockedOrigins: Set<OriginRecordingID>
+        let uncommittedCount: Int
         let localCandidates: [LocalCandidate]
     }
 
@@ -211,6 +212,7 @@ enum HarcDesktopClientRecovery {
                 issues: deduplicated(issues)
             ),
             blockedOrigins: blockedOrigins,
+            uncommittedCount: reconciled.filter { $0.stateMachine.state != .committed }.count,
             localCandidates: localCandidates.sorted {
                 $0.sidecar.capture.captureStartedAt
                     < $1.sidecar.capture.captureStartedAt

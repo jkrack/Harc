@@ -23,6 +23,7 @@ final class HarcDesktopClientRuntime: ObservableObject {
 
     let identity: InstallationSigningIdentity
     let transferStore: HarcTransferStore
+    private let inventoryStore: HarcTransferStore
     let libraryCache: HarcLibraryCache
     let transferCoordinator: HarcDesktopClientTransferCoordinator
     let pairingCoordinator: HarcDesktopClientPairingCoordinator
@@ -44,12 +45,15 @@ final class HarcDesktopClientRuntime: ObservableObject {
     private init(
         identity: InstallationSigningIdentity,
         transferStore: HarcTransferStore,
+        inventoryStore: HarcTransferStore,
         libraryCache: HarcLibraryCache,
         root: URL,
+        initialUncommittedCount: Int,
         audioPolicy: HarcLibraryAudioPolicy
     ) throws {
         self.identity = identity
         self.transferStore = transferStore
+        self.inventoryStore = inventoryStore
         self.libraryCache = libraryCache
         self.root = root
         diagnosticLog = try HarcDiagnosticLogStore(
@@ -77,7 +81,9 @@ final class HarcDesktopClientRuntime: ObservableObject {
             libraryCache: libraryCache,
             clientRoot: root,
             routeURL: routeURL,
-            diagnosticLog: diagnosticLog
+            diagnosticLog: diagnosticLog,
+            initialUncommittedCount: initialUncommittedCount,
+            inventoryStore: inventoryStore
         )
         self.transferCoordinator = transferCoordinator
         let libraryCoordinator = HarcMobileLibraryCoordinator(
@@ -145,16 +151,22 @@ final class HarcDesktopClientRuntime: ObservableObject {
             installationDeviceID: identity.deviceID
         )
         let libraryCache = try HarcLibraryCache(rootDirectory: root)
-        let startupRecovery = try HarcDesktopClientRecovery.reconcile(
-            root: root,
-            store: transferStore,
-            deviceID: identity.deviceID
-        )
+        let deviceID = identity.deviceID
+        let startupRecovery = try await Task.detached(priority: .userInitiated) {
+            // History reads hold GRDB's serial DatabaseQueue. Give them their own
+            // connection to the same WAL so an adoption read on the UI cannot queue behind them.
+            let inventoryStore = try HarcTransferStore(rootDirectory: root, installationDeviceID: deviceID)
+            let recovery = try HarcDesktopClientRecovery.reconcile(root: root, store: inventoryStore, deviceID: deviceID)
+            return (store: inventoryStore, report: recovery.report,
+                    blockedOrigins: recovery.blockedOrigins, uncommittedCount: recovery.uncommittedCount)
+        }.value
         let runtime = try HarcDesktopClientRuntime(
             identity: identity,
             transferStore: transferStore,
+            inventoryStore: startupRecovery.store,
             libraryCache: libraryCache,
             root: root,
+            initialUncommittedCount: startupRecovery.uncommittedCount,
             audioPolicy: audioPolicy
         )
         runtime.lastRecoverSyncReport = startupRecovery.report
@@ -205,16 +217,14 @@ final class HarcDesktopClientRuntime: ObservableObject {
                     )
                 }
                 self?.refreshStatus()
-                self?.transferCoordinator.retryPending()
+                self?.transferCoordinator.retryPending(.captureAccepted)
             }
         }
     }
 
     func refreshStatus() {
         do {
-            pendingCaptureCount = try transferStore.recordingOutboxes().filter {
-                $0.stateMachine.state != .committed
-            }.count
+            pendingCaptureCount = transferCoordinator.uncommittedCount
             statusMessage = transferCoordinator.statusMessage
             hostConnectionState = try makeHostConnectionState()
             hostHealthSnapshot = try makeHostHealthSnapshot()
@@ -469,14 +479,14 @@ final class HarcDesktopClientRuntime: ObservableObject {
             message: "Recover & Sync requested"
         )
         let root = root
-        let transferStore = transferStore
+        let inventoryStore = inventoryStore
         let deviceID = identity.deviceID
         let outcome: HarcDesktopClientRecovery.Outcome
         do {
             outcome = try await Task.detached(priority: .userInitiated) {
                 try HarcDesktopClientRecovery.reconcile(
                     root: root,
-                    store: transferStore,
+                    store: inventoryStore,
                     deviceID: deviceID
                 )
             }.value
@@ -519,7 +529,7 @@ final class HarcDesktopClientRuntime: ObservableObject {
             context: Self.recoveryContext(report)
         )
         transferCoordinator.setRecoveryBlockedOrigins(outcome.blockedOrigins)
-        transferCoordinator.retryPending()
+        transferCoordinator.retryPending(.recovery)
         refreshStatus()
         return report
     }
@@ -538,7 +548,7 @@ final class HarcDesktopClientRuntime: ObservableObject {
     /// subsequent connection still has to authenticate against the persisted
     /// Host authority before any queue work can advance.
     func handleConnectivityRestored() {
-        transferCoordinator.retryPending()
+        transferCoordinator.retryPending(.connection)
         libraryCoordinator.refresh()
         transferCoordinator.probeHostIfIdle()
         refreshStatus()

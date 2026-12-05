@@ -1,6 +1,7 @@
 import Combine
 import CryptoKit
 import Foundation
+import os
 import HarcAudioMobile
 import HarcClientStore
 import HarcClientTransport
@@ -160,11 +161,13 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
         }
     }
     private var deliveryFailures = HarcDesktopDeliveryFailures()
-    @Published private(set) var pendingCount = 0
-    @Published private(set) var pendingProcessingCount = 0
-    @Published private(set) var pendingSpeakerCount = 0
-    @Published private(set) var speakerRepairCount = 0
-    @Published private(set) var speakerReviewCount = 0
+    @Published private var counts = InventoryCounts()
+    var uncommittedCount: Int { counts.uncommitted }
+    var pendingCount: Int { counts.recordings }
+    var pendingProcessingCount: Int { counts.processing }
+    var pendingSpeakerCount: Int { counts.speakers }
+    var speakerRepairCount: Int { counts.repairs }
+    var speakerReviewCount: Int { counts.reviews }
     @Published private(set) var hostProbeState: HostProbeState = .notChecked
     @Published private(set) var lastAuthenticatedContact:
         HarcDesktopHostContactEvidence?
@@ -179,7 +182,16 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
     private let retryURL: URL
     private let contactURL: URL
     private let diagnosticLog: HarcDiagnosticLogStore
-    private let readOutboxes: () throws -> [StoredRecordingOutbox]
+    private let inventoryReader: InventoryReader
+    private(set) var inventoryTask: Task<Void, Never>?
+    enum InventoryTrigger: String, Sendable {
+        case retry, newAdoption, launch, timer, captureAccepted, recovery, connection
+    }
+    private let inventoryTrace = OSSignposter(subsystem: "com.harc.Harc", category: "ClientInventory")
+    private var inventoryTrigger = InventoryTrigger.retry
+    private var inventoryRevision: UInt64 = 0
+    private var nextReviewDeadline: Date?
+    private var probeAfterInventory = false
     private let transferOverride: ((HarcMobileFinalizedMaster) async throws -> String?)?
     private var queue: [HarcMobileFinalizedMaster] = []
     private var queuedOrigins = Set<OriginRecordingID>()
@@ -199,7 +211,9 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
         clientRoot: URL,
         routeURL: URL,
         diagnosticLog: HarcDiagnosticLogStore,
-        readOutboxes: (() throws -> [StoredRecordingOutbox])? = nil,
+        initialUncommittedCount: Int = 0,
+        inventoryStore: HarcTransferStore? = nil,
+        readOutboxes: (@Sendable () throws -> [StoredRecordingOutbox])? = nil,
         transferOverride: ((HarcMobileFinalizedMaster) async throws -> String?)? = nil
     ) throws {
         self.identity = identity
@@ -213,8 +227,13 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
         retryURL = clientRoot.appendingPathComponent("host-retry.json")
         contactURL = clientRoot.appendingPathComponent("host-contact.json")
         self.diagnosticLog = diagnosticLog
-        self.readOutboxes = readOutboxes ?? { try store.recordingOutboxes() }
+        let readerStore = inventoryStore ?? store
+        inventoryReader = InventoryReader(
+            store: readerStore, root: clientRoot, deviceID: identity.deviceID,
+            readOutboxes: readOutboxes ?? { try readerStore.recordingOutboxes() }
+        )
         self.transferOverride = transferOverride
+        counts.uncommitted = initialUncommittedCount
         if let data = try? Data(contentsOf: retryURL, options: .mappedIfSafe),
            let persisted = try? JSONDecoder().decode(
                HarcDesktopRetrySchedule.self,
@@ -299,7 +318,7 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
         }
     }
 
-    func retryPending() {
+    func retryPending(_ trigger: InventoryTrigger = .retry) {
         hostProbeTask?.cancel()
         hostProbeTask = nil
         retryTask?.cancel()
@@ -307,14 +326,14 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
         retrySchedule.reset()
         nextAutomaticRetryAt = nil
         persistRetrySchedule()
-        inventoryPending()
+        inventoryPending(trigger)
     }
 
     /// A newly persisted adoption is the only event allowed to clear a
     /// terminal pairing-repair probe result.
     func hostAdoptionDidChange() {
         hostProbeState = .notChecked
-        retryPending()
+        retryPending(.newAdoption)
     }
 
     /// Restores pending work at launch without erasing the durable failure
@@ -339,7 +358,7 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
             return
         }
         nextAutomaticRetryAt = nil
-        inventoryPending()
+        inventoryPending(.launch)
     }
 
     /// Performs a lightweight authenticated session check only while no
@@ -347,6 +366,10 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
     /// closes immediately; capture and durable outbox work always take
     /// precedence over this presentation/health signal.
     func probeHostIfIdle() {
+        if inventoryTask != nil {
+            probeAfterInventory = true
+            return
+        }
         guard hostProbeTask == nil,
               worker == nil,
               queue.isEmpty,
@@ -421,156 +444,93 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
         }
     }
 
-    private func inventoryPending() {
-        do {
-            let activeTrust = try store.activeAdoption()?.tuple
-            let outboxes = try readOutboxes()
-            let eligibleOutboxes = outboxes.filter { outbox in
-                !recoveryBlockedOrigins.contains(
-                    outbox.finalizedCapture.capture.originRecordingID
-                )
-                    && outbox.stateMachine.state != .securityBlocked
-                    && outbox.integrityBlock == nil
-                    && (outbox.finalizedCapture.masterFileState == .present
-                        || (try? Self.hasVerifiedHostCopy(outbox, store: store, expectedTrust: activeTrust)) == true)
+    /// Only one full scan runs at a time. Requests arriving during I/O invalidate
+    /// its snapshot and share one follow-up using the latest recovery inputs.
+    private func inventoryPending(_ trigger: InventoryTrigger) {
+        inventoryTrigger = trigger
+        inventoryTrace.emitEvent("Request inventory", "\(trigger.rawValue, privacy: .public)")
+        inventoryRevision &+= 1
+        guard inventoryTask == nil else { return }
+        inventoryTask = Task {
+            defer {
+                if !Task.isCancelled {
+                    inventoryTask = nil
+                    if probeAfterInventory {
+                        probeAfterInventory = false
+                        probeHostIfIdle()
+                    }
+                }
             }
-            let pending = eligibleOutboxes.filter { outbox in
-                outbox.stateMachine.state != .securityBlocked && (
-                    outbox.stateMachine.state != .committed
-                        || Self.needsProcessingArtifact(
-                            origin: outbox.finalizedCapture.capture
-                                .originRecordingID,
-                            clientRoot: clientRoot,
-                            expectedTrust: activeTrust
-                        )
-                        || Self.needsSpeakerObservations(
-                            origin: outbox.finalizedCapture.capture
-                                .originRecordingID,
-                            clientRoot: clientRoot,
-                            expectedTrust: activeTrust
-                        )
-                )
+            while !Task.isCancelled {
+                let revision = inventoryRevision
+                do {
+                    let result = try await inventoryReader.scan(.inventory,
+                        blocked: recoveryBlockedOrigins, failedIDs: deliveryFailures.recordingIDs)
+                    guard !Task.isCancelled else { return }
+                    guard revision == inventoryRevision else { continue }
+                    guard result.trust == (try store.activeAdoption()?.tuple) else { continue }
+                    inventoryTrace.emitEvent("Apply inventory", "\(self.inventoryTrigger.rawValue, privacy: .public)")
+                    publish(result)
+                    diagnosticLog.append(severity: result.masters.isEmpty ? .success : .info,
+                        area: "transfer", stage: "queue-inventory",
+                        message: result.masters.isEmpty ? "No recordings need Host transfer" : "Queued recoverable recordings for Host transfer",
+                        context: ["pending": String(result.masters.count)])
+                    for master in result.masters where queuedOrigins.insert(master.originRecordingID).inserted {
+                        queue.append(master)
+                    }
+                    deliveryFailures.inventorySucceeded(completedRecordings: result.proof.recordings)
+                    if result.masters.isEmpty, worker == nil {
+                        state = .idle
+                        clearAutomaticRetry()
+                        scheduleNextSpeakerReview()
+                    }
+                    startWorkerIfNeeded()
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    guard revision == inventoryRevision else { continue }
+                    logFailure(error, stage: "queue-inventory", recording: nil)
+                    state = .retryNeeded(nil, error.localizedDescription)
+                    scheduleAutomaticRetry(reason: "queue-inventory")
+                }
+                return
             }
-            pendingCount = pending.filter {
-                $0.stateMachine.state != .committed
-            }.count
-            pendingProcessingCount = pending.filter {
-                Self.needsProcessingArtifact(
-                    origin: $0.finalizedCapture.capture.originRecordingID,
-                    clientRoot: clientRoot,
-                    expectedTrust: activeTrust
-                )
-            }.count
-            pendingSpeakerCount = pending.filter {
-                Self.needsSpeakerObservations(
-                    origin: $0.finalizedCapture.capture.originRecordingID,
-                    clientRoot: clientRoot,
-                    expectedTrust: activeTrust
-                )
-            }.count
-            speakerRepairCount = Self.speakerRepairCount(
-                outboxes: eligibleOutboxes,
-                clientRoot: clientRoot
-            )
-            speakerReviewCount = Self.speakerReviewCount(
-                outboxes: eligibleOutboxes,
-                clientRoot: clientRoot,
-                expectedTrust: activeTrust
-            )
-            diagnosticLog.append(
-                severity: pending.isEmpty ? .success : .info,
-                area: "transfer",
-                stage: "queue-inventory",
-                message: pending.isEmpty
-                    ? "No recordings need Host transfer"
-                    : "Queued recoverable recordings for Host transfer",
-                context: ["pending": String(pending.count)]
-            )
-            for outbox in pending {
-                let master = try Self.master(from: outbox.finalizedCapture)
-                guard queuedOrigins.insert(master.originRecordingID).inserted
-                else { continue }
-                queue.append(master)
-            }
-            // A successful scan clears only the scan-level error and recording
-            // errors independently proved complete by receipt/metadata evidence.
-            // An empty eligible queue is not itself completion evidence.
-            let failedIDs = deliveryFailures.recordingIDs
-            let completed = try durablyCompletedRecordings(outboxes.filter {
-                failedIDs.contains($0.finalizedCapture.capture.originRecordingID.recordingUUID)
-            }, expectedTrust: activeTrust)
-            deliveryFailures.inventorySucceeded(completedRecordings: completed)
-            if pending.isEmpty {
-                state = .idle
-                clearAutomaticRetry()
-                scheduleNextSpeakerReview()
-            }
-            startWorkerIfNeeded()
-        } catch {
-            logFailure(error, stage: "queue-inventory", recording: nil)
-            state = .retryNeeded(nil, error.localizedDescription)
-            scheduleAutomaticRetry(reason: "queue-inventory")
         }
     }
 
-    /// Reconcile post-commit transport/cleanup failures without inventing a new
-    /// upload for already-complete work. Missing, foreign, corrupt, blocked or
-    /// pending evidence leaves the recording's original failure visible.
+    private func publish(_ result: InventorySnapshot) {
+        if counts != result.counts { counts = result.counts }
+        nextReviewDeadline = result.nextReview
+        for (id, type) in result.proof.deferred {
+            diagnosticLog.append(severity: .info, area: "transfer", stage: "completion-proof-deferred",
+                message: "Retained delivery failure because completion evidence could not be verified",
+                context: recordingContext(id, extra: ["error_type": type]))
+        }
+    }
+
     func durablyCompletedRecordings(
         _ outboxes: [StoredRecordingOutbox], expectedTrust: AdoptedTrustTuple?
-    ) throws -> Set<UUID> {
-        var completed = Set<UUID>()
-        for outbox in outboxes {
-            let capture = outbox.finalizedCapture.capture
-            let origin = capture.originRecordingID
-            guard origin.deviceID == identity.deviceID,
-                  !recoveryBlockedOrigins.contains(origin),
-                  try Self.hasVerifiedHostCopy(outbox, store: store, expectedTrust: expectedTrust) else { continue }
-            let sidecarURL = Self.captureSidecarURL(origin: origin, clientRoot: clientRoot)
-            do {
-                let sidecarData = try Data(contentsOf: sidecarURL, options: .mappedIfSafe)
-                let sidecar = try JSONDecoder().decode(HarcDesktopClientCaptureSidecar.self, from: sidecarData)
-                try HarcDesktopClientRecovery.validateHostOnlyCapture(sidecar.capture,
-                    stored: capture, recordingUUID: origin.recordingUUID, deviceID: identity.deviceID)
-                guard !sidecar.speakerProcessingNeedsRetry,
-                      !Self.needsProcessingArtifact(origin: origin, clientRoot: clientRoot, expectedTrust: expectedTrust),
-                      !Self.needsSpeakerObservations(origin: origin, clientRoot: clientRoot, expectedTrust: expectedTrust) else { continue }
-                let processingURL = Self.processingMarkerURL(origin: origin, clientRoot: clientRoot)
-                let speakerURL = Self.speakerObservationMarkerURL(origin: origin, clientRoot: clientRoot)
-                let processingData = sidecar.transcript == nil ? nil : try Data(contentsOf: processingURL)
-                let speakerData = try Data(contentsOf: speakerURL)
-                // Existing bytes can survive a failed write barrier. Complete
-                // the barriers before allowing display history to claim success.
-                try DurableFileIO.synchronizeFileAndParent(at: sidecarURL)
-                if sidecar.transcript != nil {
-                    try DurableFileIO.synchronizeFileAndParent(at: processingURL)
-                }
-                try DurableFileIO.synchronizeFileAndParent(at: speakerURL)
-                guard try Data(contentsOf: sidecarURL) == sidecarData,
-                      try Data(contentsOf: speakerURL) == speakerData else { continue }
-                if let processingData {
-                    guard try Data(contentsOf: processingURL) == processingData else { continue }
-                }
-                completed.insert(origin.recordingUUID)
-            } catch {
-                diagnosticLog.append(severity: .info, area: "transfer",
-                    stage: "completion-proof-deferred",
-                    message: "Retained delivery failure because completion evidence could not be verified",
-                    context: recordingContext(origin.recordingUUID,
-                        extra: ["error_type": String(reflecting: Swift.type(of: error))]))
-                continue
-            }
-        }
-        return completed
+    ) async throws -> Set<UUID> {
+        try await inventoryReader.completedRecordings(outboxes, expectedTrust: expectedTrust,
+            recoveryBlockedOrigins: recoveryBlockedOrigins).recordings
     }
 
     func setRecoveryBlockedOrigins(_ origins: Set<OriginRecordingID>) {
+        if origins != recoveryBlockedOrigins { inventoryRevision &+= 1 }
         recoveryBlockedOrigins = origins
-        queue.removeAll { origins.contains($0.originRecordingID) }
-        queuedOrigins.subtract(origins)
+        // Only the worker may release an origin already in flight.
+        queue.removeAll { master in
+            guard origins.contains(master.originRecordingID) else { return false }
+            queuedOrigins.remove(master.originRecordingID)
+            return true
+        }
     }
 
     func shutdown() {
+        probeAfterInventory = false
+        inventoryTask?.cancel()
+        inventoryTask = nil
+        inventoryRevision &+= 1
+        nextReviewDeadline = nil
         worker?.cancel()
         worker = nil
         hostProbeTask?.cancel()
@@ -591,10 +551,7 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
         lastAuthenticatedContact = nil
         retrySchedule.reset()
         nextAutomaticRetryAt = nil
-        pendingProcessingCount = 0
-        pendingSpeakerCount = 0
-        speakerRepairCount = 0
-        speakerReviewCount = 0
+        counts = InventoryCounts(uncommitted: counts.uncommitted, recordings: counts.recordings)
         hostProbeState = .notChecked
         for url in [contactURL, retryURL] {
             do {
@@ -623,7 +580,7 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
     }
 
     private func drainQueue() async {
-        defer { worker = nil }
+        defer { if !Task.isCancelled { worker = nil } }
         while !queue.isEmpty {
             guard !Task.isCancelled else { return }
             let master = queue.removeFirst()
@@ -634,11 +591,13 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
                 } else {
                     artifactFailure = try await transfer(master)
                 }
+                guard !Task.isCancelled else { return }
                 activeStages.removeValue(
                     forKey: master.originRecordingID.recordingUUID
                 )
+                await refreshPendingBreakdown()
+                guard !Task.isCancelled else { return }
                 queuedOrigins.remove(master.originRecordingID)
-                refreshPendingBreakdown()
                 if let artifactFailure {
                     state = .edgeArtifactDeferred(
                         master.originRecordingID.recordingUUID,
@@ -651,11 +610,13 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
                     )
                 }
             } catch HarcDesktopClientTransferError.notPaired {
+                guard !Task.isCancelled else { return }
                 activeStages.removeValue(
                     forKey: master.originRecordingID.recordingUUID
                 )
+                await refreshPendingBreakdown()
+                guard !Task.isCancelled else { return }
                 queuedOrigins.remove(master.originRecordingID)
-                refreshPendingBreakdown()
                 state = .waitingForPairing(
                     pending: max(
                         1,
@@ -665,17 +626,20 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
                 )
                 return
             } catch is CancellationError {
+                guard !Task.isCancelled else { return }
                 activeStages.removeValue(
                     forKey: master.originRecordingID.recordingUUID
                 )
                 queuedOrigins.remove(master.originRecordingID)
                 return
             } catch HarcDesktopHostConnectionError.pairingRepairRequired {
+                guard !Task.isCancelled else { return }
                 activeStages.removeValue(
                     forKey: master.originRecordingID.recordingUUID
                 )
+                await refreshPendingBreakdown()
+                guard !Task.isCancelled else { return }
                 queuedOrigins.remove(master.originRecordingID)
-                refreshPendingBreakdown()
                 let message = HarcDesktopHostConnectionError
                     .pairingRepairRequired.localizedDescription
                 logFailure(
@@ -693,6 +657,11 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
                 clearAutomaticRetry()
                 return
             } catch {
+                // A scan begun during this attempt must finish before its proof
+                // can race a newer retained failure for the same recording.
+                await inventoryTask?.value
+                guard !Task.isCancelled else { return }
+                inventoryRevision &+= 1
                 logFailure(
                     error,
                     stage: activeStages[
@@ -732,45 +701,28 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
         }
     }
 
-    private func refreshPendingBreakdown() {
-        guard let outboxes = try? store.recordingOutboxes() else { return }
-        let activeAdoption = try? store.activeAdoption()
-        let activeTrust = activeAdoption?.tuple
-        let transferable = outboxes.filter { outbox in
-            !recoveryBlockedOrigins.contains(
-                outbox.finalizedCapture.capture.originRecordingID
-            )
-                && outbox.stateMachine.state != .securityBlocked
-                && outbox.integrityBlock == nil
-                && (outbox.finalizedCapture.masterFileState == .present
-                        || (try? Self.hasVerifiedHostCopy(outbox, store: store, expectedTrust: activeTrust)) == true)
+    private func refreshPendingBreakdown() async {
+        // A full scan may have read the origin before this transfer finished.
+        inventoryRevision &+= 1
+        // Keep the active origin in queuedOrigins across both awaits. A full
+        // inventory may run during transport, but cannot enqueue it twice.
+        while !Task.isCancelled {
+            await inventoryTask?.value
+            guard !Task.isCancelled else { return }
+            let revision = inventoryRevision
+            do {
+                let result = try await inventoryReader.scan(.breakdown,
+                    blocked: recoveryBlockedOrigins, failedIDs: [])
+                guard !Task.isCancelled else { return }
+                guard revision == inventoryRevision else { continue }
+                guard result.trust == (try store.activeAdoption()?.tuple) else { continue }
+                publish(result)
+            } catch {
+                if revision != inventoryRevision { continue }
+                // A breakdown is presentation-only. Retain the last good counts.
+            }
+            return
         }
-        pendingCount = transferable.filter {
-            $0.stateMachine.state != .committed
-        }.count
-        pendingProcessingCount = transferable.filter {
-            Self.needsProcessingArtifact(
-                origin: $0.finalizedCapture.capture.originRecordingID,
-                clientRoot: clientRoot,
-                expectedTrust: activeTrust
-            )
-        }.count
-        pendingSpeakerCount = transferable.filter {
-            Self.needsSpeakerObservations(
-                origin: $0.finalizedCapture.capture.originRecordingID,
-                clientRoot: clientRoot,
-                expectedTrust: activeTrust
-            )
-        }.count
-        speakerRepairCount = Self.speakerRepairCount(
-            outboxes: outboxes,
-            clientRoot: clientRoot
-        )
-        speakerReviewCount = Self.speakerReviewCount(
-            outboxes: outboxes,
-            clientRoot: clientRoot,
-            expectedTrust: activeTrust
-        )
     }
 
     /// Only independently verified Host commit evidence permits metadata work
@@ -800,29 +752,8 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
     /// Reconstruct the timer from persisted evidence after launch and after a
     /// successful drain. Reviews do not increment the failure-backoff counter.
     private func scheduleNextSpeakerReview() {
-        guard retryTask == nil else { return }
-        do {
-            guard let trust = try store.activeAdoption()?.tuple else { return }
-            let now = Date()
-            var earliest: Date?
-            for outbox in try store.recordingOutboxes() {
-                let origin = outbox.finalizedCapture.capture.originRecordingID
-                guard outbox.stateMachine.state == .committed,
-                      outbox.integrityBlock == nil,
-                      (outbox.finalizedCapture.masterFileState == .present
-                        || (try? Self.hasVerifiedHostCopy(outbox, store: store, expectedTrust: trust)) == true),
-                      !recoveryBlockedOrigins.contains(origin),
-                      let data = try? Data(contentsOf: Self.speakerObservationMarkerURL(origin: origin, clientRoot: clientRoot)),
-                      let marker = try? JSONDecoder().decode(HarcDesktopSpeakerObservationMarker.self, from: data),
-                      marker.hostBinding?.matches(trust) == true,
-                      let deadline = marker.reviewDeadline, deadline > now else { continue }
-                earliest = min(earliest ?? deadline, deadline)
-            }
-            if let earliest { scheduleInventory(after: earliest.timeIntervalSince(now)) }
-        } catch {
-            logFailure(error, stage: "speaker-review-inventory", recording: nil)
-            scheduleAutomaticRetry(reason: "speaker-review-inventory")
-        }
+        guard retryTask == nil, let nextReviewDeadline else { return }
+        scheduleInventory(after: nextReviewDeadline.timeIntervalSinceNow)
     }
 
     private func scheduleAutomaticRetry(reason: String) {
@@ -858,7 +789,7 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
             guard let self else { return }
             self.retryTask = nil
             self.nextAutomaticRetryAt = nil
-            self.inventoryPending()
+            self.inventoryPending(.timer)
         }
     }
 
@@ -1535,7 +1466,7 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
         return submission
     }
 
-    static func needsProcessingArtifact(
+    nonisolated static func needsProcessingArtifact(
         origin: OriginRecordingID,
         clientRoot: URL,
         expectedTrust: AdoptedTrustTuple?
@@ -1554,7 +1485,7 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
         return true
     }
 
-    private static func needsSpeakerObservations(
+    private nonisolated static func needsSpeakerObservations(
         origin: OriginRecordingID,
         clientRoot: URL,
         expectedTrust: AdoptedTrustTuple?,
@@ -1609,7 +1540,7 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
         return marker.needsReview(at: now)
     }
 
-    private static func speakerReviewCount(
+    private nonisolated static func speakerReviewCount(
         outboxes: [StoredRecordingOutbox],
         clientRoot: URL,
         expectedTrust: AdoptedTrustTuple?
@@ -1635,7 +1566,7 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
         }
     }
 
-    private static func speakerRepairCount(
+    private nonisolated static func speakerRepairCount(
         outboxes: [StoredRecordingOutbox],
         clientRoot: URL
     ) -> Int {
@@ -1655,7 +1586,7 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
         }
     }
 
-    private static func captureSidecarURL(
+    private nonisolated static func captureSidecarURL(
         origin: OriginRecordingID,
         clientRoot: URL
     ) -> URL {
@@ -1666,7 +1597,7 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
             )
     }
 
-    private static func speakerObservationMarkerURL(
+    private nonisolated static func speakerObservationMarkerURL(
         origin: OriginRecordingID,
         clientRoot: URL
     ) -> URL {
@@ -1677,7 +1608,7 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
             )
     }
 
-    private static func processingMarkerURL(
+    private nonisolated static func processingMarkerURL(
         origin: OriginRecordingID,
         clientRoot: URL
     ) -> URL {
@@ -1881,7 +1812,7 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
             .joined(separator: " ")
     }
 
-    private static func master(
+    private nonisolated static func master(
         from stored: StoredFinalizedCapture
     ) throws -> HarcMobileFinalizedMaster {
         let capture = stored.capture
@@ -1908,6 +1839,152 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
             canonicalPCMSHA256: capture.canonicalPCMSHA256,
             discontinuities: capture.discontinuities
         )
+    }
+}
+
+private extension HarcDesktopClientTransferCoordinator {
+    struct InventoryCounts: Equatable, Sendable {
+        var uncommitted = 0
+        var recordings = 0
+        var processing = 0
+        var speakers = 0
+        var repairs = 0
+        var reviews = 0
+    }
+
+    struct CompletionProof: Sendable {
+        var recordings = Set<UUID>()
+        var deferred: [UUID: String] = [:]
+    }
+
+    struct InventorySnapshot: Sendable {
+        let trust: AdoptedTrustTuple?
+        let counts: InventoryCounts
+        let masters: [HarcMobileFinalizedMaster]
+        let proof: CompletionProof
+        let nextReview: Date?
+    }
+
+    actor InventoryReader {
+        typealias Coordinator = HarcDesktopClientTransferCoordinator
+        enum Mode: String, Sendable { case inventory, breakdown }
+
+        let store: HarcTransferStore
+        let clientRoot: URL
+        let deviceID: DeviceID
+        let readOutboxes: @Sendable () throws -> [StoredRecordingOutbox]
+        let signposter = OSSignposter(subsystem: "com.harc.Harc", category: "ClientInventory")
+
+        init(store: HarcTransferStore, root: URL, deviceID: DeviceID,
+             readOutboxes: @escaping @Sendable () throws -> [StoredRecordingOutbox]) {
+            self.store = store
+            clientRoot = root
+            self.deviceID = deviceID
+            self.readOutboxes = readOutboxes
+        }
+
+        func scan(_ mode: Mode, blocked: Set<OriginRecordingID>, failedIDs: Set<UUID>) throws -> InventorySnapshot {
+            let interval = signposter.beginInterval("Read inventory", id: signposter.makeSignpostID(),
+                "\(mode.rawValue, privacy: .public)")
+            defer { signposter.endInterval("Read inventory", interval) }
+            try Task.checkCancellation()
+            let asOf = Date()
+            let trust = try store.activeAdoption()?.tuple
+            let outboxes = try readOutboxes()
+            let eligible = outboxes.filter { outbox in
+                !blocked.contains(outbox.finalizedCapture.capture.originRecordingID)
+                    && outbox.stateMachine.state != .securityBlocked && outbox.integrityBlock == nil
+                    && (outbox.finalizedCapture.masterFileState == .present
+                        || (try? Coordinator.hasVerifiedHostCopy(outbox, store: store, expectedTrust: trust)) == true)
+            }
+            var counts = InventoryCounts()
+            counts.uncommitted = outboxes.filter { $0.stateMachine.state != .committed }.count
+            var masters: [HarcMobileFinalizedMaster] = []
+            for outbox in eligible {
+                try Task.checkCancellation()
+                let origin = outbox.finalizedCapture.capture.originRecordingID
+                let upload = outbox.stateMachine.state != .committed
+                let processing = Coordinator.needsProcessingArtifact(origin: origin, clientRoot: clientRoot, expectedTrust: trust)
+                let speakers = Coordinator.needsSpeakerObservations(origin: origin, clientRoot: clientRoot, expectedTrust: trust, now: asOf)
+                if upload { counts.recordings += 1 }
+                if processing { counts.processing += 1 }
+                if speakers { counts.speakers += 1 }
+                if mode == .inventory, upload || processing || speakers {
+                    masters.append(try Coordinator.master(from: outbox.finalizedCapture))
+                }
+            }
+            let displayOutboxes = mode == .inventory ? eligible : outboxes
+            counts.repairs = Coordinator.speakerRepairCount(outboxes: displayOutboxes, clientRoot: clientRoot)
+            counts.reviews = Coordinator.speakerReviewCount(outboxes: displayOutboxes, clientRoot: clientRoot, expectedTrust: trust)
+            let proof = try completedRecordings(outboxes.filter {
+                failedIDs.contains($0.finalizedCapture.capture.originRecordingID.recordingUUID)
+            }, expectedTrust: trust, recoveryBlockedOrigins: blocked)
+            let nextReview = counts.recordings + counts.processing + counts.speakers == 0
+                ? earliestReview(in: eligible, trust: trust, asOf: asOf) : nil
+            return InventorySnapshot(trust: trust, counts: counts, masters: masters, proof: proof, nextReview: nextReview)
+        }
+
+        private func earliestReview(in eligible: [StoredRecordingOutbox], trust: AdoptedTrustTuple?, asOf: Date) -> Date? {
+            guard let trust else { return nil }
+            var earliest: Date?
+            for outbox in eligible where outbox.stateMachine.state == .committed {
+                let origin = outbox.finalizedCapture.capture.originRecordingID
+                guard let data = try? Data(contentsOf: Coordinator.speakerObservationMarkerURL(origin: origin, clientRoot: clientRoot)),
+                      let marker = try? JSONDecoder().decode(HarcDesktopSpeakerObservationMarker.self, from: data),
+                      marker.hostBinding?.matches(trust) == true,
+                      let deadline = marker.reviewDeadline, deadline > asOf else { continue }
+                earliest = min(earliest ?? deadline, deadline)
+            }
+            return earliest
+        }
+
+        /// Reconcile post-commit transport/cleanup failures without inventing a new
+        /// upload for already-complete work. Missing, foreign, corrupt, blocked or
+        /// pending evidence leaves the recording's original failure visible.
+        func completedRecordings(
+            _ outboxes: [StoredRecordingOutbox], expectedTrust: AdoptedTrustTuple?,
+            recoveryBlockedOrigins: Set<OriginRecordingID>
+        ) throws -> CompletionProof {
+            var proof = CompletionProof()
+            for outbox in outboxes {
+                let capture = outbox.finalizedCapture.capture
+                let origin = capture.originRecordingID
+                guard origin.deviceID == deviceID,
+                      !recoveryBlockedOrigins.contains(origin),
+                      try Coordinator.hasVerifiedHostCopy(outbox, store: store, expectedTrust: expectedTrust) else { continue }
+                let sidecarURL = Coordinator.captureSidecarURL(origin: origin, clientRoot: clientRoot)
+                do {
+                    let sidecarData = try Data(contentsOf: sidecarURL, options: .mappedIfSafe)
+                    let sidecar = try JSONDecoder().decode(HarcDesktopClientCaptureSidecar.self, from: sidecarData)
+                    try HarcDesktopClientRecovery.validateHostOnlyCapture(sidecar.capture,
+                        stored: capture, recordingUUID: origin.recordingUUID, deviceID: deviceID)
+                    guard !sidecar.speakerProcessingNeedsRetry,
+                          !Coordinator.needsProcessingArtifact(origin: origin, clientRoot: clientRoot, expectedTrust: expectedTrust),
+                          !Coordinator.needsSpeakerObservations(origin: origin, clientRoot: clientRoot, expectedTrust: expectedTrust) else { continue }
+                    let processingURL = Coordinator.processingMarkerURL(origin: origin, clientRoot: clientRoot)
+                    let speakerURL = Coordinator.speakerObservationMarkerURL(origin: origin, clientRoot: clientRoot)
+                    let processingData = sidecar.transcript == nil ? nil : try Data(contentsOf: processingURL)
+                    let speakerData = try Data(contentsOf: speakerURL)
+                    // Existing bytes can survive a failed write barrier. Complete
+                    // the barriers before allowing display history to claim success.
+                    try DurableFileIO.synchronizeFileAndParent(at: sidecarURL)
+                    if sidecar.transcript != nil {
+                        try DurableFileIO.synchronizeFileAndParent(at: processingURL)
+                    }
+                    try DurableFileIO.synchronizeFileAndParent(at: speakerURL)
+                    guard try Data(contentsOf: sidecarURL) == sidecarData,
+                          try Data(contentsOf: speakerURL) == speakerData else { continue }
+                    if let processingData {
+                        guard try Data(contentsOf: processingURL) == processingData else { continue }
+                    }
+                    proof.recordings.insert(origin.recordingUUID)
+                } catch {
+                    proof.deferred[origin.recordingUUID] = String(reflecting: Swift.type(of: error))
+                    continue
+                }
+            }
+            return proof
+        }
     }
 }
 

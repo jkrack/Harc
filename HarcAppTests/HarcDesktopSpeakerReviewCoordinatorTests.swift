@@ -8,10 +8,11 @@ import HarcDomain
 @testable import HarcIdentity
 @testable import HarcProtocol
 import HarcTransfer
+import Synchronization
 import Testing
 @testable import Harc
 
-@Suite("Desktop speaker review coordinator", .serialized)
+@Suite("Desktop speaker review coordinator", .serialized, .timeLimit(.minutes(1)))
 struct HarcDesktopSpeakerReviewCoordinatorTests {
     @Test @MainActor func blockedInventoryReaderLeavesMainActorResponsive() async throws {
         let fixture = try DeliveryFailureFixture()
@@ -29,20 +30,213 @@ struct HarcDesktopSpeakerReviewCoordinatorTests {
         coordinator.retryPending()
         var iterator = observations.makeAsyncIterator()
         let responsive = await iterator.next()
+        await coordinator.inventoryTask?.value
         #expect(responsive == true, "Main actor could not service input while inventory was reading")
     }
 
-    @Test @MainActor func inventoryFailureDoesNotInventRecording() throws {
+    @Test @MainActor func supersededInventoryCannotPublishOrScheduleDelivery() async throws {
+        for shutdown in [false, true] {
+            let fixture = try DeliveryFailureFixture()
+            defer { fixture.cleanup() }
+            try fixture.prepareRecording()
+            let store = try #require(fixture.store)
+            let calls = Mutex(0)
+            let release = DispatchSemaphore(value: 0)
+            let (entries, entered) = AsyncStream<Void>.makeStream()
+            let coordinator = try fixture.makeCoordinator(readOutboxes: {
+                let call = calls.withLock { count in
+                    count += 1
+                    return count
+                }
+                if call == 1 {
+                    entered.yield(())
+                    entered.finish()
+                    guard release.wait(timeout: .now() + 5) == .success else { throw DeliveryFixtureError.inventory }
+                }
+                return try store.recordingOutboxes()
+            }, transferOverride: { _ in
+                Issue.record("Stale inventory scheduled a blocked recording")
+                return nil
+            })
+            coordinator.retryPending()
+            let original = try #require(coordinator.inventoryTask)
+            for await _ in entries { break }
+            if shutdown {
+                coordinator.shutdown()
+            } else {
+                coordinator.setRecoveryBlockedOrigins([fixture.evidence.origin])
+                for _ in 0..<4 { coordinator.retryPending() }
+            }
+            release.signal()
+            await original.value
+            let reads = calls.withLock { $0 }
+            #expect(reads == (shutdown ? 1 : 2))
+            #expect(fixture.log.entries.filter { $0.stage == "queue-inventory" }.count == (shutdown ? 0 : 1))
+            #expect(coordinator.uncommittedCount == (shutdown ? 0 : 1))
+            #expect(coordinator.pendingCount == 0)
+            #expect(coordinator.nextAutomaticRetryAt == nil)
+        }
+    }
+
+    @Test @MainActor func blockedPostTransferBreakdownLeavesMainActorResponsive() async throws {
         let fixture = try DeliveryFailureFixture()
         defer { fixture.cleanup() }
-        var failRead = true
+        try fixture.prepareRecording()
+        let store = try #require(fixture.store)
+        let reads = Mutex(0)
+        let (observations, observed) = AsyncStream<Bool>.makeStream()
+        let coordinator = try fixture.makeCoordinator(readOutboxes: {
+            let isBreakdown = reads.withLock { count in
+                count += 1
+                return count == 2
+            }
+            if isBreakdown {
+                let release = DispatchSemaphore(value: 0)
+                Task { @MainActor in release.signal() }
+                observed.yield(release.wait(timeout: .now() + 2) == .success)
+                observed.finish()
+            }
+            return try store.recordingOutboxes()
+        }, transferOverride: { _ in
+            try fixture.commitRecording()
+            return nil
+        })
+        coordinator.retryPending()
+        var iterator = observations.makeAsyncIterator()
+        #expect(await iterator.next() == true)
+        try await fixture.waitForUpload(coordinator)
+    }
+
+    @Test @MainActor func replacedAdoptionDiscardsInFlightInventory() async throws {
+        let key = SoftwareP256SigningKey()
+        let fixture = try DeliveryFailureFixture(key: key)
+        defer { fixture.cleanup() }
+        try fixture.prepareRecording()
+        try fixture.commitRecording()
+        try FileManager.default.removeItem(at: fixture.root.appendingPathComponent("synthetic-master.wav"))
+        _ = try fixture.store.reconcileLocalArtifacts()
+        try fixture.removeSpeakerMarker()
+        let store = try #require(fixture.store)
+        let calls = Mutex(0)
+        let release = DispatchSemaphore(value: 0)
+        let (entries, entered) = AsyncStream<Void>.makeStream()
+        let coordinator = try fixture.makeCoordinator(readOutboxes: {
+            let outboxes = try store.recordingOutboxes()
+            let first = calls.withLock { count in
+                count += 1
+                return count == 1
+            }
+            if first {
+                entered.yield(())
+                entered.finish()
+                guard release.wait(timeout: .now() + 5) == .success else { throw DeliveryFixtureError.inventory }
+            }
+            return outboxes
+        }, transferOverride: { _ in
+            Issue.record("A receipt from the previous adoption scheduled a missing master")
+            return nil
+        })
+        coordinator.retryPending()
+        let scan = try #require(coordinator.inventoryTask)
+        for await _ in entries { break }
+        let replacement = try ClientStoreValidatedEvidenceFixture(library: 900, deviceKey: key)
+        _ = try store.forgetActiveHost()
+        _ = try store.adopt(replacement.adoption)
+        release.signal()
+        await scan.value
+        #expect(calls.withLock { $0 } == 2)
+        #expect(coordinator.pendingSpeakerCount == 0)
+        #expect(coordinator.state == .idle)
+        #expect(fixture.log.entries.filter { $0.stage == "queue-inventory" }.count == 1)
+    }
+
+    @Test @MainActor func transferFinishingDuringInventoryIsNotQueuedAgain() async throws {
+        let fixture = try DeliveryFailureFixture()
+        defer { fixture.cleanup() }
+        try fixture.prepareRecording()
+        let store = try #require(fixture.store)
+        let reads = Mutex(0)
+        let release = DispatchSemaphore(value: 0)
+        let (entries, entered) = AsyncStream<Void>.makeStream()
+        let (starts, started) = AsyncStream<Void>.makeStream()
+        let (completions, finish) = AsyncStream<Void>.makeStream()
+        var attempts = 0
+        let coordinator = try fixture.makeCoordinator(readOutboxes: {
+            let outboxes = try store.recordingOutboxes()
+            let holdRead = reads.withLock { count in
+                count += 1
+                return count == 3
+            }
+            if holdRead {
+                entered.yield(())
+                entered.finish()
+                guard release.wait(timeout: .now() + 5) == .success else { throw DeliveryFixtureError.inventory }
+            }
+            return outboxes
+        }, transferOverride: { _ in
+            attempts += 1
+            started.yield(())
+            started.finish()
+            for await _ in completions { break }
+            try fixture.commitRecording()
+            // Release the old read on the next main run-loop turn, once this attempt returns.
+            DispatchQueue.main.async { release.signal() }
+            return nil
+        })
+        coordinator.retryPending()
+        for await _ in starts { break }
+        // An in-flight reservation must survive temporary recovery blocks.
+        coordinator.setRecoveryBlockedOrigins([fixture.evidence.origin])
+        coordinator.setRecoveryBlockedOrigins([])
+        coordinator.retryPending()
+        await coordinator.inventoryTask?.value
+        coordinator.retryPending()
+        for await _ in entries { break }
+        finish.yield(())
+        finish.finish()
+        try await fixture.waitForUpload(coordinator)
+        #expect(attempts == 1)
+        #expect(coordinator.uncommittedCount == 0)
+        let applied = fixture.log.entries.filter { $0.stage == "queue-inventory" }
+        #expect(applied.map { $0.context["pending"] } == ["1", "1", "0"])
+    }
+
+    @Test @MainActor func unpairedMetadataWorkWaitsForPairing() async throws {
+        let fixture = try DeliveryFailureFixture()
+        defer { fixture.cleanup() }
+        try fixture.prepareRecording()
+        try fixture.commitRecording()
+        try fixture.removeSpeakerMarker()
+        _ = try fixture.store.forgetActiveHost()
+        let coordinator = try fixture.makeCoordinator()
+        coordinator.retryPending()
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            if case .waitingForPairing = coordinator.state { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(coordinator.state == .waitingForPairing(pending: 2))
+        #expect(coordinator.uncommittedCount == 0)
+        #expect(coordinator.nextAutomaticRetryAt == nil)
+    }
+
+    @Test @MainActor func inventoryFailureDoesNotInventRecording() async throws {
+        let fixture = try DeliveryFailureFixture()
+        defer { fixture.cleanup() }
+        let failRead = Mutex(true)
+        let store = try #require(fixture.store)
         _ = try fixture.makeCoordinator(readOutboxes: {
-            if failRead { failRead = false; throw DeliveryFixtureError.inventory }
-            return try fixture.store.recordingOutboxes()
+            if failRead.withLock({ value in
+                defer { value = false }
+                return value
+            }) { throw DeliveryFixtureError.inventory }
+            return try store.recordingOutboxes()
         })
         fixture.coordinator!.retryPending()
+        await fixture.coordinator!.inventoryTask?.value
         #expect(fixture.coordinator!.statusMessage.contains("synthetic inventory failure"))
         fixture.coordinator!.retryPending()
+        await fixture.coordinator!.inventoryTask?.value
         #expect(fixture.coordinator!.state == .idle)
         #expect(!fixture.coordinator!.statusMessage.contains("synthetic inventory failure"))
         #expect(!fixture.coordinator!.statusMessage.contains("Recording "))
@@ -60,6 +254,7 @@ struct HarcDesktopSpeakerReviewCoordinatorTests {
                 throw DeliveryFixtureError.shutdown
             })
             fixture.coordinator!.retryPending()
+            await fixture.coordinator!.inventoryTask?.value
             let deadline = Date().addingTimeInterval(0.8)
             while Date() < deadline {
                 if case .retryNeeded = fixture.coordinator!.state { break }
@@ -73,25 +268,26 @@ struct HarcDesktopSpeakerReviewCoordinatorTests {
                 fixture.coordinator!.setRecoveryBlockedOrigins([fixture.evidence.origin])
             }
             fixture.coordinator!.retryPending()
+            await fixture.coordinator!.inventoryTask?.value
             #expect(fixture.coordinator!.state == .idle)
             #expect(fixture.coordinator!.statusMessage.contains("synthetic shutdown failure") == !committed)
             #expect(attempts == 1)
         }
     }
 
-    @Test @MainActor func completionProofRequiresReceiptAndBoundMetadata() throws {
+    @Test @MainActor func completionProofRequiresReceiptAndBoundMetadata() async throws {
         let fixture = try DeliveryFailureFixture()
         defer { fixture.cleanup() }
         try fixture.prepareRecording()
         _ = try fixture.makeCoordinator()
-        func completed(_ trust: AdoptedTrustTuple?) throws -> Set<UUID> {
-            try fixture.coordinator!.durablyCompletedRecordings(fixture.store.recordingOutboxes(), expectedTrust: trust)
+        func completed(_ trust: AdoptedTrustTuple?) async throws -> Set<UUID> {
+            try await fixture.coordinator!.durablyCompletedRecordings(fixture.store.recordingOutboxes(), expectedTrust: trust)
         }
-        #expect(try completed(fixture.evidence.tuple).isEmpty)
+        #expect(try await completed(fixture.evidence.tuple).isEmpty)
         try fixture.commitRecording()
         try FileManager.default.removeItem(at: fixture.root.appendingPathComponent("synthetic-master.wav"))
-        #expect(try completed(fixture.evidence.tuple) == [fixture.evidence.origin.recordingUUID])
-        #expect(try completed(nil).isEmpty)
+        #expect(try await completed(fixture.evidence.tuple) == [fixture.evidence.origin.recordingUUID])
+        #expect(try await completed(nil).isEmpty)
         let captures = fixture.root.appendingPathComponent("Captures")
         let prefix = fixture.evidence.origin.recordingUUID.uuidString.lowercased()
         let sidecarURL = captures.appendingPathComponent(prefix + ".capture.json")
@@ -103,17 +299,17 @@ struct HarcDesktopSpeakerReviewCoordinatorTests {
         let wrongHost = HarcDesktopProcessingMarker(exactSignedMetadataSHA256: Data(repeating: 5, count: 32),
             disposition: 1, sidecarSHA256: Data(SHA256.hash(data: originalSidecar)), acceptedAt: Date(), hostBinding: foreign)
         try DurableFileIO.writeAtomically(JSONEncoder().encode(wrongHost), to: processingURL)
-        #expect(try completed(fixture.evidence.tuple).isEmpty)
+        #expect(try await completed(fixture.evidence.tuple).isEmpty)
         try DurableFileIO.writeAtomically(originalMarker, to: processingURL)
         try DurableFileIO.writeAtomically(Data("invalid synthetic sidecar".utf8), to: sidecarURL)
-        #expect(try completed(fixture.evidence.tuple).isEmpty)
+        #expect(try await completed(fixture.evidence.tuple).isEmpty)
         try FileManager.default.removeItem(at: sidecarURL)
-        #expect(try completed(fixture.evidence.tuple).isEmpty)
+        #expect(try await completed(fixture.evidence.tuple).isEmpty)
         try DurableFileIO.writeAtomically(originalSidecar, to: sidecarURL)
         fixture.coordinator!.setRecoveryBlockedOrigins([fixture.evidence.origin])
-        #expect(try completed(fixture.evidence.tuple).isEmpty)
+        #expect(try await completed(fixture.evidence.tuple).isEmpty)
         fixture.coordinator!.setRecoveryBlockedOrigins([])
-        #expect(try completed(fixture.evidence.tuple) == [fixture.evidence.origin.recordingUUID])
+        #expect(try await completed(fixture.evidence.tuple) == [fixture.evidence.origin.recordingUUID])
     }
 
     @Test @MainActor func persistedDeadlineWakesInventoryAndRespectsCancellationAndBackoff() async throws {
@@ -223,6 +419,7 @@ struct HarcDesktopSpeakerReviewCoordinatorTests {
                 coordinator.setRecoveryBlockedOrigins(recovery.blockedOrigins)
             }
             coordinator.resumePending()
+            await coordinator.inventoryTask?.value
             func inventories() -> Int { log.entries.filter { $0.stage == "queue-inventory" }.count }
             #expect(inventories() == (backoff ? 0 : 1))
             #expect(coordinator.pendingSpeakerCount == 0)
@@ -269,11 +466,10 @@ private final class DeliveryFailureFixture {
     var log: HarcDiagnosticLogStore!
     var coordinator: HarcDesktopClientTransferCoordinator?
 
-    init() throws {
+    init(key: SoftwareP256SigningKey = SoftwareP256SigningKey()) throws {
         root = temporaryClientStoreDirectory()
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700])
-        let key = SoftwareP256SigningKey()
         evidence = try ClientStoreValidatedEvidenceFixture(deviceKey: key)
         identity = InstallationSigningIdentity(key: InstallationSigningKey(keychainSoftware: key))
         store = try HarcTransferStore(rootDirectory: root, installationDeviceID: identity.deviceID,
@@ -284,7 +480,7 @@ private final class DeliveryFailureFixture {
     }
 
     func makeCoordinator(
-        readOutboxes: (() throws -> [StoredRecordingOutbox])? = nil,
+        readOutboxes: (@Sendable () throws -> [StoredRecordingOutbox])? = nil,
         transferOverride: ((HarcMobileFinalizedMaster) async throws -> String?)? = nil
     ) throws -> HarcDesktopClientTransferCoordinator {
         let result = try HarcDesktopClientTransferCoordinator(identity: identity, store: store,
@@ -328,6 +524,20 @@ private final class DeliveryFailureFixture {
             sourcePackRevision: nil, decisions: [], acceptedAt: Date(), hostBinding: host,
             sidecarSHA256: Data(SHA256.hash(data: data)))
         try DurableFileIO.writeAtomically(JSONEncoder().encode(marker), to: captures.appendingPathComponent(prefix + ".speakers-accepted.json"))
+    }
+
+    func waitForUpload(_ coordinator: HarcDesktopClientTransferCoordinator) async throws {
+        let expected = HarcDesktopClientTransferCoordinator.State.uploaded(evidence.origin.recordingUUID)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while coordinator.state != expected, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(coordinator.state == expected)
+    }
+
+    func removeSpeakerMarker() throws {
+        let name = evidence.origin.recordingUUID.uuidString.lowercased() + ".speakers-accepted.json"
+        try FileManager.default.removeItem(at: root.appendingPathComponent("Captures").appendingPathComponent(name))
     }
 
     func cleanup() {
