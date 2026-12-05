@@ -8,11 +8,16 @@ import HarcCore
 /// Client mode can instead durably enqueue the capture without changing the
 /// capture coordinator itself.
 public protocol RecordingCommitter: Sendable {
+    func stopAndCommit(_ session: RecordingSession) async throws -> RecordingCommitOutcome
     func prepareCapture(at source: URL) throws
     func commit(_ captured: CapturedRecording) async throws -> RecordingCommitOutcome
 }
 
 extension RecordingCommitter {
+    public func stopAndCommit(_ session: RecordingSession) async throws -> RecordingCommitOutcome {
+        try await commit(session.stop())
+    }
+
     public func prepareCapture(at source: URL) throws {}
 }
 

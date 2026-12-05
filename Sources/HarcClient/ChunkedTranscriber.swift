@@ -58,6 +58,16 @@ public struct FailedChunkRange: Sendable, Equatable {
 }
 
 public actor ChunkedTranscriber {
+    public struct FinalizationPreferences: Codable, Equatable, Sendable {
+        public let diarize: Bool
+        public let vad: Bool
+        public let vocabulary: Vocabulary
+    }
+
+    public nonisolated var finalizationPreferences: FinalizationPreferences {
+        FinalizationPreferences(diarize: diarizer != nil, vad: vadEnabled, vocabulary: vocabulary)
+    }
+
     private let client: any TranscribingClient
     private let diarizer: (any DiarizingClient)?
     private let vadEnabled: Bool
@@ -161,12 +171,21 @@ public actor ChunkedTranscriber {
         }
     }
 
-    /// Stops polling, processes any remaining tail chunk, runs the full-WAV
-    /// diarize pass, and returns the assembled transcript + embeddings.
-    public func finalize(startedAt: Date, endedAt: Date) async throws -> ChunkedTranscriberFinalize {
+    public func stopPolling() {
         stopped = true
         pumpTask?.cancel()
         previewTask?.cancel()
+    }
+
+    public func useFinalizedAudio(at url: URL) {
+        audioURL = url
+        chunker?.useFinalizedAudio(at: url)
+    }
+
+    /// Stops polling, processes any remaining tail chunk, runs the full-WAV
+    /// diarize pass, and returns the assembled transcript + embeddings.
+    public func finalize(startedAt: Date, endedAt: Date) async throws -> ChunkedTranscriberFinalize {
+        stopPolling()
         _ = await pumpTask?.value
         _ = await previewTask?.value
         pumpTask = nil

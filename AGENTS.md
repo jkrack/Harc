@@ -105,6 +105,12 @@ or GRDB records as network DTOs. In Host mode, `harc-mcp` must route through
 authenticated local IPC and must never fall back to direct database writes when
 the resident host is unavailable.
 
+Desktop Client Stop releases capture devices and durably accepts the protected
+master, capture sidecar and outbox before reopening Start. The local Library
+can play the audio while recording-owned transcript and speaker work continues.
+Recovery resumes pending work from that master and preserves later edits.
+Validate with `HarcDesktopClientStopTests` in the Harc app test scheme.
+
 Desktop Client reliability is fail-closed and self-healing. Recoverable Host
 work has persisted bounded backoff and retries after launch, network recovery,
 and wake. LAN route repair must authenticate a discovered candidate against the

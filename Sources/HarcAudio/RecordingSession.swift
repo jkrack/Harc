@@ -237,6 +237,13 @@ public actor RecordingSession {
     /// local master, and finalize optional processing artifacts. Publication
     /// is deliberately left to a `RecordingCommitter`.
     public func stop() async throws -> CapturedRecording {
+        let closed = try await closeCapture()
+        return await closed.finalized()
+    }
+
+    /// Release capture devices and make every accepted frame durable. The
+    /// returned finalizer belongs only to this recording, even after a new start.
+    public func closeCapture() async throws -> ClosedRecording {
         captureActive = false
         captureProgressTask?.cancel()
         captureProgressTask = nil
@@ -268,6 +275,7 @@ public actor RecordingSession {
         }
         pumpTask = nil
         levelsContinuation.finish()
+        await transcriber?.stopPolling()
 
         guard let writer, let cache = cacheURL, let startedAt else {
             throw AudioError.audioEngineFailed("stop called before start")
@@ -281,41 +289,14 @@ public actor RecordingSession {
         try integrity.flush()
         self.writer = nil
 
-        // Finalize transcriber while cache file still exists.
-        var finalTranscript: SessionTranscript? = nil
-        var speakerEmbeddings: [SpeakerEmbeddingRow] = []
-        if let transcriber {
-            do {
-                let finalized = try await transcriber.finalize(
-                    startedAt: startedAt,
-                    endedAt: endedAt
-                )
-                finalTranscript = finalized.transcript
-                speakerEmbeddings = finalized.speakerEmbeddings
-                if let error = finalized.diarizationError {
-                    captureWarnings.append(.diarizationFailed(message: error))
-                }
-            } catch {
-                FileHandle.standardError.write(Data(
-                    "harc-audio: transcription finalize failed: \(error.localizedDescription)\n".utf8
-                ))
-                captureWarnings.append(.transcriptionFailed(message: error.localizedDescription))
-            }
-        }
-
         cacheURL = nil
-        return CapturedRecording(
-            localMasterURL: cache,
-            startedAt: startedAt,
-            endedAt: endedAt,
-            transcript: finalTranscript,
-            speakerEmbeddings: speakerEmbeddings,
-            warnings: captureWarnings,
-            discontinuities: [],
-            integrity: integrity.snapshot(),
+        let audio = CapturedRecording(
+            localMasterURL: cache, startedAt: startedAt, endedAt: endedAt,
+            warnings: captureWarnings, integrity: integrity.snapshot(),
             startedMonotonicNanoseconds: startedMonotonicNanoseconds,
             endedMonotonicNanoseconds: endedMonotonicNanoseconds
         )
+        return ClosedRecording(audio: audio, transcriber: transcriber)
     }
 
     /// Tear down a partially started session WITHOUT publishing anything.

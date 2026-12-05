@@ -2118,7 +2118,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
                     currentModelID: HarcDesktopLocalLibraryReprocessPlanner.currentModelID(
                         diarize: prefs.diarize,
                         vad: prefs.vadEnabled
-                    )
+                    ),
+                    retryLocalProcessing: { [weak self, weak desktopClientRuntime] in
+                        guard let self, let desktopClientRuntime,
+                              self.desktopClientRuntime === desktopClientRuntime else { return }
+                        self.scheduleClientRecoverAndSyncRetry(recordFailure: true)
+                    }
                 )
             } else {
                 committer = StandaloneRecordingCommitter(
@@ -2325,8 +2330,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
         // running unstructured; if it completes later, its published result is
         // ingested then — never discarded.
         let publicationTask = Task {
-            let captured = try await session.stop()
-            return try await committer.commit(captured)
+            try await committer.stopAndCommit(session)
         }
         enum StopOutcome {
             case finished(RecordingCommitOutcome)
@@ -4383,24 +4387,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
                 ) { [launcher] candidate in
                     _ = try await launcher.ensureRunning()
                     let capture = candidate.sidecar.capture
-                    let result = try await HarcSTTClient().transcribe(
-                        audioPath: candidate.masterURL.path,
-                        diarize: diarize,
-                        vad: vad
-                    )
-                    return HarcDesktopClientLocalTranscription(
-                        transcript: SessionTranscript(
-                            startedAt: capture.captureStartedAt,
-                            endedAt: max(
-                                capture.captureEndedAt,
-                                capture.captureStartedAt
-                            ),
-                            audioPath: candidate.masterURL.path,
-                            result: result,
-                            processingCoverage: .complete
+                    let client = HarcSTTClient()
+                    let result: TranscribeResult
+                    let preferences = candidate.sidecar.pendingFinalization
+                    if preferences?.diarize == true || candidate.sidecar.speakerProcessingNeedsRetry {
+                        result = try await client.transcribeRequiringDiarization(
+                            audioPath: candidate.masterURL.path, vad: preferences?.vad ?? vad, diarizer: client
+                        )
+                    } else {
+                        result = try await client.transcribe(audioPath: candidate.masterURL.path,
+                            diarize: preferences?.diarize ?? diarize, vad: preferences?.vad ?? vad)
+                    }
+                    var transcript = SessionTranscript(
+                        startedAt: capture.captureStartedAt,
+                        endedAt: max(
+                            capture.captureEndedAt,
+                            capture.captureStartedAt
                         ),
-                        speakerEmbeddings: result.speakerEmbeddings
+                        audioPath: candidate.masterURL.path,
+                        result: result,
+                        processingCoverage: .complete
                     )
+                    if let preferences {
+                        transcript.joinedText = VocabularyReplacer.apply(transcript.joinedText, using: preferences.vocabulary)
+                    }
+                    return HarcDesktopClientLocalTranscription(transcript: transcript, speakerEmbeddings: result.speakerEmbeddings)
                 }
                 bridge.clientRecoverSyncState = .completed(report)
                 bridge.clientTransferStatusText = runtime.statusMessage

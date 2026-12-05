@@ -105,3 +105,40 @@ public extension CapturedRecording {
         }
     }
 }
+
+/// A closed, recoverable master and its per-recording transcription state.
+public struct ClosedRecording: Sendable {
+    public let audio: CapturedRecording
+    let transcriber: ChunkedTranscriber?
+
+    public var pendingPreferences: ChunkedTranscriber.FinalizationPreferences? {
+        transcriber?.finalizationPreferences
+    }
+
+    /// Rebind both the tail reader and full-file inference before cache cleanup.
+    public func useProtectedMaster(at url: URL) async {
+        await transcriber?.useFinalizedAudio(at: url)
+    }
+
+    public func finalized() async -> CapturedRecording {
+        guard let transcriber else { return audio }
+        var warnings = audio.warnings
+        var result: ChunkedTranscriberFinalize?
+        do {
+            result = try await transcriber.finalize(startedAt: audio.startedAt, endedAt: audio.endedAt)
+            if let message = result?.diarizationError { warnings.append(.diarizationFailed(message: message)) }
+        } catch {
+            FileHandle.standardError.write(Data(
+                "harc-audio: transcription finalize failed: \(error.localizedDescription)\n".utf8
+            ))
+            warnings.append(.transcriptionFailed(message: error.localizedDescription))
+        }
+        return CapturedRecording(
+            localMasterURL: audio.localMasterURL, startedAt: audio.startedAt, endedAt: audio.endedAt,
+            transcript: result?.transcript, speakerEmbeddings: result?.speakerEmbeddings ?? [],
+            warnings: warnings, discontinuities: audio.discontinuities, integrity: audio.integrity,
+            startedMonotonicNanoseconds: audio.startedMonotonicNanoseconds,
+            endedMonotonicNanoseconds: audio.endedMonotonicNanoseconds
+        )
+    }
+}
