@@ -1,8 +1,17 @@
 import Testing
+import HarcCore
 @testable import HarcUI
 
 @Suite("Speaker review presentation")
 struct SpeakerReviewPresentationTests {
+    @Test("the displayed timeline count includes tracks without attributed words")
+    func countsTracksSeparatelyFromLabels() {
+        let timeline = (0..<8).map { SpeakerSegment(speaker: $0, startMs: $0 * 500, endMs: ($0 + 1) * 500) }
+        #expect(SpeakerReviewPresentation.trackCount(timeline: timeline, fallbackIndices: [0, 1, 2, 4, 5, 6, 7]) == 8)
+        #expect(SpeakerReviewPresentation.trackCount(timeline: timeline + timeline, fallbackIndices: []) == 8)
+        #expect(SpeakerReviewPresentation.trackCount(timeline: [], fallbackIndices: [0, 1, 1]) == 2)
+    }
+
     @Test func unnamedSlotsHaveOneIdentityLabel() {
         #expect(SpeakerReviewPresentation.assignmentTitle(nil, speakerIndex: 0) == "Assign person…")
         #expect(SpeakerReviewPresentation.assignmentTitle("Speaker 1", speakerIndex: 0) == "Assign person…")

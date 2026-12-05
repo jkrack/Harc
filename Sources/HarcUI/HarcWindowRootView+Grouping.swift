@@ -134,16 +134,21 @@ extension HarcWindowRootView {
         fmt.dateStyle = .none
         let duration = rec.endedAt.map { max(0, $0.timeIntervalSince(rec.startedAt)) }
         fmt.timeStyle = duration.map { $0 <= 1 } == true ? .medium : .short
-        parts.append(fmt.string(from: rec.startedAt))
+        if rec.hasNameOrSuggestion { parts.append(fmt.string(from: rec.startedAt)) }
 
         if let duration { parts.append(durationFact(duration)) }
 
         // speakerNames is populated by diarization at save; its count is the
         // cheap, already-on-the-row source for "how many voices".
         if rec.speakerNames.count > 1 {
-            parts.append(Pluralize.count(rec.speakerNames.count, "speaker"))
+            parts.append(Pluralize.count(rec.speakerNames.count, "speaker label"))
         }
 
+        if parts.isEmpty {
+            fmt.timeStyle = .none
+            fmt.dateStyle = .medium
+            return fmt.string(from: rec.startedAt)
+        }
         return parts.joined(separator: " · ")
     }
 }

@@ -40,6 +40,8 @@ struct SettingsSearchIndexTests {
             ("last seen", SettingsPane.hostSync),
             ("grpc", SettingsPane.hostSync),
             ("missing recordings", SettingsPane.hostSync),
+            ("receipts", SettingsPane.hostSync),
+            ("moved library", SettingsPane.hostSync),
         ]
     )
     func findsByKeyword(query: String, expected: SettingsPane) {

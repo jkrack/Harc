@@ -127,6 +127,7 @@ public struct HarcWindowRootView: View {
     @State var librarySearchFocusToken = 0
     @State var recordingDetailSection: RecordingDetailSection = .transcript
     @State var showTideActions = false
+    @State var detailInsightsExpanded = false
     /// The one playback transport for the pane — the transcript's
     /// ⌘-click-to-seek and word highlight drive the same clock the waveform
     /// shows, instead of the second player the editor window used to own.
@@ -253,15 +254,8 @@ public struct HarcWindowRootView: View {
             libraryFooter
         }
         .frame(minWidth: 900, minHeight: 600)
-        // Tide is one surface edge to edge. Without a window background the
-        // toolbar and footer fall back to system materials, which pick up
-        // the desktop wallpaper and read as a brown band above and below
-        // the ocean gradient.
-        // A plain background (not containerBackground) because this view is
-        // hosted in an AppKit NSWindow; HarcWindowController lets the content
-        // run under a transparent title bar so the gradient reaches the top.
-        .background { HarcTideBackground() }
-        .tint(HarcTideStyle.cyan)
+        .background(HarcLibraryStyle.window)
+        .tint(HarcLibraryStyle.accent)
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .accessibilityIdentifier("harc.library.root")
         .onDrop(of: [.fileURL], isTargeted: $importDropTargeted) { providers in
@@ -758,7 +752,7 @@ public struct HarcWindowRootView: View {
         let seconds = intervals.reduce(0) { $0 + $1.duration }
         return VStack(alignment: .leading, spacing: HarcSpacing.xs) {
             HStack {
-                Text("Today").font(HarcTideStyle.heading)
+                Text("Today").font(.harcTitle)
                 Spacer()
                 Text(Pluralize.count(today.count, "recording")
                      + (today.isEmpty ? "" : " · " + Self.durationFact(seconds)))
@@ -810,12 +804,7 @@ public struct HarcWindowRootView: View {
             .scrollEdgeEffectHidden()
             .clipped()
         }
-        .background {
-            // The mock gives the sidebar a darker opaque surface. A translucent
-            // wash exposes NavigationSplitView's wallpaper-tinted backdrop.
-            HarcTideBackground()
-                .overlay(.black.opacity(colorScheme == .dark ? 0.25 : 0.04))
-        }
+        .background(HarcLibraryStyle.sidebar)
         .navigationTitle("Library")
         .navigationSplitViewColumnWidth(min: 250, ideal: 290, max: 340)
         // Attached to the sidebar container, NOT to groupedList: the grouped
@@ -1251,35 +1240,28 @@ public struct HarcWindowRootView: View {
                 .frame(width: 18, alignment: .center)
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 2) {
-                // An untitled row would repeat its date in the title and its
-                // time on the line below, under a day header that already
-                // names the date.
-                Text(rec.hasNameOrSuggestion ? rec.displayTitle : "Untitled recording")
+                Text(LibraryRecordingPresentation.title(for: rec))
                     .font(isSelected ? .harcBody.weight(.semibold) : .harcBody)
                     .foregroundStyle(.primary)
                     .lineLimit(2)
                     .truncationMode(.tail)
                     .fixedSize(horizontal: false, vertical: true)
-                // The timestamp is context now, not identity — it shares the
-                // secondary line with duration and speaker count.
-                Text(Self.rowSecondaryLine(for: rec))
-                    .font(.harcCaption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                if let deviceID = rec.originID?.deviceID {
-                    Text(libraryVM.originDeviceLabel(for: deviceID))
-                        .font(.harcCaption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .help(libraryVM.originLabel(for: rec))
+                HStack(spacing: HarcSpacing.xs) {
+                    Text(Self.rowSecondaryLine(for: rec))
+                    if let deviceID = rec.originID?.deviceID {
+                        Text("·")
+                        Text(libraryVM.originDeviceLabel(for: deviceID))
+                    }
                 }
-                // One line of what was actually said, so a row is scannable
-                // without opening it. Only when the title is a real title —
-                // under a bare timestamp a snippet just adds noise to noise.
-                if rec.hasNameOrSuggestion, !rec.preview.isEmpty {
+                .font(.harcCaption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .help(libraryVM.originLabel(for: rec))
+                // Untitled recordings need this context most of all.
+                if !rec.preview.isEmpty {
                     Text(rec.preview)
                         .font(.harcCaption)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
@@ -1296,7 +1278,7 @@ public struct HarcWindowRootView: View {
         // reserved for the live recording row, where urgency is real.
         .listRowBackground(
             RoundedRectangle(cornerRadius: HarcTideStyle.selectionRadius, style: .continuous)
-                .fill(isSelected ? HarcTideStyle.selection : Color.clear)
+                .fill(isSelected ? HarcLibraryStyle.selection : Color.clear)
                 .padding(.horizontal, HarcSpacing.xs)
         )
         .background(TideSidebarSelectionStyle().allowsHitTesting(false))
@@ -1484,7 +1466,7 @@ public struct HarcWindowRootView: View {
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
-        .background { HarcTideBackground() }
+        .background(HarcLibraryStyle.sidebar)
         .navigationTitle("Inspector")
         .task(id: recording.id) {
             async let summaryData: Void = loadInspectorSummaryData(for: recording)

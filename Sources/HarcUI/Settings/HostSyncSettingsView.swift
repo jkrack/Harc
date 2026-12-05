@@ -8,8 +8,12 @@ public struct HostSyncSettingsView: View {
     @EnvironmentObject private var prefs: HarcPreferences
     @EnvironmentObject private var bridge: HarcAppBridge
     @State private var proposedRole: HarcPreferences.RuntimeRole?
+    @State private var advancedRepairExpanded = false
+    private let revealAdvancedRepair: Bool
 
-    public init() {}
+    public init(revealAdvancedRepair: Bool = false) {
+        self.revealAdvancedRepair = revealAdvancedRepair
+    }
 
     public var body: some View {
         Group {
@@ -28,6 +32,15 @@ public struct HostSyncSettingsView: View {
                 hostSection
                 remoteSection
             }
+        }
+        .onChange(of: revealAdvancedRepair, initial: true) { _, reveal in
+            if reveal { advancedRepairExpanded = true }
+        }
+        .onChange(of: bridge.hostReceiptRepairInProgress) { _, active in
+            if active { advancedRepairExpanded = true }
+        }
+        .onChange(of: bridge.hostLibraryMigrationInProgress) { _, active in
+            if active { advancedRepairExpanded = true }
         }
         .task {
             guard prefs.runtimeRole == .host else { return }
@@ -387,7 +400,7 @@ public struct HostSyncSettingsView: View {
             if bridge.hostRuntimeReady {
                 Label("Host is available to paired devices", systemImage: "checkmark.circle.fill")
                     .foregroundStyle(Color.harc(.ready))
-                HarcTideConditions {
+                HStack {
                     if bridge.hostDevicesLoaded {
                         Text("\(bridge.hostDevices.filter { !$0.isRevoked }.count) paired devices")
                     } else {
@@ -395,6 +408,8 @@ public struct HostSyncSettingsView: View {
                     }
                     Text("Library on this Mac")
                 }
+                .font(.harcCaption)
+                .foregroundStyle(.secondary)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 220))], spacing: HarcSpacing.md) { // token-exempt: responsive device-card minimum.
                 ForEach(bridge.hostDevices) { device in
                     HStack(spacing: HarcSpacing.md) {
@@ -414,7 +429,11 @@ public struct HostSyncSettingsView: View {
                     }
                     .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading) // token-exempt: device card target.
                     .padding(HarcSpacing.md)
-                    .background(HarcTideStyle.ocean.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
+                    .background(HarcLibraryStyle.surface, in: RoundedRectangle(cornerRadius: HarcLibraryStyle.cardRadius))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: HarcLibraryStyle.cardRadius)
+                            .strokeBorder(HarcLibraryStyle.border, lineWidth: 1)
+                    }
                 }
                 }
                 if let error = bridge.hostDevicesError {
@@ -426,21 +445,24 @@ public struct HostSyncSettingsView: View {
                         .buttonStyle(.borderedProminent)
                     Button("Manage Devices…") { bridge.onOpenHostPairing() }
                 }
-                HostReceiptInspectionView(bridge: bridge)
-                Button("Verify and Repair Recording Receipts…") { bridge.onRepairHostReceipts() }
+                DisclosureGroup("Advanced repair tools", isExpanded: $advancedRepairExpanded) {
+                    HostReceiptInspectionView(bridge: bridge)
+                    Button("Verify and Repair Recording Receipts…") { bridge.onRepairHostReceipts() }
+                        .disabled(
+                            bridge.hostReceiptRepairInProgress
+                                || bridge.hostLibraryMigrationInProgress
+                                || bridge.hostReceiptInspectionInProgress
+                        )
+                    Button("Verify Moved Library…") {
+                        bridge.onMigrateHostLibraryBindings()
+                    }
                     .disabled(
                         bridge.hostReceiptRepairInProgress
                             || bridge.hostLibraryMigrationInProgress
                             || bridge.hostReceiptInspectionInProgress
                     )
-                Button("Verify Moved Library…") {
-                    bridge.onMigrateHostLibraryBindings()
                 }
-                .disabled(
-                    bridge.hostReceiptRepairInProgress
-                        || bridge.hostLibraryMigrationInProgress
-                        || bridge.hostReceiptInspectionInProgress
-                )
+                .accessibilityIdentifier("harc.settings.host.advancedRepair")
                 if bridge.hostReceiptRepairInProgress {
                     ProgressView("Verifying recordings…")
                         .font(.harcLabel)

@@ -8,6 +8,7 @@ struct QuickThoughtsView: View {
     let dictation: DictationController
     @ObservedObject var dictationState: DictationState
     @ObservedObject var recordingState: RecordingState
+
     var isDictationPractice = false
 
     @Environment(\.dismiss) private var dismiss
@@ -25,44 +26,65 @@ struct QuickThoughtsView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: HarcSpacing.md) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(isDictationPractice ? "Try Dictation" : "Quick Thoughts").font(.harcTitle)
+                VStack(alignment: .leading, spacing: HarcSpacing.xs) {
+                    Text(isDictationPractice ? "Try Dictation" : "Quick Thoughts").font(HarcLibraryStyle.title)
+                    Text("Write or dictate. Thoughts save on this Mac.")
+                        .font(.harcCaption)
+                        .foregroundStyle(.secondary)
+                }
                 Spacer()
                 Button("New Thought", systemImage: "square.and.pencil") {
                     store.flush()
                     selection = store.newThought()
                     editorFocused = true
                 }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("harc.thought.new")
                 .disabled(speaking || store.loadError != nil)
                 Button("Done") {
                     store.flush()
                     if !store.hasUnsavedChanges { dismiss() }
                 }
                 .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("harc.thought.done")
                 .disabled(speaking)
             }
-
+            .padding(HarcSpacing.lg)
             if isDictationPractice {
                 Text("Choose Speak, say a sentence, then Stop and Add. Review the text and choose Copy. Your practice is saved in Quick Thoughts; nothing is pasted into another app.")
                     .font(.harcCaption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, HarcSpacing.lg)
+                    .padding(.bottom, HarcSpacing.md)
                     .accessibilityIdentifier("harc.dictationPractice.instructions")
             }
+            Divider()
 
             if let loadError = store.loadError {
-                Text(loadError).font(.harcBody)
+                ContentUnavailableView {
+                    Label("Couldn’t Open Thoughts", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(loadError)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                HStack(spacing: HarcSpacing.md) {
+                HStack(spacing: 0) {
                     List(store.thoughts, selection: $selection) { thought in
-                        Text(thought.displayTitle)
-                            .font(.harcLabel)
-                            .lineLimit(2)
+                        thoughtRow(thought)
+                            .listRowBackground(RoundedRectangle(cornerRadius: HarcSpacing.sm)
+                                .fill(selection == thought.id ? HarcLibraryStyle.selection : Color.clear))
+                            .background(TideSidebarSelectionStyle().allowsHitTesting(false))
                             .tag(thought.id)
                     }
                     .listStyle(.sidebar)
+                    .scrollContentBackground(.hidden)
+                    .background(HarcLibraryStyle.sidebar)
                     .frame(width: 210)
+                    .accessibilityIdentifier("harc.thought.list")
                     .disabled(speaking)
                     Divider()
                     if let selected {
@@ -80,14 +102,18 @@ struct QuickThoughtsView: View {
 
             if let message = store.saveError {
                 HStack {
-                    Text(message).font(.harcCaption)
+                    Label(message, systemImage: "exclamationmark.triangle")
+                        .font(.harcCaption)
+                        .foregroundStyle(Color.harc(.failure))
                     Spacer()
                     Button("Retry Save") { store.flush() }
                 }
+                .padding(HarcSpacing.md)
             }
         }
-        .padding(HarcSpacing.lg)
-        .frame(width: 720, height: 440)
+        .background(HarcLibraryStyle.window)
+        .tint(HarcLibraryStyle.accent)
+        .frame(width: 800, height: 500) // token-exempt: native two-pane thought sheet.
         .interactiveDismissDisabled(speaking || store.hasUnsavedChanges)
         .onAppear {
             if store.loadError == nil {
@@ -136,24 +162,56 @@ struct QuickThoughtsView: View {
         }
     }
 
+    private func thoughtRow(_ thought: QuickThought) -> some View {
+        let title = thought.title.harcTrimmedNonEmpty
+        let preview = String(thought.body.prefix(160)).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return VStack(alignment: .leading, spacing: HarcSpacing.xs) {
+            Text(title ?? (preview.isEmpty ? "New thought" : preview))
+                .font(.harcBody.weight(selection == thought.id ? .semibold : .regular))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+            Text(thought.createdAt, format: .dateTime.month(.abbreviated).day().hour().minute())
+                .font(.harcCaption)
+                .foregroundStyle(.secondary)
+            if title != nil, !preview.isEmpty {
+                Text(preview)
+                    .font(.harcCaption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.vertical, HarcSpacing.xs)
+    }
+
     private func editor(_ thought: QuickThought) -> some View {
-        VStack(alignment: .leading, spacing: HarcSpacing.sm) {
-            TextField(thought.defaultTitle, text: binding(\.title, in: thought))
+        VStack(alignment: .leading, spacing: HarcSpacing.md) {
+            TextField("Name this thought", text: binding(\.title, in: thought))
                 .accessibilityLabel("Thought title")
-                .font(.harcTitle)
+                .accessibilityIdentifier("harc.thought.title")
+                .font(HarcLibraryStyle.title)
                 .textFieldStyle(.plain)
+            Text(thought.createdAt, format: .dateTime.month(.abbreviated).day().hour().minute())
+                .font(.harcCaption)
+                .foregroundStyle(.secondary)
             TextEditor(text: binding(\.body, in: thought))
                 .accessibilityLabel("Thought text")
+                .accessibilityIdentifier("harc.thought.body")
                 .font(.harcBody)
                 .focused($editorFocused)
                 .scrollContentBackground(.hidden)
-                .background(HarcTideStyle.cardFill)
+                .padding(HarcSpacing.sm)
+                .background(HarcLibraryStyle.surface, in: RoundedRectangle(cornerRadius: HarcLibraryStyle.cardRadius))
+                .overlay {
+                    RoundedRectangle(cornerRadius: HarcLibraryStyle.cardRadius)
+                        .strokeBorder(HarcLibraryStyle.border, lineWidth: 1)
+                        .allowsHitTesting(false)
+                }
                 .overlay(alignment: .topLeading) {
                     if thought.body.isEmpty {
                         Text("Type or speak a thought.")
                             .font(.harcBody)
                             .foregroundStyle(.secondary)
-                            .padding(HarcSpacing.sm)
+                            .padding(HarcSpacing.lg)
                             .allowsHitTesting(false)
                     }
                 }
@@ -161,6 +219,16 @@ struct QuickThoughtsView: View {
                 Text(voiceError).font(.harcCaption)
             }
             HStack {
+                if store.saveError == nil {
+                    Text(store.hasUnsavedChanges ? "Saving…" : thought.hasContent ? "Saved on this Mac" : "Draft")
+                        .font(.harcCaption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("harc.thought.saveStatus")
+                }
+                Spacer()
+            }
+            Divider()
+            HStack(spacing: HarcSpacing.sm) {
                 voiceButton(for: thought.id)
                 Spacer()
                 Button("Copy", systemImage: "doc.on.doc") {
@@ -173,7 +241,9 @@ struct QuickThoughtsView: View {
                 }
                 .disabled(!thought.hasContent)
             }
+            .buttonStyle(.bordered)
         }
+        .padding(HarcSpacing.lg)
         .id(thought.id)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
@@ -186,6 +256,7 @@ struct QuickThoughtsView: View {
                 Button("Stop and Add", systemImage: "stop.fill") {
                     Task { await dictation.stopAndInsert() }
                 }
+                .buttonStyle(.borderedProminent)
                 Button(dictationState.confirmingCancel ? "Discard Speech" : "Cancel") {
                     Task { await dictation.cancel() }
                 }
@@ -209,6 +280,8 @@ struct QuickThoughtsView: View {
                     }
                 }
             }
+            .buttonStyle(.borderedProminent)
+            .accessibilityIdentifier("harc.thought.speak")
             .disabled(recordingState.isActiveOrPreparing || dictationState.isActive)
             .help(recordingState.isActiveOrPreparing
                   ? "Stop the recording before speaking a thought."

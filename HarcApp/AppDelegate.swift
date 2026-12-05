@@ -3812,8 +3812,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
         let window = NSWindow(contentViewController: NSHostingController(rootView: root))
         window.title = "Harc Settings"
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-        window.setContentSize(NSSize(width: 760, height: 720))
-        window.minSize = NSSize(width: 640, height: 560)
+        window.setContentSize(NSSize(width: 820, height: 720))
+        window.minSize = NSSize(width: 820, height: 560)
         window.isReleasedWhenClosed = false
         positionSettingsWindow(window)
 
