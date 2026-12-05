@@ -599,6 +599,8 @@ struct HarcDesktopClientStopTests {
         #expect(next.originID != row.originID)
         #expect(try AVAudioFile(forReading: URL(fileURLWithPath: next.wavPath)).length == 8_000)
         #expect(try AVAudioFile(forReading: URL(fileURLWithPath: row.wavPath)).length == 32_000)
+        let firstID = try #require(row.id)
+        try await library.updateNotes(id: firstID, markdown: "Keep these meeting notes")
         latch.finish()
         let enrichedDeadline = ContinuousClock.now + .seconds(5)
         while try await library.fetchByWavPath(row.wavPath)?.transcriptText == nil,
@@ -608,9 +610,64 @@ struct HarcDesktopClientStopTests {
         let enriched = try #require(try await library.fetchByWavPath(row.wavPath))
         #expect(enriched.id == row.id)
         #expect(enriched.transcriptText?.contains("first recording") == true)
+        let reopened = TranscriptDocument.load(recording: enriched)
+        #expect(reopened.initialText == "first recording")
+        #expect(enriched.notesMarkdown == "Keep these meeting notes")
+        #expect(try String(contentsOf: reopened.txtURL, encoding: .utf8).contains("Keep these meeting notes"))
         #expect(try await library.fetchByWavPath(next.wavPath)?.transcriptText == nil)
         #expect(try outbox.recordingOutboxes().count == 2)
         _ = try await stopping.value
+    }
+
+    @Test("reopening after a speaker retry uses the recovered turns and preserves manual edits", arguments: [false, true])
+    func reopensAfterSpeakerRetry(manualEdit: Bool) async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let id = UUID()
+        try fixture.writeCapture(recording: id, deviceID: fixture.deviceID)
+        let capture = try fixture.readSidecar(id).capture
+        let master = fixture.masterURL(id)
+        let first = SessionTranscript(
+            startedAt: capture.captureStartedAt, endedAt: capture.captureEndedAt, audioPath: master.path,
+            joinedText: "one two", words: [
+                Word(text: "one", startMs: 0, endMs: 500), Word(text: "two", startMs: 500, endMs: 1_000)
+            ], speakers: [], chunks: []
+        )
+        let failed = HarcDesktopClientCaptureSidecar(
+            capture: capture, transcript: first, speakerEmbeddings: [], speakerProcessingStatus: .retryNeeded,
+            localFinalization: .completed, persistedAt: capture.captureEndedAt
+        )
+        try HarcDesktopClientFiles.replaceSidecar(failed, at: fixture.sidecarURL(id))
+        let store = try await RecordingStore.inMemory()
+        let candidates = try fixture.recoveryOutcome().localCandidates
+        let row = try await HarcDesktopClientLocalRecovery.reconcilePersistedCapture(
+            try #require(candidates.first), store: store, currentModelID: "fixture"
+        ).recording
+        let rowID = try #require(row.id)
+        try await store.updateNotes(id: rowID, markdown: "Preserve these notes")
+        if manualEdit {
+            _ = try TranscriptDocument.load(recording: row).save(editedText: "my correction")
+            try await store.updateTranscriptText(id: rowID, text: "my correction")
+        }
+        var recovered = first
+        recovered.speakers = [SpeakerSegment(speaker: 0, startMs: 0, endMs: 500),
+                              SpeakerSegment(speaker: 1, startMs: 500, endMs: 1_000)]
+        let outcome = await HarcDesktopClientLocalRecovery.reconcile(candidates, store: store, currentModelID: "fixture") { _ in
+            HarcDesktopClientLocalTranscription(transcript: recovered, speakerEmbeddings: [])
+        }
+        #expect(outcome.transcribed == 1)
+        let saved = try #require(try await store.fetch(id: rowID))
+        let reopened = TranscriptDocument.load(recording: saved)
+        let expected = manualEdit ? "my correction" : "Speaker 1: one\n\nSpeaker 2: two"
+        #expect(reopened.initialText == expected)
+        #expect(saved.transcriptText == expected)
+        #expect(try String(contentsOf: reopened.txtURL, encoding: .utf8).contains("Preserve these notes"))
+        if manualEdit {
+            #expect(reopened.structuredTranscript?.manualEditAt != nil)
+        } else {
+            #expect(reopened.speakers == recovered.speakers)
+        }
+        #expect(try fixture.readSidecar(id).speakerProcessingStatus == .ready)
     }
 
     @Test("a persisted pending finalizer resumes once after failure and ignores stale inventory")
