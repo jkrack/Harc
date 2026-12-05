@@ -1,7 +1,22 @@
 import SwiftUI
 import HarcUI
+import Darwin
 
 @main
+@MainActor
+enum HarcMain {
+    static func main() {
+        if let rejection = HarcDiagnosticLaunchPolicy.rejectionMessage(
+            bundleIdentifier: Bundle.main.bundleIdentifier,
+            environment: ProcessInfo.processInfo.environment
+        ) {
+            FileHandle.standardError.write(Data((rejection + "\n").utf8))
+            Darwin.exit(EX_CONFIG)
+        }
+        HarcApp.main()
+    }
+}
+
 struct HarcApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
 

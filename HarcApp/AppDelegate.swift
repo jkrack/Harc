@@ -776,8 +776,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
 
         // Dictation clips are disposable — sweep orphans left by a crash
         // mid-dictation. Never routed into the recording recovery inbox.
-        Task.detached(priority: .utility) {
-            _ = DictationCacheCleaner.cleanOrphans()
+        if !isUITesting {
+            Task.detached(priority: .utility) {
+                _ = DictationCacheCleaner.cleanOrphans()
+            }
         }
 
         notificationPresenter.registerCategory()
