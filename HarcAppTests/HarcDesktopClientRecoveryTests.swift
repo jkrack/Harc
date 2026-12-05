@@ -613,6 +613,77 @@ struct HarcDesktopClientStopTests {
         _ = try await stopping.value
     }
 
+    @Test("a persisted pending finalizer resumes once after failure and ignores stale inventory")
+    func resumesPendingFinalization() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let id = UUID()
+        try fixture.writeCapture(recording: id, deviceID: fixture.deviceID)
+        let original = try fixture.readSidecar(id)
+        let (stream, end) = AsyncStream<Void>.makeStream()
+        end.finish()
+        let prefs = ChunkedTranscriber(client: BlockedTranscription(release: stream), vadEnabled: false).finalizationPreferences
+        let pending = HarcDesktopClientCaptureSidecar(capture: original.capture, transcript: nil,
+            speakerEmbeddings: nil, localFinalization: .pending(prefs), persistedAt: original.persistedAt)
+        try HarcDesktopClientFiles.replaceSidecar(pending, at: fixture.sidecarURL(id))
+        let library = try await RecordingStore.inMemory()
+        let candidates = try fixture.recoveryOutcome().localCandidates
+        let failure = await HarcDesktopClientLocalRecovery.reconcile(candidates, store: library, currentModelID: "fixture") { _ in
+            throw HarcDesktopClientError.finalizationIncomplete
+        }
+        #expect(failure.failed == 1)
+        #expect(try fixture.readSidecar(id).pendingFinalization == prefs)
+        let row = try #require(try await library.fetchAll().first)
+        #expect(row.transcriptText == nil)
+        let markdown = fixture.masterURL(id).deletingPathExtension().appendingPathExtension("md")
+        try Data("my edit".utf8).write(to: markdown)
+        try await library.updateTranscriptText(id: try #require(row.id), text: "my edit")
+        let editedBytes = try Data(contentsOf: markdown)
+        let recovered = await HarcDesktopClientLocalRecovery.reconcile(candidates, store: library, currentModelID: "fixture") { candidate in
+            #expect(candidate.sidecar.pendingFinalization == prefs)
+            return HarcDesktopClientLocalTranscription(transcript: SessionTranscript(
+                startedAt: original.capture.captureStartedAt, endedAt: original.capture.captureEndedAt,
+                audioPath: candidate.masterURL.path, joinedText: "recovered", words: [], speakers: [], chunks: []
+            ), speakerEmbeddings: [])
+        }
+        #expect(recovered.transcribed == 1)
+        let stale = await HarcDesktopClientLocalRecovery.reconcile(candidates, store: library, currentModelID: "fixture") { _ in
+            Issue.record("stale inventory scheduled a completed finalization")
+            throw HarcDesktopClientError.finalizationIncomplete
+        }
+        #expect(stale.failed == 0)
+        #expect(stale.transcribed == 0)
+        #expect(try fixture.readSidecar(id).pendingFinalization == nil)
+        let finalRows = try await library.fetchAll()
+        #expect(finalRows.count == 1)
+        #expect(finalRows.first?.id == row.id)
+        #expect(finalRows.first?.transcriptText == "my edit")
+        #expect(try Data(contentsOf: markdown) == editedBytes)
+        #expect(try fixture.readSidecar(id).transcript?.joinedText == "recovered")
+    }
+
+    @Test("failed Client acceptance retains the closed cache master")
+    func failedAcceptanceRetainsAudio() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let identity = InstallationSigningIdentity(key: InstallationSigningKey(keychainSoftware: SoftwareP256SigningKey()))
+        let outbox = try HarcTransferStore(rootDirectory: root, installationDeviceID: identity.deviceID)
+        let library = try await RecordingStore.inMemory()
+        let committer = try HarcDesktopClientRecordingCommitter(identity: identity, transferStore: outbox,
+            root: root, localStore: library, currentModelID: "fixture", onAccepted: { _ in Issue.record("accepted failed publication") })
+        try Data().write(to: root.appendingPathComponent("Captures"))
+        let session = RecordingSession(mic: TestMic(frames: 8_000), systemAudio: NoSystemAudio())
+        let (urls, output) = AsyncStream<URL>.makeStream()
+        try await session.start(at: Date(), prepareCapture: { output.yield($0); output.finish() })
+        var iterator = urls.makeAsyncIterator()
+        let source = try #require(await iterator.next())
+        defer { try? FileManager.default.removeItem(at: source) }
+        await #expect(throws: (any Error).self) { try await committer.stopAndCommit(session) }
+        #expect(try AVAudioFile(forReading: source).length == 8_000)
+        #expect(try outbox.recordingOutboxes().isEmpty)
+        #expect(try await library.fetchAll().isEmpty)
+    }
+
     private actor BlockedTranscription: TranscribingClient {
         let release: AsyncStream<Void>
         var entered = false

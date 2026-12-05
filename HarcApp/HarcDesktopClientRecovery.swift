@@ -66,14 +66,20 @@ enum HarcDesktopClientRecovery {
                 issues.append(issue(stem, "The capture filename is not a recording identifier. It was left untouched."))
                 continue
             }
-            let masterURL = masters[stem]
-            let sidecarURL = sidecars[stem]
+            let path = masters[stem] ?? directory.appendingPathComponent(stem + ".wav")
+            guard let lease = HarcDesktopCaptureLease.acquire(path) else { continue }
+            defer { withExtendedLifetime(lease) {} }
+            // Acceptance may have completed since the directory snapshot.
+            let expectedSidecar = directory.appendingPathComponent(stem + ".capture.json")
+            let masterURL = masters[stem] ?? (FileManager.default.fileExists(atPath: path.path) ? path : nil)
+            let sidecarURL = sidecars[stem] ?? (FileManager.default.fileExists(atPath: expectedSidecar.path) ? expectedSidecar : nil)
             do {
                 if let sidecarURL {
                     if masterURL == nil, let existing = originalByStem[stem],
                        try HarcDesktopClientTransferCoordinator.hasVerifiedHostCopy(existing,
                             store: store, expectedTrust: activeTrust) {
                         let sidecar = try decodeSidecar(sidecarURL)
+                        guard sidecar.pendingFinalization == nil else { throw RecoveryError.missingMaster }
                         try validateHostOnlyCapture(sidecar.capture,
                             stored: existing.finalizedCapture.capture,
                             recordingUUID: recordingUUID, deviceID: deviceID)
@@ -245,7 +251,7 @@ enum HarcDesktopClientRecovery {
         guard persisted == stored else { throw RecoveryError.captureConflict }
     }
 
-    private static func decodeSidecar(
+    static func decodeSidecar(
         _ url: URL
     ) throws -> HarcDesktopClientCaptureSidecar {
         do {
