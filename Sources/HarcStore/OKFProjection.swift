@@ -17,9 +17,24 @@ public enum OKFProjection {
 
     @discardableResult
     public static func write(recording: Recording) -> URL? {
-        let wavURL = URL(fileURLWithPath: recording.wavPath)
+        guard let url = writeDocument(recording: recording) else { return nil }
+        OKFMarkdown.regenerateDayIndex(in: url.deletingLastPathComponent())
+        return url
+    }
+
+    static func writeDocument(recording: Recording) -> URL? {
+        do {
+            return try OKFMarkdown.coordinateRecordingWrite(at: markdownURL(for: recording)) {
+                try writeCoordinated(recording: recording)
+            }
+        } catch {
+            FileHandle.standardError.write(Data("harc-store: OKF projection write failed: \(error.localizedDescription)\n".utf8))
+            return nil
+        }
+    }
+
+    private static func writeCoordinated(recording: Recording) throws -> URL {
         let mdURL = markdownURL(for: recording)
-        let parent = wavURL.deletingLastPathComponent()
 
         // Transcript body: the DB mirror is the source of truth; if it's
         // missing (legacy row), preserve whatever the file already carries.
@@ -27,7 +42,11 @@ public enum OKFProjection {
         let transcript = recording.transcriptText
             ?? existing.flatMap { OKFMarkdown.extractTranscript(from: $0) }
             ?? ""
+        try Data(markdown(for: recording, transcript: transcript).utf8).write(to: mdURL, options: .atomic)
+        return mdURL
+    }
 
+    public static func markdown(for recording: Recording, transcript: String) -> String {
         let speakerTags = recording.speakerNames
             .sorted { $0.key < $1.key }
             .map(\.value)
@@ -38,10 +57,10 @@ public enum OKFProjection {
             ?? recording.suggestedTitle
             ?? defaultTitle(startedAt: recording.startedAt)
 
-        let markdown = OKFMarkdown.render(OKFMarkdown.Fields(
+        return OKFMarkdown.render(OKFMarkdown.Fields(
             title: title,
             startedAt: recording.startedAt,
-            wavFileName: wavURL.lastPathComponent,
+            wavFileName: URL(fileURLWithPath: recording.wavPath).lastPathComponent,
             tags: tags,
             summaryMarkdown: recording.summaryMarkdown,
             actionItemsMarkdown: recording.actionItemsMarkdown,
@@ -49,16 +68,6 @@ public enum OKFProjection {
             transcript: transcript
         ))
 
-        do {
-            try Data(markdown.utf8).write(to: mdURL, options: .atomic)
-        } catch {
-            FileHandle.standardError.write(Data(
-                "harc-store: OKF projection write failed for \(mdURL.path): \(error.localizedDescription)\n".utf8
-            ))
-            return nil
-        }
-        OKFMarkdown.regenerateDayIndex(in: parent)
-        return mdURL
     }
 
     private static func defaultTitle(startedAt: Date) -> String {

@@ -1,7 +1,24 @@
 import Foundation
+import CryptoKit
 import HarcCore
 
 public enum TranscriptWriter {
+    /// Persisted with a successful speaker retry so an interrupted projection
+    /// can still recognize the exact generation it is allowed to replace.
+    public struct GeneratedRevision: Codable, Sendable {
+        fileprivate let jsonSHA256: Data
+        fileprivate let textSHA256: Data
+
+        public init(_ transcript: SessionTranscript) throws {
+            jsonSHA256 = Data(SHA256.hash(data: try encodedTranscript(transcript)))
+            textSHA256 = Data(SHA256.hash(data: Data(TranscriptPlainTextRenderer.render(transcript).utf8)))
+        }
+
+        public func matches(text: String) -> Bool {
+            Data(SHA256.hash(data: Data(text.utf8))) == textSHA256
+        }
+    }
+
     /// Writes a `<wav-stem>.md` (OKF markdown: frontmatter + transcript) and
     /// `<wav-stem>.json` (full structured) alongside the given WAV URL, then
     /// regenerates the day directory's `index.md`. Uses atomic writes.
@@ -19,39 +36,94 @@ public enum TranscriptWriter {
         let jsonURL = parent.appendingPathComponent("\(stem).json")
 
         let plain = TranscriptPlainTextRenderer.render(transcript)
-        let startedAt = Self.startedAt(day: parent.lastPathComponent, stem: stem)
-        let markdown = OKFMarkdown.render(OKFMarkdown.Fields(
-            title: Self.defaultTitle(day: parent.lastPathComponent, stem: stem),
-            startedAt: startedAt,
-            wavFileName: wavURL.lastPathComponent,
-            transcript: plain
-        ))
+        let markdown = initialMarkdown(plain, for: wavURL)
         try publish(Data(markdown.utf8), at: mdURL, preservingExisting: preservingExisting)
 
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .secondsSince1970
-        let jsonData = try encoder.encode(transcript)
+        let jsonData = try encodedTranscript(transcript)
         try publish(jsonData, at: jsonURL, preservingExisting: preservingExisting)
 
         OKFMarkdown.regenerateDayIndex(in: parent)
     }
 
+    /// Return false when an editor owns either artifact. Compare both before
+    /// updating either; already-updated bytes are valid on a partial retry.
+    public static func reconcileClientSiblings(
+        transcript: SessionTranscript, nextTo wavURL: URL, replacing previous: GeneratedRevision?,
+        fillingAudioOnlyRow: Bool = false, missingMarkdown: (String) -> String? = { _ in nil }
+    ) throws -> Bool {
+        let stem = wavURL.deletingPathExtension()
+        let mdURL = stem.appendingPathExtension("md")
+        let jsonURL = stem.appendingPathExtension("json")
+        let json = try encodedTranscript(transcript)
+        let text = TranscriptPlainTextRenderer.render(transcript)
+        return try OKFMarkdown.coordinateRecordingWrite(at: mdURL) {
+            let oldJSON = try existingRegularFile(at: jsonURL) ? Data(contentsOf: jsonURL) : nil
+            if let oldJSON, oldJSON != json,
+               previous?.jsonSHA256 != Data(SHA256.hash(data: oldJSON)) { return false }
+
+            let oldMarkdown = try existingRegularFile(at: mdURL) ? String(contentsOf: mdURL, encoding: .utf8) : nil
+            let markdown: String
+            if let oldMarkdown {
+                guard let body = OKFMarkdown.extractTranscript(from: oldMarkdown) else { return false }
+                if body == text {
+                    markdown = oldMarkdown
+                } else {
+                    let notesBeforeFinalization = fillingAudioOnlyRow && previous == nil && body.isEmpty
+                        && oldMarkdown.hasPrefix("---\ntype: \(OKFMarkdown.documentType)\n")
+                        && oldMarkdown.components(separatedBy: "\n").contains("resource: ./\(wavURL.lastPathComponent)")
+                    guard notesBeforeFinalization || previous?.matches(text: body) == true,
+                          OKFMarkdown.replacingTranscript(in: oldMarkdown, with: body) == oldMarkdown,
+                          let updated = OKFMarkdown.replacingTranscript(in: oldMarkdown, with: text) else { return false }
+                    markdown = updated
+                }
+            } else {
+                markdown = missingMarkdown(text) ?? initialMarkdown(text, for: wavURL)
+            }
+            if oldJSON != json, try !publish(json, at: jsonURL, preservingExisting: oldJSON == nil) {
+                throw POSIXError(.EAGAIN)
+            }
+            if oldMarkdown != markdown {
+                guard try publish(Data(markdown.utf8), at: mdURL, preservingExisting: oldMarkdown == nil) else {
+                    throw POSIXError(.EAGAIN)
+                }
+                if oldMarkdown == nil { OKFMarkdown.regenerateDayIndex(in: mdURL.deletingLastPathComponent()) }
+            }
+            return true
+        }
+    }
+
+    private static func encodedTranscript(_ transcript: SessionTranscript) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .secondsSince1970
+        return try encoder.encode(transcript)
+    }
+
+    private static func initialMarkdown(_ text: String, for wavURL: URL) -> String {
+        let stem = wavURL.deletingPathExtension().lastPathComponent
+        let day = wavURL.deletingLastPathComponent().lastPathComponent
+        return OKFMarkdown.render(.init(title: defaultTitle(day: day, stem: stem),
+            startedAt: startedAt(day: day, stem: stem), wavFileName: wavURL.lastPathComponent, transcript: text))
+    }
+
     /// The audio-only row can already be open in an editor. Publish a complete
     /// sibling exclusively so an edit racing finalization always survives.
-    private static func publish(_ data: Data, at url: URL, preservingExisting: Bool) throws {
+    @discardableResult
+    private static func publish(_ data: Data, at url: URL, preservingExisting: Bool) throws -> Bool {
         guard preservingExisting else {
             try data.write(to: url, options: .atomic)
-            return
+            return true
         }
-        if try existingRegularFile(at: url) { return }
+        if try existingRegularFile(at: url) { return false }
         let temporary = url.deletingLastPathComponent().appendingPathComponent("." + UUID().uuidString)
         try data.write(to: temporary, options: .withoutOverwriting)
         defer { try? FileManager.default.removeItem(at: temporary) }
         if link(temporary.path, url.path) != 0 {
             guard errno == EEXIST else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
             guard try existingRegularFile(at: url) else { throw POSIXError(.ENOENT) }
+            return false
         }
+        return true
     }
 
     private static func existingRegularFile(at url: URL) throws -> Bool {

@@ -11,6 +11,56 @@ struct TranscriptWriterTests {
         return base
     }
 
+    @Test("a reconciliation after publication preserves a manually cleared transcript")
+    func preservesClearedTranscript() throws {
+        let base = try tempBase()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let wav = base.appendingPathComponent("recording.wav")
+        let first = SessionTranscript(startedAt: Date(), endedAt: Date(), audioPath: wav.path,
+                                      joinedText: "original", words: [], speakers: [], chunks: [])
+        try TranscriptWriter.writeSiblings(transcript: first, nextTo: wav)
+        let mdURL = wav.deletingPathExtension().appendingPathExtension("md")
+        let initial = try String(contentsOf: mdURL, encoding: .utf8)
+        let cleared = try #require(OKFMarkdown.replacingTranscript(in: initial, with: ""))
+        try Data(cleared.utf8).write(to: mdURL)
+        let applied = try TranscriptWriter.reconcileClientSiblings(transcript: first, nextTo: wav, replacing: nil)
+        #expect(!applied)
+        #expect(try String(contentsOf: mdURL, encoding: .utf8) == cleared)
+    }
+
+    @Test("speaker retry preserves an independently edited sibling", arguments: ["md", "json"])
+    func preservesEditedSibling(ext: String) throws {
+        let base = try tempBase()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let wav = base.appendingPathComponent("recording.wav")
+        let first = SessionTranscript(startedAt: Date(), endedAt: Date(), audioPath: wav.path,
+                                      joinedText: "original", words: [], speakers: [], chunks: [])
+        try TranscriptWriter.writeSiblings(transcript: first, nextTo: wav)
+        let stem = wav.deletingPathExtension()
+        let mdURL = stem.appendingPathExtension("md")
+        let jsonURL = stem.appendingPathExtension("json")
+        if ext == "md" {
+            let original = try String(contentsOf: mdURL, encoding: .utf8)
+            let edited = try #require(OKFMarkdown.replacingTranscript(in: original, with: "my edit"))
+            try Data(edited.utf8).write(to: mdURL)
+        } else {
+            // A hand edit outside the Library has no manualEditAt stamp.
+            var json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: jsonURL)) as? [String: Any])
+            json["joinedText"] = "my edit"
+            try JSONSerialization.data(withJSONObject: json).write(to: jsonURL)
+        }
+        let beforeMD = try Data(contentsOf: mdURL)
+        let beforeJSON = try Data(contentsOf: jsonURL)
+        var repaired = first
+        repaired.joinedText = "new generation"
+        let applied = try TranscriptWriter.reconcileClientSiblings(
+            transcript: repaired, nextTo: wav, replacing: try TranscriptWriter.GeneratedRevision(first)
+        )
+        #expect(!applied)
+        #expect(try Data(contentsOf: mdURL) == beforeMD)
+        #expect(try Data(contentsOf: jsonURL) == beforeJSON)
+    }
+
     @Test("writeSiblings creates OKF .md and .json next to the .wav")
     func writesSiblings() throws {
         let base = try tempBase()

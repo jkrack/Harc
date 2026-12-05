@@ -180,6 +180,12 @@ public struct TranscriptDocument: Sendable {
     /// `updateTranscriptText`, so this is belt-and-braces for the window
     /// between file write and DB commit.)
     public func save(editedText: String) throws -> URL {
+        try OKFMarkdown.coordinateRecordingWrite(at: txtURL) {
+            try saveCoordinated(editedText: editedText)
+        }
+    }
+
+    private func saveCoordinated(editedText: String) throws -> URL {
         let payload: String
         if txtURL.pathExtension.lowercased() == "md" {
             if let existing = try? String(contentsOf: txtURL, encoding: .utf8),

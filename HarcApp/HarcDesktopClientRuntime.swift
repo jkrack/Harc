@@ -672,13 +672,32 @@ struct HarcDesktopClientCaptureSidecar: Codable, Sendable {
     /// Optional for backward compatibility. A missing value does not claim a
     /// failure; only an explicitly persisted retry-needed state raises a local
     /// speaker-sync concern.
-    let speakerProcessingStatus: HarcDesktopSpeakerProcessingStatus?
+    private(set) var speakerProcessingStatus: HarcDesktopSpeakerProcessingStatus?
     /// Present from durable audio acceptance until derived processing publishes.
     enum LocalFinalization: Codable, Sendable {
         case pending(ChunkedTranscriber.FinalizationPreferences)
         case completed
     }
     let localFinalization: LocalFinalization?
+    /// Retain replacement evidence only until the recovered speaker result
+    /// reaches the Library. Later edits may legitimately restore older text.
+    struct SpeakerProjection: Codable, Sendable {
+        let replacing: TranscriptWriter.GeneratedRevision?
+    }
+    private(set) var pendingSpeakerProjection: SpeakerProjection?
+
+    func completingSpeakerProjection() -> Self {
+        var projected = self
+        projected.speakerProcessingStatus = .ready
+        projected.pendingSpeakerProjection = nil
+        return projected
+    }
+    var needsProtectedLibraryProjection: Bool {
+        localFinalization != nil || (sourceLocalCanonicalID == nil && speakerProcessingNeedsRetry)
+    }
+    var hasPendingLocalPublication: Bool {
+        pendingFinalization != nil || pendingSpeakerProjection != nil
+    }
     var pendingFinalization: ChunkedTranscriber.FinalizationPreferences? {
         if case .pending(let preferences) = localFinalization { return preferences }
         return nil
@@ -694,6 +713,7 @@ struct HarcDesktopClientCaptureSidecar: Codable, Sendable {
         speakerEmbeddings: [SpeakerEmbeddingRow]?,
         speakerProcessingStatus: HarcDesktopSpeakerProcessingStatus? = nil,
         localFinalization: LocalFinalization? = nil,
+        pendingSpeakerProjection: SpeakerProjection? = nil,
         persistedAt: Date,
         sourceLocalCanonicalID: CanonicalRecordingID? = nil
     ) {
@@ -702,6 +722,7 @@ struct HarcDesktopClientCaptureSidecar: Codable, Sendable {
         self.speakerEmbeddings = speakerEmbeddings
         self.speakerProcessingStatus = speakerProcessingStatus
         self.localFinalization = localFinalization
+        self.pendingSpeakerProjection = pendingSpeakerProjection
         self.persistedAt = persistedAt
         self.sourceLocalCanonicalID = sourceLocalCanonicalID
     }
