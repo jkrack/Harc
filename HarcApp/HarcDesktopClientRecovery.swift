@@ -97,6 +97,10 @@ enum HarcDesktopClientRecovery {
                         masterURL: masterURL,
                         deviceID: deviceID
                     )
+                    if sidecar.pendingFinalization != nil {
+                        try DurableFileIO.synchronizeDirectory(at: root)
+                        try DurableFileIO.synchronizeFileAndParent(at: sidecarURL)
+                    }
                     let existed = try store.recordingOutbox(
                         for: sidecar.capture.originRecordingID
                     ) != nil

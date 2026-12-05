@@ -807,6 +807,12 @@ struct HarcDesktopClientRecordingCommitter: RecordingCommitter {
             "\(origin.recordingUUID.uuidString.lowercased()).capture.json"
         )
         try HarcDesktopClientFiles.writeSidecar(sidecar, to: sidecarURL)
+        if finalization != nil {
+            // Persist the Captures directory entry and the exact replay intent
+            // before the outbox transaction can release the source cache.
+            try DurableFileIO.synchronizeDirectory(at: root)
+            try DurableFileIO.synchronizeFileAndParent(at: sidecarURL)
+        }
         _ = try transferStore.persistFinalizedCapture(
             capture,
             masterFileURL: finalURL,

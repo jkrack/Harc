@@ -205,6 +205,11 @@ enum HarcDesktopClientLocalRecovery {
     ) async throws -> ClientCaptureLibraryResult {
         let sidecar = candidate.sidecar
         let capture = sidecar.capture
+        // A prior replacement may have reached rename but failed its barrier.
+        // Reconciliation must complete it before projecting the derived result.
+        if case .completed = sidecar.localFinalization {
+            try DurableFileIO.synchronizeFileAndParent(at: candidate.sidecarURL)
+        }
         let artifacts = try sidecar.transcript.map {
             try writeTranscript($0, nextTo: candidate.masterURL, preservingExisting: sidecar.localFinalization != nil)
         }
