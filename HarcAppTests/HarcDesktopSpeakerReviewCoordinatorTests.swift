@@ -13,6 +13,25 @@ import Testing
 
 @Suite("Desktop speaker review coordinator", .serialized)
 struct HarcDesktopSpeakerReviewCoordinatorTests {
+    @Test @MainActor func blockedInventoryReaderLeavesMainActorResponsive() async throws {
+        let fixture = try DeliveryFailureFixture()
+        defer { fixture.cleanup() }
+        let (observations, observed) = AsyncStream<Bool>.makeStream()
+        let coordinator = try fixture.makeCoordinator(readOutboxes: {
+            let release = DispatchSemaphore(value: 0)
+            // Queue the UI probe only after the real inventory read has begun.
+            Task { @MainActor in release.signal() }
+            let responsive = release.wait(timeout: .now() + 2) == .success
+            observed.yield(responsive)
+            observed.finish()
+            return []
+        })
+        coordinator.retryPending()
+        var iterator = observations.makeAsyncIterator()
+        let responsive = await iterator.next()
+        #expect(responsive == true, "Main actor could not service input while inventory was reading")
+    }
+
     @Test @MainActor func inventoryFailureDoesNotInventRecording() throws {
         let fixture = try DeliveryFailureFixture()
         defer { fixture.cleanup() }
