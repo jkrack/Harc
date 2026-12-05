@@ -190,14 +190,27 @@ final class HarcDesktopClientRuntime: ObservableObject {
 
     func makeRecordingCommitter(
         localStore: RecordingStore,
-        currentModelID: String
+        currentModelID: String,
+        retryLocalProcessing: @escaping @MainActor @Sendable () -> Void
     ) throws -> any RecordingCommitter {
         try HarcDesktopClientRecordingCommitter(
             identity: identity,
             transferStore: transferStore,
             root: root,
             localStore: localStore,
-            currentModelID: currentModelID
+            currentModelID: currentModelID,
+            onFinalizationFinished: { [weak self] failure in
+                Task { @MainActor in
+                    guard let self else { return }
+                    if let failure {
+                        self.diagnosticLog.append(severity: .warning, area: "recovery", stage: "tray-finalization-deferred",
+                            message: "The protected recording needs another local processing pass",
+                            context: ["error": failure])
+                        retryLocalProcessing()
+                    }
+                    self.transferCoordinator.retryPending(.captureAccepted)
+                }
+            }
         ) { [weak self] localMirrorError in
             Task { @MainActor in
                 if let localMirrorError {
@@ -660,6 +673,16 @@ struct HarcDesktopClientCaptureSidecar: Codable, Sendable {
     /// failure; only an explicitly persisted retry-needed state raises a local
     /// speaker-sync concern.
     let speakerProcessingStatus: HarcDesktopSpeakerProcessingStatus?
+    /// Present from durable audio acceptance until derived processing publishes.
+    enum LocalFinalization: Codable, Sendable {
+        case pending(ChunkedTranscriber.FinalizationPreferences)
+        case completed
+    }
+    let localFinalization: LocalFinalization?
+    var pendingFinalization: ChunkedTranscriber.FinalizationPreferences? {
+        if case .pending(let preferences) = localFinalization { return preferences }
+        return nil
+    }
     let persistedAt: Date
     /// Stable link back to the pre-Client On This Mac row that produced this
     /// outbox item. Nil for recordings captured directly in Client mode.
@@ -670,6 +693,7 @@ struct HarcDesktopClientCaptureSidecar: Codable, Sendable {
         transcript: SessionTranscript?,
         speakerEmbeddings: [SpeakerEmbeddingRow]?,
         speakerProcessingStatus: HarcDesktopSpeakerProcessingStatus? = nil,
+        localFinalization: LocalFinalization? = nil,
         persistedAt: Date,
         sourceLocalCanonicalID: CanonicalRecordingID? = nil
     ) {
@@ -677,6 +701,7 @@ struct HarcDesktopClientCaptureSidecar: Codable, Sendable {
         self.transcript = transcript
         self.speakerEmbeddings = speakerEmbeddings
         self.speakerProcessingStatus = speakerProcessingStatus
+        self.localFinalization = localFinalization
         self.persistedAt = persistedAt
         self.sourceLocalCanonicalID = sourceLocalCanonicalID
     }
@@ -686,13 +711,14 @@ struct HarcDesktopClientCaptureSidecar: Codable, Sendable {
     }
 }
 
-private struct HarcDesktopClientRecordingCommitter: RecordingCommitter {
+struct HarcDesktopClientRecordingCommitter: RecordingCommitter {
     let identity: InstallationSigningIdentity
     let transferStore: HarcTransferStore
     let root: URL
     let localStore: RecordingStore
     let currentModelID: String
     let onAccepted: @Sendable (String?) -> Void
+    let onFinalizationFinished: @Sendable (String?) -> Void
 
     init(
         identity: InstallationSigningIdentity,
@@ -700,6 +726,7 @@ private struct HarcDesktopClientRecordingCommitter: RecordingCommitter {
         root: URL,
         localStore: RecordingStore,
         currentModelID: String,
+        onFinalizationFinished: @escaping @Sendable (String?) -> Void = { _ in },
         onAccepted: @escaping @Sendable (String?) -> Void
     ) throws {
         self.identity = identity
@@ -708,9 +735,26 @@ private struct HarcDesktopClientRecordingCommitter: RecordingCommitter {
         self.localStore = localStore
         self.currentModelID = currentModelID
         self.onAccepted = onAccepted
+        self.onFinalizationFinished = onFinalizationFinished
+    }
+
+    func stopAndCommit(_ session: RecordingSession) async throws -> RecordingCommitOutcome {
+        let closed = try await session.closeCapture()
+        do {
+            return try await accept(closed.audio, finalization: closed.pendingPreferences == nil ? nil : closed)
+        } catch {
+            // The cache still owns the master. Drain the stopped transcriber and
+            // its private retry slices before returning the publication failure.
+            _ = await closed.finalized()
+            throw error
+        }
     }
 
     func commit(_ captured: CapturedRecording) async throws -> RecordingCommitOutcome {
+        try await accept(captured, finalization: nil)
+    }
+
+    private func accept(_ captured: CapturedRecording, finalization: ClosedRecording?) async throws -> RecordingCommitOutcome {
         let origin = identity.originRecordingID()
         let directory = root.appendingPathComponent(
             "Captures",
@@ -720,6 +764,8 @@ private struct HarcDesktopClientRecordingCommitter: RecordingCommitter {
         let finalURL = directory.appendingPathComponent(
             "\(origin.recordingUUID.uuidString.lowercased()).wav"
         )
+        guard let lease = HarcDesktopCaptureLease.acquire(finalURL) else { throw HarcDesktopClientError.destinationExists }
+        defer { withExtendedLifetime(lease) {} }
         let prepared = try HarcDesktopClientFiles.canonicalizeWAV(
             source: captured.localMasterURL,
             destination: finalURL
@@ -754,25 +800,31 @@ private struct HarcDesktopClientRecordingCommitter: RecordingCommitter {
                 if case .diarizationFailed = warning { return true }
                 return false
             } ? .retryNeeded : .ready,
+            localFinalization: finalization?.pendingPreferences.map { .pending($0) },
             persistedAt: Date()
         )
         let sidecarURL = directory.appendingPathComponent(
             "\(origin.recordingUUID.uuidString.lowercased()).capture.json"
         )
         try HarcDesktopClientFiles.writeSidecar(sidecar, to: sidecarURL)
+        if finalization != nil {
+            // Persist the Captures directory entry and the exact replay intent
+            // before the outbox transaction can release the source cache.
+            try DurableFileIO.synchronizeDirectory(at: root)
+            try DurableFileIO.synchronizeFileAndParent(at: sidecarURL)
+        }
         _ = try transferStore.persistFinalizedCapture(
             capture,
             masterFileURL: finalURL,
             persistedAt: sidecar.persistedAt
         )
+        let candidate = HarcDesktopClientRecovery.LocalCandidate(
+            masterURL: finalURL, sidecarURL: sidecarURL, sidecar: sidecar
+        )
         let localMirrorError: String?
         do {
             _ = try await HarcDesktopClientLocalRecovery.reconcilePersistedCapture(
-                HarcDesktopClientRecovery.LocalCandidate(
-                    masterURL: finalURL,
-                    sidecarURL: sidecarURL,
-                    sidecar: sidecar
-                ),
+                candidate,
                 store: localStore,
                 currentModelID: currentModelID
             )
@@ -786,9 +838,30 @@ private struct HarcDesktopClientRecordingCommitter: RecordingCommitter {
         // The canonical ClientState master and sidecar are durable and the
         // outbox transaction owns recovery before the ephemeral capture cache
         // is consumed.
+        await finalization?.useProtectedMaster(at: finalURL)
         try? FileManager.default.removeItem(at: captured.localMasterURL)
         try? FileManager.default.removeItem(at: CaptureIntegrityReport.sidecarURL(for: captured.localMasterURL))
         onAccepted(localMirrorError)
+        if let finalization {
+            Task.detached(priority: .utility) {
+                defer { withExtendedLifetime(lease) {} }
+                do {
+                    let result = await finalization.finalized()
+                    guard let transcript = result.transcript else { throw HarcDesktopClientError.finalizationIncomplete }
+                    let retrySpeakers = result.warnings.contains {
+                        if case .diarizationFailed = $0 { return true }
+                        return false
+                    }
+                    try await HarcDesktopClientLocalRecovery.publishFinalization(
+                        candidate, transcript: transcript, embeddings: result.speakerEmbeddings,
+                        retrySpeakers: retrySpeakers, store: localStore, modelID: currentModelID
+                    )
+                    onFinalizationFinished(retrySpeakers ? "Diarization requires a retry." : nil)
+                } catch {
+                    onFinalizationFinished(error.localizedDescription)
+                }
+            }
+        }
         return .acceptedForDeferredPublication(localMasterURL: finalURL)
     }
 }
@@ -1144,6 +1217,7 @@ enum HarcDesktopClientError: LocalizedError {
     case invalidWAV
     case destinationExists
     case storageFailure
+    case finalizationIncomplete
 
     var errorDescription: String? {
         switch self {
@@ -1159,6 +1233,8 @@ enum HarcDesktopClientError: LocalizedError {
             "The completed recording is not canonical 16 kHz mono PCM audio."
         case .destinationExists:
             "A Client capture destination already exists."
+        case .finalizationIncomplete:
+            "Local transcript finalization did not complete."
         case .storageFailure:
             "The Desktop Client could not durably store the recording."
         }

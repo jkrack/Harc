@@ -1177,6 +1177,7 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
                   sidecar.capture.producingDeviceID == identity.deviceID else {
                 throw HarcDesktopClientTransferError.invalidSpeakerEvidence
             }
+            guard sidecar.pendingFinalization == nil else { return nil }
             // Host-owned work needs no local embedding or retained edge command.
             // Fetch through the authenticated session before preparing any sender batch.
             var statusRequest = Harc_V1_GetProcessingStatusRequestV1()
@@ -1474,7 +1475,7 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
         let sidecar = captureSidecarURL(origin: origin, clientRoot: clientRoot)
         guard let data = try? Data(contentsOf: sidecar, options: .mappedIfSafe),
               let decoded = try? JSONDecoder().decode(HarcDesktopClientCaptureSidecar.self, from: data),
-              decoded.transcript != nil else { return false }
+              decoded.pendingFinalization == nil, decoded.transcript != nil else { return false }
         let marker = processingMarkerURL(origin: origin, clientRoot: clientRoot)
         if let markerData = try? Data(contentsOf: marker, options: .mappedIfSafe),
            let completed = try? JSONDecoder().decode(HarcDesktopProcessingMarker.self, from: markerData),
@@ -1501,6 +1502,8 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
             HarcDesktopClientCaptureSidecar.self,
             from: data
         ) else { return false }
+
+        guard sidecar.pendingFinalization == nil else { return false }
 
         let markerURL = speakerObservationMarkerURL(
             origin: origin,
@@ -1958,7 +1961,7 @@ private extension HarcDesktopClientTransferCoordinator {
                     let sidecar = try JSONDecoder().decode(HarcDesktopClientCaptureSidecar.self, from: sidecarData)
                     try HarcDesktopClientRecovery.validateHostOnlyCapture(sidecar.capture,
                         stored: capture, recordingUUID: origin.recordingUUID, deviceID: deviceID)
-                    guard !sidecar.speakerProcessingNeedsRetry,
+                    guard sidecar.pendingFinalization == nil, !sidecar.speakerProcessingNeedsRetry,
                           !Coordinator.needsProcessingArtifact(origin: origin, clientRoot: clientRoot, expectedTrust: expectedTrust),
                           !Coordinator.needsSpeakerObservations(origin: origin, clientRoot: clientRoot, expectedTrust: expectedTrust) else { continue }
                     let processingURL = Coordinator.processingMarkerURL(origin: origin, clientRoot: clientRoot)

@@ -1,4 +1,7 @@
 import Foundation
+@preconcurrency import AVFoundation
+import HarcAudio
+@testable import HarcIdentity
 import AppKit
 import SwiftUI
 import HarcClient
@@ -528,5 +531,188 @@ private final class Fixture {
     ) {
         var little = value.littleEndian
         withUnsafeBytes(of: &little) { data.append(contentsOf: $0) }
+    }
+}
+
+@Suite("Desktop Client Stop")
+@MainActor
+struct HarcDesktopClientStopTests {
+    @Test("a blocked finalizer leaves the saved audio playable and the next capture independent")
+    func blockedFinalizerAllowsPlaybackAndNextCapture() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let identity = InstallationSigningIdentity(key: InstallationSigningKey(keychainSoftware: SoftwareP256SigningKey()))
+        let outbox = try HarcTransferStore(rootDirectory: root, installationDeviceID: identity.deviceID)
+        let library = try await RecordingStore.inMemory()
+        let committer: any RecordingCommitter = try HarcDesktopClientRecordingCommitter(
+            identity: identity, transferStore: outbox, root: root, localStore: library,
+            currentModelID: "fixture", onAccepted: { _ in }
+        )
+        let (release, latch) = AsyncStream<Void>.makeStream()
+        defer { latch.finish() }
+        let finalizer = BlockedTranscription(release: release)
+        let first = RecordingSession(mic: TestMic(frames: 32_000), systemAudio: NoSystemAudio(),
+            transcriber: ChunkedTranscriber(client: finalizer, vadEnabled: false, livePreviewIntervalSeconds: 0))
+        try await first.start(at: Date())
+        var returned = false
+        let stopping = Task {
+            let outcome = try await committer.stopAndCommit(first)
+            returned = true
+            return outcome
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !(await finalizer.entered) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let blocked = await finalizer.entered
+        #expect(blocked)
+        let acceptanceDeadline = ContinuousClock.now + .seconds(2)
+        while !returned && ContinuousClock.now < acceptanceDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let rows = try await library.fetchAll()
+        #expect(returned, "Client Stop must return while transcript finalization is blocked")
+        #expect(rows.count == 1, "the audio-only Library row must commit before the finalizer is released")
+        guard returned, let row = rows.first else {
+            latch.finish()
+            _ = try await stopping.value
+            return
+        }
+        #expect(row.transcriptText == nil)
+        let player = TranscriptAudioPlayer()
+        try await player.load(url: URL(fileURLWithPath: row.wavPath))
+        await player.play()
+        let playbackDeadline = ContinuousClock.now + .seconds(2)
+        while await player.currentTime == 0 && ContinuousClock.now < playbackDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await player.currentTime > 0)
+        #expect(await player.isPlaying)
+        await player.pause()
+
+        let second = RecordingSession(mic: TestMic(frames: 8_000), systemAudio: NoSystemAudio())
+        try await second.start(at: Date())
+        _ = try await committer.stopAndCommit(second)
+        let both = try await library.fetchAll()
+        #expect(both.count == 2)
+        let next = try #require(both.first { $0.id != row.id })
+        #expect(next.originID != row.originID)
+        #expect(try AVAudioFile(forReading: URL(fileURLWithPath: next.wavPath)).length == 8_000)
+        #expect(try AVAudioFile(forReading: URL(fileURLWithPath: row.wavPath)).length == 32_000)
+        latch.finish()
+        let enrichedDeadline = ContinuousClock.now + .seconds(5)
+        while try await library.fetchByWavPath(row.wavPath)?.transcriptText == nil,
+              ContinuousClock.now < enrichedDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let enriched = try #require(try await library.fetchByWavPath(row.wavPath))
+        #expect(enriched.id == row.id)
+        #expect(enriched.transcriptText?.contains("first recording") == true)
+        #expect(try await library.fetchByWavPath(next.wavPath)?.transcriptText == nil)
+        #expect(try outbox.recordingOutboxes().count == 2)
+        _ = try await stopping.value
+    }
+
+    @Test("a persisted pending finalizer resumes once after failure and ignores stale inventory")
+    func resumesPendingFinalization() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let id = UUID()
+        try fixture.writeCapture(recording: id, deviceID: fixture.deviceID)
+        let original = try fixture.readSidecar(id)
+        let (stream, end) = AsyncStream<Void>.makeStream()
+        end.finish()
+        let prefs = ChunkedTranscriber(client: BlockedTranscription(release: stream), vadEnabled: false).finalizationPreferences
+        let pending = HarcDesktopClientCaptureSidecar(capture: original.capture, transcript: nil,
+            speakerEmbeddings: nil, localFinalization: .pending(prefs), persistedAt: original.persistedAt)
+        try HarcDesktopClientFiles.replaceSidecar(pending, at: fixture.sidecarURL(id))
+        let library = try await RecordingStore.inMemory()
+        let candidates = try fixture.recoveryOutcome().localCandidates
+        let failure = await HarcDesktopClientLocalRecovery.reconcile(candidates, store: library, currentModelID: "fixture") { _ in
+            throw HarcDesktopClientError.finalizationIncomplete
+        }
+        #expect(failure.failed == 1)
+        #expect(try fixture.readSidecar(id).pendingFinalization == prefs)
+        let row = try #require(try await library.fetchAll().first)
+        #expect(row.transcriptText == nil)
+        let markdown = fixture.masterURL(id).deletingPathExtension().appendingPathExtension("md")
+        try Data("my edit".utf8).write(to: markdown)
+        try await library.updateTranscriptText(id: try #require(row.id), text: "my edit")
+        let editedBytes = try Data(contentsOf: markdown)
+        let recovered = await HarcDesktopClientLocalRecovery.reconcile(candidates, store: library, currentModelID: "fixture") { candidate in
+            #expect(candidate.sidecar.pendingFinalization == prefs)
+            return HarcDesktopClientLocalTranscription(transcript: SessionTranscript(
+                startedAt: original.capture.captureStartedAt, endedAt: original.capture.captureEndedAt,
+                audioPath: candidate.masterURL.path, joinedText: "recovered", words: [], speakers: [], chunks: []
+            ), speakerEmbeddings: [])
+        }
+        #expect(recovered.transcribed == 1)
+        let stale = await HarcDesktopClientLocalRecovery.reconcile(candidates, store: library, currentModelID: "fixture") { _ in
+            Issue.record("stale inventory scheduled a completed finalization")
+            throw HarcDesktopClientError.finalizationIncomplete
+        }
+        #expect(stale.failed == 0)
+        #expect(stale.transcribed == 0)
+        #expect(try fixture.readSidecar(id).pendingFinalization == nil)
+        let finalRows = try await library.fetchAll()
+        #expect(finalRows.count == 1)
+        #expect(finalRows.first?.id == row.id)
+        #expect(finalRows.first?.transcriptText == "my edit")
+        #expect(try Data(contentsOf: markdown) == editedBytes)
+        #expect(try fixture.readSidecar(id).transcript?.joinedText == "recovered")
+    }
+
+    @Test("failed Client acceptance retains the closed cache master")
+    func failedAcceptanceRetainsAudio() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let identity = InstallationSigningIdentity(key: InstallationSigningKey(keychainSoftware: SoftwareP256SigningKey()))
+        let outbox = try HarcTransferStore(rootDirectory: root, installationDeviceID: identity.deviceID)
+        let library = try await RecordingStore.inMemory()
+        let committer = try HarcDesktopClientRecordingCommitter(identity: identity, transferStore: outbox,
+            root: root, localStore: library, currentModelID: "fixture", onAccepted: { _ in Issue.record("accepted failed publication") })
+        try Data().write(to: root.appendingPathComponent("Captures"))
+        let session = RecordingSession(mic: TestMic(frames: 8_000), systemAudio: NoSystemAudio())
+        let (urls, output) = AsyncStream<URL>.makeStream()
+        try await session.start(at: Date(), prepareCapture: { output.yield($0); output.finish() })
+        var iterator = urls.makeAsyncIterator()
+        let source = try #require(await iterator.next())
+        defer { try? FileManager.default.removeItem(at: source) }
+        await #expect(throws: (any Error).self) { try await committer.stopAndCommit(session) }
+        #expect(try AVAudioFile(forReading: source).length == 8_000)
+        #expect(try outbox.recordingOutboxes().isEmpty)
+        #expect(try await library.fetchAll().isEmpty)
+    }
+
+    private actor BlockedTranscription: TranscribingClient {
+        let release: AsyncStream<Void>
+        var entered = false
+        init(release: AsyncStream<Void>) { self.release = release }
+        func transcribe(audioPath: String, diarize: Bool, vad: Bool) async throws -> TranscribeResult {
+            entered = true
+            for await _ in release {}
+            return TranscribeResult(text: "first recording", words: [], speakers: [], processingMs: 0)
+        }
+    }
+
+    private struct TestMic: MicCaptureSource {
+        let frames: AVAudioFrameCount
+        func requestPermission() async throws {}
+        func start() async throws -> AsyncStream<AVAudioPCMBuffer> {
+            let (stream, sink) = AsyncStream<AVAudioPCMBuffer>.makeStream()
+            let buffer = AVAudioPCMBuffer(pcmFormat: AudioMixer.targetFormat, frameCapacity: frames)!
+            buffer.frameLength = frames
+            buffer.floatChannelData![0].initialize(repeating: 0.1, count: Int(frames))
+            sink.yield(buffer)
+            sink.finish()
+            return stream
+        }
+        func stop() async {}
+    }
+
+    private struct NoSystemAudio: SystemAudioCaptureSource {
+        func requestPermission() async throws { throw AudioError.systemAudioPermissionDenied }
+        func start() async throws -> AsyncStream<AVAudioPCMBuffer> { throw AudioError.systemAudioPermissionDenied }
+        func stop() async {}
     }
 }

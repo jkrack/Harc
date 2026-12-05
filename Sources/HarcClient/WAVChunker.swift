@@ -14,7 +14,7 @@ public final class WAVChunker: @unchecked Sendable {
         public let endMs: Int
     }
 
-    private let audioURL: URL
+    private var audioURL: URL
     private let chunkDurationSeconds: Double
     /// Seconds of audio past the nominal boundary included in each chunk's
     /// slice. `consumedFrames` still advances by the nominal duration, so
@@ -34,6 +34,15 @@ public final class WAVChunker: @unchecked Sendable {
         self.audioURL = audioURL
         self.chunkDurationSeconds = chunkDurationSeconds
         self.overlapSeconds = max(0, overlapSeconds)
+    }
+
+    /// The desktop Client has copied these same PCM frames to its protected
+    /// master. Preserve the consumed-frame cursor, but rescan the RIFF layout.
+    func useFinalizedAudio(at url: URL) {
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        audioURL = url
+        dataBodyOffset = nil
     }
 
     /// Returns the next full chunk if at least `chunkDurationSeconds` worth of
