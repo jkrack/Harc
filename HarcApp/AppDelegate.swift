@@ -2325,8 +2325,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
         // running unstructured; if it completes later, its published result is
         // ingested then — never discarded.
         let publicationTask = Task {
-            let captured = try await session.stop()
-            return try await committer.commit(captured)
+            try await committer.stopAndCommit(session)
         }
         enum StopOutcome {
             case finished(RecordingCommitOutcome)

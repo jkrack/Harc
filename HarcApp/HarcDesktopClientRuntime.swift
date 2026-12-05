@@ -686,7 +686,7 @@ struct HarcDesktopClientCaptureSidecar: Codable, Sendable {
     }
 }
 
-private struct HarcDesktopClientRecordingCommitter: RecordingCommitter {
+struct HarcDesktopClientRecordingCommitter: RecordingCommitter {
     let identity: InstallationSigningIdentity
     let transferStore: HarcTransferStore
     let root: URL
