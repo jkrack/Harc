@@ -1,0 +1,69 @@
+import Testing
+@testable import Harc
+
+@Suite("UI diagnostic launch isolation")
+struct HarcDiagnosticLaunchPolicyTests {
+    @Test(arguments: [
+        "com.harc.Harc.UIPolishDiagnostic",
+        "com.harc.Harc_0_test.UIPolishDiagnostic",
+    ])
+    func refusesOrdinaryLaunch(bundleIdentifier: String) {
+        #expect(HarcDiagnosticLaunchPolicy.rejectionMessage(
+            bundleIdentifier: bundleIdentifier, environment: [:]
+        ) != nil)
+    }
+
+    @Test(arguments: ["0", "true", ""])
+    func rejectsAmbiguousTestFlags(flag: String) {
+        #expect(HarcDiagnosticLaunchPolicy.rejectionMessage(
+            bundleIdentifier: "com.harc.Harc.UIPolishDiagnostic",
+            environment: ["HARC_UI_TESTING": flag]
+        ) != nil)
+    }
+
+    @Test func acceptsIsolatedHarness() {
+        // App-hosted tests can omit the root: AppDelegate supplies an isolated
+        // process-specific fallback whenever HARC_UI_TESTING is enabled.
+        #expect(HarcDiagnosticLaunchPolicy.rejectionMessage(
+            bundleIdentifier: "com.harc.Harc.UIPolishDiagnostic",
+            environment: ["HARC_UI_TESTING": "1"]
+        ) == nil)
+    }
+
+    @Test func rejectsBuildWithoutUITestSupport() {
+        #expect(HarcDiagnosticLaunchPolicy.rejectionMessage(
+            bundleIdentifier: "com.harc.Harc.UIPolishDiagnostic",
+            environment: ["HARC_UI_TESTING": "1"],
+            supportsUITesting: false
+        ) != nil)
+    }
+
+    @Test(arguments: [
+        "/Users/example/Library/Application Support/Harc",
+        "/private/tmp/harc-app-ui-invalid",
+        "/tmp/harc-app-ui-00000000-0000-0000-0000-000000000001",
+        "/private/tmp/harc-app-ui-00000000-0000-0000-0000-000000000001/../../Library",
+    ])
+    func rejectsUnsafeExplicitRoots(root: String) {
+        #expect(HarcDiagnosticLaunchPolicy.rejectionMessage(
+            bundleIdentifier: "com.harc.Harc.UIPolishDiagnostic",
+            environment: ["HARC_UI_TESTING": "1", "HARC_UI_TEST_ROOT": root]
+        ) != nil)
+    }
+
+    @Test func acceptsCanonicalNestedFixtureRoot() {
+        #expect(HarcDiagnosticLaunchPolicy.rejectionMessage(
+            bundleIdentifier: "com.harc.Harc.UIPolishDiagnostic",
+            environment: ["HARC_UI_TESTING": "1", "HARC_UI_TEST_ROOT":
+                "/private/tmp/harc-app-ui-00000000-0000-0000-0000-000000000001/complete-dark"]
+        ) == nil)
+    }
+
+    @Test func leavesOtherBuildsUnchanged() {
+        for identifier: String? in [nil, "com.harc.Harc", "com.harc.Harc.InventoryDiagnostic"] {
+            #expect(HarcDiagnosticLaunchPolicy.rejectionMessage(
+                bundleIdentifier: identifier, environment: [:]
+            ) == nil)
+        }
+    }
+}
