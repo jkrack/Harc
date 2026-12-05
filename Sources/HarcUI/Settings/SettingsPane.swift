@@ -22,7 +22,7 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable
         case .recording: return "Recording"
         case .transcription: return "Transcription"
         case .dictation: return "Dictation"
-        case .modes: return "Modes"
+        case .modes: return "Writing Tools"
         case .ai: return "AI Models"
         case .agents: return "Agents"
         case .about: return "About"
@@ -40,6 +40,20 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable
         case .ai: return "brain"
         case .agents: return "point.3.connected.trianglepath.dotted"
         case .about: return "info.circle"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .general: return "Appearance and startup."
+        case .hostSync: return "Choose this Mac’s role and manage trusted connections."
+        case .recording: return "Capture controls, recording destinations, and what happens when you stop."
+        case .transcription: return "Choose how audio becomes a transcript and keep the Library searchable."
+        case .dictation: return "Choose how dictation starts, delivers text, and keeps local history."
+        case .modes: return "Manage writing modes, app rules, and vocabulary."
+        case .ai: return "Manage models and automatic summaries on this Mac."
+        case .agents: return "Connect tools to your Harc Library with local MCP access."
+        case .about: return "Version, updates, storage, and permissions."
         }
     }
 }
@@ -87,6 +101,8 @@ enum SettingsSearchIndex {
               keywords: ["recover", "retry", "archive", "outbox", "missing recordings", "transfer"]),
         .init(pane: .hostSync, label: "Developer Log",
               keywords: ["diagnostic", "debug", "grpc", "error", "troubleshoot", "copy log"]),
+        .init(pane: .hostSync, label: "Advanced repair tools",
+              keywords: ["repair", "receipts", "verify", "moved library", "rebind"]),
         .init(pane: .hostSync, label: "Harc Remote",
               keywords: ["relay", "vpn", "other networks", "cloudflare", "tunnel"]),
 
@@ -121,8 +137,6 @@ enum SettingsSearchIndex {
               keywords: ["vad", "silence", "skip", "battery"]),
         .init(pane: .transcription, label: "Chunk duration",
               keywords: ["slice", "interval", "window", "60", "background"]),
-        .init(pane: .transcription, label: "Vocabulary",
-              keywords: ["replace", "spelling", "acronym", "jargon", "names", "corrections"]),
         .init(pane: .transcription, label: "Blend meaning into search",
               keywords: ["semantic", "vector", "embedding", "similarity", "hybrid", "search"]),
         .init(pane: .transcription, label: "Search index",
@@ -150,7 +164,9 @@ enum SettingsSearchIndex {
         .init(pane: .dictation, label: "Keep dictation history",
               keywords: ["history", "privacy", "log", "recent"]),
 
-        // Modes
+        // Writing Tools
+        .init(pane: .modes, label: "Vocabulary",
+              keywords: ["dictionary", "replace", "spelling", "acronym", "jargon", "names", "corrections"]),
         .init(pane: .modes, label: "Dictation modes",
               keywords: ["clean-up", "email", "message", "answer", "prompt", "rewrite"]),
         .init(pane: .modes, label: "Per-app mode rules",

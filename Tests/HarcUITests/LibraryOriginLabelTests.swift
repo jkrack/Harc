@@ -60,6 +60,20 @@ struct LibraryOriginLabelTests {
     }
 
     private enum LookupError: Error { case unavailable }
+
+    @Test("Bonjour routes are presented without treating them as local identity")
+    func bonjourDisplayNames() async throws {
+        let library = LibraryViewModel(store: try await RecordingStore.inMemory())
+        let named = try device(1)
+        let opaque = try device(2)
+        library.loadOriginDeviceLabels = { [named: "james-macbook-pro.local", opaque: "macjthhmq4rdq.local"] }
+        await library.refreshOriginDeviceLabels()
+        #expect(library.originDeviceLabel(for: named) == "James MacBook Pro")
+        #expect(library.originDeviceLabel(for: opaque) == "Device 4RDQ")
+        #expect(library.originLabel(for: recording(opaque)) == "Recorded on Device 4RDQ")
+        #expect(library.localOriginDeviceID == nil)
+    }
+
     private func device(_ value: UInt8) throws -> DeviceID {
         try DeviceID(Data(repeating: value, count: 32))
     }

@@ -104,6 +104,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
     lazy var dictationModeStore = DictationModeStore(prefs: prefs)
     lazy var dictationHistoryStore = DictationHistoryStore(prefs: prefs)
     private var dictationController: DictationController?
+    private lazy var quickThoughts = QuickThoughtStore(
+        fileURL: uiTestDatabaseURL?.deletingLastPathComponent().appending(path: "quick-thoughts.json")
+    )
     private var dictationHUD: DictationHUDPanel?
     private var recordingIsland: RecordingIslandPanel?
     private let recordingIslandModel = RecordingIslandModel()
@@ -989,6 +992,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
         _ sender: NSApplication
     ) -> NSApplication.TerminateReply {
         guard !terminationInFlight else { return .terminateLater }
+        quickThoughts.flush()
         terminationInFlight = true
         Task { [weak sender, weak self] in
             guard let self else {
@@ -3794,8 +3798,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
         let window = NSWindow(contentViewController: NSHostingController(rootView: root))
         window.title = "Harc Settings"
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-        window.setContentSize(NSSize(width: 760, height: 720))
-        window.minSize = NSSize(width: 640, height: 560)
+        window.setContentSize(NSSize(width: 820, height: 720))
+        window.minSize = NSSize(width: 820, height: 560)
         window.isReleasedWhenClosed = false
         positionSettingsWindow(window)
 
@@ -4045,6 +4049,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
             queueStore: queueStore,
             modelStore: modelStore,
             importState: importState,
+            quickThoughts: quickThoughts,
+            quickThoughtDictation: dictationController,
             onDelete: { [weak self] rec in self?.deleteRecording(recording: rec) },
             onImportFiles: { [weak self] urls in self?.importMediaFiles(urls) },
             onCancelImport: { [weak self] in self?.cancelImport() },

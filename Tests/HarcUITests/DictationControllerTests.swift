@@ -133,6 +133,89 @@ private func doneOutcome(_ state: DictationState) -> DictationDeliveryOutcome? {
     return nil
 }
 
+@Suite("Quick Thoughts")
+@MainActor
+struct QuickThoughtTests {
+    @Test("voice appends to the bound thought without context, transform, or paste")
+    func voiceAppendsToSelectedThought() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let file = folder.appending(path: "thoughts.json")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = QuickThoughtStore(fileURL: file)
+        let destination = store.newThought()
+        var draft = try #require(store.thoughts.first)
+        draft.title = "Field notes"
+        draft.body = "Typed first."
+        store.update(draft)
+        let paster = SpyPaster(frontmost: "com.example.texteditor")
+        let context = SpyContextCapture()
+        let prefs = HarcPreferences()
+        let originalVocabulary = prefs.vocabulary
+        defer { prefs.vocabulary = originalVocabulary }
+        prefs.addEntry(from: "harc note lexicon fixture", to: "Harc Lexicon")
+        let (controller, state) = makeController(
+            prefs: prefs,
+            paster: paster,
+            transcript: "  Spoken next. harc note lexicon fixture.  ",
+            activeMode: try #require(DictationMode.builtIns.first { $0.wantsContext }),
+            transform: { _, _, _ in "Transformed" },
+            contextCapture: context
+        )
+
+        await controller.startQuickThought { try store.append($0, to: destination) }
+        #expect(state.phase == .listening)
+        let otherDraft = store.newThought()
+        controller.handleHotkey(.keyUp)
+        #expect(state.phase == .listening)
+        await controller.stopAndInsert()
+
+        let saved = QuickThoughtStore(fileURL: file).thoughts
+        #expect(saved.map(\.id) == [destination])
+        #expect(saved.first?.plainText == "Field notes\n\nTyped first.\n\nSpoken next. Harc Lexicon.")
+        #expect(store.thoughts.first { $0.id == otherDraft }?.body == "")
+        #expect(context.calls.isEmpty)
+        #expect(paster.inserted.isEmpty)
+        #expect(paster.copied.isEmpty)
+        #expect(doneOutcome(state)?.message == "Added to thought")
+    }
+
+    @Test("failed writes keep the draft available for retry")
+    func preservesDraftAfterSaveFailure() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let file = folder.appending(path: "thoughts.json")
+        let store = QuickThoughtStore(fileURL: file)
+        try Data().write(to: folder)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let id = store.newThought()
+        #expect(throws: (any Error).self) {
+            try store.append("Keep this text.", to: id)
+        }
+        #expect(store.thoughts.first?.body == "Keep this text.")
+        #expect(store.saveError != nil)
+        try FileManager.default.removeItem(at: folder)
+        store.flush()
+        #expect(store.saveError == nil)
+        #expect(QuickThoughtStore(fileURL: file).thoughts.first?.body == "Keep this text.")
+    }
+
+    @Test("cancelling note capture releases the microphone and clears the destination")
+    func cancelReleasesDestination() async {
+        let paster = SpyPaster(frontmost: "com.example.editor")
+        let (controller, state) = makeController(prefs: HarcPreferences(), paster: paster)
+        var deliveredToNote = false
+
+        await controller.startQuickThought { _ in deliveredToNote = true }
+        #expect(state.phase == .listening)
+        await controller.cancel()
+        #expect(state.phase == .idle)
+
+        await controller.start()
+        await controller.stopAndInsert()
+        #expect(!deliveredToNote)
+        #expect(paster.inserted == ["hello world"])
+    }
+}
+
 // MARK: - Trigger routing
 
 @Suite("DictationTriggerRouter")

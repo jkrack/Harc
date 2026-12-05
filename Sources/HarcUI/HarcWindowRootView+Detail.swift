@@ -143,25 +143,16 @@ extension HarcWindowRootView {
 
     func detailContent(recording: Recording) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 12) {
-                // Facts only. Location already sits in the origin line under
-                // the title, and a pill holding nothing but "On this Mac"
-                // reads as a lone button.
-                let facts = conditionFacts(for: recording)
-                if facts.count > 1 {
-                    HarcTideConditions {
-                        ForEach(facts, id: \.self) { Text($0) }
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                HStack(alignment: .bottom, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: HarcSpacing.md) {
+                HStack(alignment: .top, spacing: HarcSpacing.lg) {
+                    VStack(alignment: .leading, spacing: HarcSpacing.xs) {
                         detailTitleRow(recording: recording)
-                        HStack(spacing: 5) {
+                        HStack(spacing: HarcSpacing.xs) {
                             Text(recording.startedAt, format: .dateTime.weekday(.wide).month(.abbreviated).day().hour().minute())
-                            if let endedAt = recording.endedAt {
-                                Text("–")
-                                Text(endedAt, format: .dateTime.hour().minute())
+                            let facts = conditionFacts(for: recording)
+                            if !facts.isEmpty {
+                                Text("·")
+                                Text(facts.joined(separator: " · "))
                             }
                             if recording.originID != nil {
                                 Text("·")
@@ -175,17 +166,17 @@ extension HarcWindowRootView {
                         .lineLimit(1)
                     }
                     Spacer(minLength: 8)
-                    // The playhead readout only means something against a
-                    // length; a bare "0:00" on an empty recording is noise.
-                    if let duration = recordedDuration(of: recording) {
-                        HStack(alignment: .firstTextBaseline, spacing: 5) {
-                            Text(formatTimestamp(seconds: Int(playerModel.currentTime)))
-                                .font(HarcTideStyle.numeral)
-                                .monospacedDigit()
-                            Text("of \(duration)")
-                                .font(.harcCaption)
-                                .foregroundStyle(.secondary)
-                        }
+                    if playerModel.audioState == .ready {
+                        let current = Text(formatTimestamp(seconds: Int(playerModel.currentTime)))
+                            .font(HarcLibraryStyle.timecode)
+                        let total = Text(" / " + formatTimestamp(seconds: Int(playerModel.duration)))
+                            .font(.harcCaption)
+                            .foregroundStyle(.secondary)
+                        Text("\(current)\(total)")
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .fixedSize()
+                            .accessibilityIdentifier("harc.player.elapsed")
                     }
                 }
                 if recording.captureIntegrity.hasIssues || !recording.captureDiscontinuities.isEmpty {
@@ -198,9 +189,11 @@ extension HarcWindowRootView {
                 WaveformPlayerView(
                     envelope: detailEnvelope,
                     audioURL: URL(fileURLWithPath: recording.wavPath),
+                    tint: HarcLibraryStyle.waveform,
                     speakerSegments: detailDocument?.speakers ?? [],
                     speakerColors: detailSpeakerColors,
-                    model: playerModel
+                    model: playerModel,
+                    showsElapsed: false
                 )
 
                 if transcriptFindVisible {
@@ -221,33 +214,39 @@ extension HarcWindowRootView {
             // the document responds continuously as the split view or window
             // is resized.
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 24)
-            .padding(.top, 8)
-            .padding(.bottom, 16)
+            .padding(.horizontal, HarcSpacing.xl)
+            .padding(.top, HarcSpacing.lg)
+            .padding(.bottom, HarcSpacing.md)
 
             // The transcript, editable in place. This pane is the single
             // surface — the separate editor window, its second toolbar,
             // second find bar and hash-derived waveform are gone.
             GeometryReader { geometry in
-                if geometry.size.width >= 760 { // token-exempt: two-column detail breakpoint.
-                    HStack(alignment: .top, spacing: 18) {
-                        transcriptEditorBody
+                if geometry.size.width >= 760, geometry.size.height >= 280 { // token-exempt: minimum comfortable reading area.
+                    HStack(alignment: .top, spacing: HarcSpacing.lg) {
+                        transcriptReadingPane
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         detailInsights(recording: recording)
                             .frame(width: 350) // token-exempt: Tide insight column.
                     }
-                    .padding(.horizontal, 24)
+                    .padding(.horizontal, HarcSpacing.xl)
                 } else {
-                    VStack(spacing: 8) {
-                        transcriptEditorBody
-                        detailInsights(recording: recording)
-                            .frame(maxHeight: 150)
+                    VStack(spacing: HarcSpacing.sm) {
+                        transcriptReadingPane
+                        DisclosureGroup("Summary, actions & notes", isExpanded: $detailInsightsExpanded) {
+                            detailInsights(recording: recording)
+                                .frame(height: min(240, max(80, geometry.size.height * 0.4))) // token-exempt: bounded secondary reading area.
+                        }
+                        .font(.harcLabel)
+                        .padding(HarcSpacing.sm)
+                        .background(HarcLibraryStyle.surface, in: RoundedRectangle(cornerRadius: HarcLibraryStyle.cardRadius))
+                        .accessibilityIdentifier("harc.recording.insights")
                     }
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, HarcSpacing.lg)
                 }
             }
         }
-        .navigationTitle(recording.displayTitle)
+        .navigationTitle(LibraryRecordingPresentation.title(for: recording))
         .background(transcriptKeyboardShortcuts())
         // Reload transcript when the selection's recording row changes in the DB.
         // Two child tasks, not two awaits: `observeRecording` iterates a DB
@@ -297,15 +296,26 @@ extension HarcWindowRootView {
         if recordedDuration(of: recording) != nil, let endedAt = recording.endedAt {
             facts.append(Self.durationFact(endedAt.timeIntervalSince(recording.startedAt)))
         }
-        let speakerCount = speakerIndices(for: recording).count
+        let speakerCount = SpeakerReviewPresentation.trackCount(
+            timeline: detailDocument?.speakers ?? [], fallbackIndices: speakerIndices(for: recording))
         if speakerCount > 0 {
-            facts.append(Pluralize.count(speakerCount, "speaker"))
+            facts.append(Pluralize.count(speakerCount, "speaker track"))
         }
         if let actions = recording.actionItemsMarkdown {
             let count = SummaryParser.parseActionItems(actions).count
             if count > 0 { facts.append(Pluralize.count(count, "action")) }
         }
         return facts
+    }
+
+    private var transcriptReadingPane: some View {
+        VStack(alignment: .leading, spacing: HarcSpacing.sm) {
+            Text("Transcript")
+                .font(.harcCaption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, HarcSpacing.sm)
+            transcriptEditorBody
+        }
     }
 
     private func detailInsights(recording: Recording) -> some View {
@@ -466,15 +476,15 @@ extension HarcWindowRootView {
             // via displayTitle, and a field that says "Untitled" under a
             // titled window reads as two surfaces disagreeing about the
             // recording's name.
-            // With no real name the fallback is the start time, which the
-            // line below already shows; a 29pt grey date reads as a broken
-            // title rather than an invitation to name it.
+            // A time-based display fallback identifies an unnamed recording
+            // without storing an automatic rename.
             TextField("Recording title", text: $titleDraft,
-                      prompt: Text(recording.hasNameOrSuggestion ? recording.displayTitle : "Name this recording")
+                      prompt: Text(LibraryRecordingPresentation.title(for: recording))
                         .foregroundStyle(.primary))
                 .accessibilityIdentifier("harc.recording.title")
                 .textFieldStyle(.plain)
-                .font(HarcTideStyle.title)
+                .font(HarcLibraryStyle.title)
+                .help("Name this recording")
                 .onSubmit { commitTitle(for: recording) }
             Spacer(minLength: 8)
             if let error = editorSaveError {

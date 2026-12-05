@@ -27,7 +27,9 @@ struct SettingsSearchIndexTests {
         arguments: [
             ("diarization", SettingsPane.transcription),
             ("vad", SettingsPane.transcription),
-            ("jargon", SettingsPane.transcription),
+            ("jargon", SettingsPane.modes),
+            ("dictionary", SettingsPane.modes),
+            ("dictation modes", SettingsPane.modes),
             ("push to talk", SettingsPane.dictation),
             ("gemma", SettingsPane.ai),
             ("hugging face", SettingsPane.ai),
@@ -38,6 +40,8 @@ struct SettingsSearchIndexTests {
             ("last seen", SettingsPane.hostSync),
             ("grpc", SettingsPane.hostSync),
             ("missing recordings", SettingsPane.hostSync),
+            ("receipts", SettingsPane.hostSync),
+            ("moved library", SettingsPane.hostSync),
         ]
     )
     func findsByKeyword(query: String, expected: SettingsPane) {

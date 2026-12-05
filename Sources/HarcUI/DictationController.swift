@@ -75,6 +75,7 @@ public final class DictationController {
     public var onNeedsAccessibility: () -> Void = {}
 
     private var activeRecorder: (any DictationRecording)?
+    private var quickThoughtDestination: ((String) throws -> Void)?
     private var partialPreviewTask: Task<Void, Never>?
     private var levelsTask: Task<Void, Never>?
     /// Mode override for the current session (per-mode hotkey). One-shot:
@@ -152,6 +153,7 @@ public final class DictationController {
 
     /// Route a hotkey event through the configured trigger style.
     public func handleHotkey(_ event: DictationHotkeyEvent) {
+        guard quickThoughtDestination == nil else { return }
         let action = DictationTriggerRouter.action(
             style: prefs.dictationTriggerStyle,
             event: event,
@@ -168,6 +170,7 @@ public final class DictationController {
     /// with `mode` as a one-shot override — the persisted active mode is
     /// untouched.
     public func handleModeHotkey(_ event: DictationHotkeyEvent, mode: DictationMode) {
+        guard quickThoughtDestination == nil else { return }
         let action = DictationTriggerRouter.action(
             style: prefs.dictationTriggerStyle,
             event: event,
@@ -187,6 +190,7 @@ public final class DictationController {
     /// Deep links must NOT call this directly — they go through
     /// `requestDeepLinkDictation` so the mic never opens on a bare URL.
     public func toggleDictation(oneShot mode: DictationMode? = nil) {
+        guard quickThoughtDestination == nil else { return }
         if state.isActive {
             Task { await stopAndInsert() }
         } else {
@@ -208,6 +212,7 @@ public final class DictationController {
     /// - A link during a user-initiated (hotkey) session is ignored: a
     ///   webpage must not be able to end the user's own dictation.
     public func requestDeepLinkDictation(oneShot mode: DictationMode?) {
+        guard quickThoughtDestination == nil else { return }
         if state.isActive {
             if deepLinkOrigin != nil {
                 Task { await cancel(bypassConfirm: true) }
@@ -286,6 +291,20 @@ public final class DictationController {
     }
 
     public func start() async {
+        await start(quickThought: nil)
+    }
+
+    /// Capture on the shared microphone, then deliver raw text to this note.
+    /// Note capture never reads app context or routes through the system paster.
+    public func startQuickThought(deliver: @escaping (String) throws -> Void) async {
+        guard !state.isActive, !recordingState.isActiveOrPreparing else { return }
+        dismissPendingDeepLink()
+        oneShotMode = nil
+        nextSessionDeepLinkOrigin = nil
+        await start(quickThought: deliver)
+    }
+
+    private func start(quickThought: ((String) throws -> Void)?) async {
         guard !state.isActive else {
             // The active session already resolved its mode into
             // `sessionMode`; a one-shot intent that arrives now is refused,
@@ -319,14 +338,20 @@ public final class DictationController {
             state.setPhase(.error("No microphone connected"))
             return
         }
+        quickThoughtDestination = quickThought
+        defer {
+            if quickThought != nil, !state.isActive {
+                quickThoughtDestination = nil
+            }
+        }
         abortRequested = false
         // Resolve the session's mode ONCE, against the app the user is
         // actually dictating into: one-shot hotkey > per-app rule > active.
         // Read frontmost first — before any of our UI can shift focus.
-        let frontmost = paster.frontmostBundleID()
+        let frontmost = quickThought == nil ? paster.frontmostBundleID() : nil
         let active = activeMode()
-        let ruleMatch = oneShotMode == nil ? ruleMode(frontmost) : nil
-        let mode = oneShotMode ?? ruleMatch ?? active
+        let ruleMatch = quickThought == nil && oneShotMode == nil ? ruleMode(frontmost) : nil
+        let mode = quickThought == nil ? (oneShotMode ?? ruleMatch ?? active) : DictationMode.builtIns[0]
         sessionMode = mode
         state.setSessionModeOverride(
             mode.id == active.id ? nil : mode,
@@ -368,7 +393,11 @@ public final class DictationController {
         case .denied:
             oneShotMode = nil
             sessionMode = nil
-            state.setPhase(.error("Microphone access is off — enable it in System Settings → Privacy & Security → Microphone"))
+            if quickThought != nil, abortRequested {
+                state.setPhase(.idle)
+            } else {
+                state.setPhase(.error("Microphone access is off — enable it in System Settings → Privacy & Security → Microphone"))
+            }
             return
         case .granted, .undetermined:
             break
@@ -383,8 +412,10 @@ public final class DictationController {
             return
         }
 
-        state.setPhase(.listening)
-        listeningSince = Date()
+        if quickThought == nil {
+            state.setPhase(.listening)
+            listeningSince = Date()
+        }
 
         // Pre-warm the daemon while the user speaks — by the time they stop,
         // the model is usually loaded. Failures surface at transcribe time.
@@ -411,8 +442,21 @@ public final class DictationController {
             // Only surface if we haven't already been superseded by a stop.
             if case .listening = state.phase {
                 state.setPhase(.error(Self.hudMessage(for: error)))
+            } else if quickThought != nil {
+                state.setPhase(abortRequested ? .idle : .error(Self.hudMessage(for: error)))
             }
             return
+        }
+        if quickThought != nil {
+            if abortRequested {
+                cleanup()
+                sessionMode = nil
+                await recorder.cancel()
+                state.setPhase(.idle)
+                return
+            }
+            listeningSince = Date()
+            state.setPhase(.listening)
         }
         startPartialPreview(recorder: recorder)
     }
@@ -451,11 +495,15 @@ public final class DictationController {
             return
         }
         guard case .listening = state.phase, let recorder = activeRecorder else { return }
+        let quickThought = quickThoughtDestination
+        defer {
+            if quickThought != nil { quickThoughtDestination = nil }
+        }
         state.setConfirmingCancel(false)
         listeningSince = nil
         // Read frontmost target BEFORE anything can hide/refocus.
-        let frontmost = paster.frontmostBundleID()
-        let frontmostName = paster.frontmostAppName()
+        let frontmost = quickThought == nil ? paster.frontmostBundleID() : nil
+        let frontmostName = quickThought == nil ? paster.frontmostAppName() : nil
 
         let wav: URL
         do {
@@ -501,7 +549,7 @@ public final class DictationController {
         // in Raw and LLM modes alike. "Scratch that" can legitimately
         // erase the whole utterance — that's a successful cancel, not a
         // transcription failure.
-        if prefs.dictationInlineCommandsEnabled {
+        if quickThought == nil, prefs.dictationInlineCommandsEnabled {
             trimmed = DictationInlineCommands.apply(to: trimmed)
             guard !trimmed.isEmpty else {
                 oneShotMode = nil
@@ -509,6 +557,18 @@ public final class DictationController {
                 state.setPhase(.idle)
                 return
             }
+        }
+
+        trimmed = VocabularyReplacer.apply(trimmed, using: prefs.vocabulary)
+        if let quickThought {
+            sessionMode = nil
+            do {
+                try quickThought(trimmed)
+                state.setPhase(.done(DictationDeliveryOutcome(kind: .notice, message: "Added to thought")))
+            } catch {
+                state.setPhase(.error(error.localizedDescription))
+            }
+            return
         }
 
         let mode = currentMode()
@@ -661,6 +721,18 @@ public final class DictationController {
     /// within a few seconds actually discards. Mirrors SuperWhisper's
     /// accidental-loss guard.
     public func cancel(bypassConfirm: Bool = false) async {
+        if quickThoughtDestination != nil {
+            switch state.phase {
+            case .requestingMic:
+                abortRequested = true
+                return
+            case .listening:
+                guard activeRecorder != nil else { return }
+                break
+            default:
+                return
+            }
+        }
         guard state.isActive else {
             // Dismiss a lingering error/done afterglow.
             if case .idle = state.phase {} else { state.setPhase(.idle) }
@@ -688,6 +760,7 @@ public final class DictationController {
         oneShotMode = nil
         sessionMode = nil
         await recorder?.cancel()
+        quickThoughtDestination = nil
         state.setPhase(.idle)
     }
 

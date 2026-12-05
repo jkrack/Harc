@@ -20,6 +20,8 @@ final class HarcWindowController: NSWindowController {
         queueStore: SummarizationQueueStore,
         modelStore: ModelManagerStore,
         importState: MediaImportState,
+        quickThoughts: QuickThoughtStore,
+        quickThoughtDictation: DictationController?,
         onDelete: @escaping (Recording) -> Void,
         onImportFiles: @escaping ([URL]) -> Void,
         onCancelImport: @escaping () -> Void,
@@ -42,6 +44,8 @@ final class HarcWindowController: NSWindowController {
             onImportFiles: onImportFiles,
             onCancelImport: onCancelImport,
             importState: importState,
+            quickThoughts: quickThoughts,
+            quickThoughtDictation: quickThoughtDictation,
             onSummarizeSession: onSummarizeSession,
             reprocessState: reprocessState,
             onReprocessRecording: onReprocessRecording,
@@ -55,16 +59,14 @@ final class HarcWindowController: NSWindowController {
         let host = NSHostingController(rootView: root)
         let window = NSWindow(contentViewController: host)
         window.title = "Harc"
-        // Full-size content under a transparent title bar: the Tide gradient
-        // is the window surface, so the title and toolbar sit on it instead
-        // of on a wallpaper-tinted system material.
+        // The title bar shares the Library's neutral content surface.
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.isOpaque = true
-        window.backgroundColor = NSColor(name: "TideWindowSurface") { appearance in
-            NSColor(appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                    ? HarcTideStyle.navy : HarcTideStyle.mist)
+        window.backgroundColor = NSColor(name: "HarcLibraryWindowSurface") { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                ? NSColor.windowBackgroundColor : NSColor.white
         }
         window.setContentSize(NSSize(width: 1200, height: 720))
         window.center()

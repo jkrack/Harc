@@ -20,6 +20,8 @@ public struct HarcSettingsForm: View {
             detail
         }
         .frame(minWidth: 820, minHeight: 560)
+        .background(HarcLibraryStyle.window)
+        .tint(HarcLibraryStyle.accent)
     }
 
     // MARK: - Sidebar
@@ -31,11 +33,21 @@ public struct HarcSettingsForm: View {
             } else {
                 ForEach(SettingsPane.allCases) { pane in
                     Label(pane.title, systemImage: pane.symbolName)
+                        .font(.harcBody)
+                        .padding(.vertical, HarcSpacing.xs)
+                        .foregroundStyle(.primary)
+                        .listRowBackground(RoundedRectangle(cornerRadius: HarcSpacing.sm)
+                            .fill(selection == pane ? HarcLibraryStyle.selection : Color.clear))
+                        .background(TideSidebarSelectionStyle().allowsHitTesting(false))
                         .tag(pane)
                 }
             }
         }
+        .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
+        .background(HarcLibraryStyle.sidebar)
         .searchable(text: $query, placement: .sidebar, prompt: "Search settings")
+        .accessibilityIdentifier("harc.settings.sidebar")
     }
 
     private var isSearching: Bool {
@@ -74,33 +86,52 @@ public struct HarcSettingsForm: View {
     @ViewBuilder
     private var detail: some View {
         let pane = selection ?? .general
-        Form {
-            switch pane {
-            case .general:
-                GeneralSettingsView()
-            case .hostSync:
-                HostSyncSettingsView()
-            case .recording:
-                RecordingSettingsView()
-            case .transcription:
-                TranscriptionSettingsView()
-            case .dictation:
-                DictationSettingsView()
-            case .modes:
-                DictationModesSettingsView()
-            case .ai:
-                AIModelsSettingsView()
-            case .agents:
-                AgentsSettingsView()
-            case .about:
-                AboutSettingsView()
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: HarcSpacing.xs) {
+                Text(pane.title)
+                    .font(HarcLibraryStyle.title)
+                    .accessibilityIdentifier("harc.settings.heading")
+                Text(pane.summary)
+                    .font(.harcLabel)
+                    .foregroundStyle(.secondary)
             }
+            .padding(HarcSpacing.xl)
+            Divider()
+            Form {
+                switch pane {
+                case .general:
+                    GeneralSettingsView()
+                case .hostSync:
+                    HostSyncSettingsView(revealAdvancedRepair: query.localizedCaseInsensitiveContains("repair")
+                        || query.localizedCaseInsensitiveContains("receipt")
+                        || query.localizedCaseInsensitiveContains("moved"))
+                case .recording:
+                    RecordingSettingsView()
+                case .transcription:
+                    TranscriptionSettingsView(openWritingTools: openWritingTools)
+                case .dictation:
+                    DictationSettingsView(openWritingTools: openWritingTools)
+                case .modes:
+                    DictationModesSettingsView()
+                    VocabularySettingsSection()
+                case .ai:
+                    AIModelsSettingsView()
+                case .agents:
+                    AgentsSettingsView()
+                case .about:
+                    AboutSettingsView()
+                }
+            }
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+            .accessibilityIdentifier("harc.settings.form.\(pane.rawValue)")
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(pane == .hostSync ? .hidden : .automatic)
-        .background {
-            if pane == .hostSync { HarcTideBackground() }
-        }
+        .background(HarcLibraryStyle.window)
         .navigationTitle(pane.title)
+    }
+
+    private func openWritingTools() {
+        query = ""
+        selection = .modes
     }
 }

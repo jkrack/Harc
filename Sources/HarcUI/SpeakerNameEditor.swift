@@ -128,6 +128,7 @@ public struct SpeakerNameEditor: View {
                 Text(SpeakerReviewPresentation.statusText(confirmationBySpeaker[index]))
                     .font(.harcCaption)
                     .foregroundStyle(.secondary)
+                    .help(SpeakerReviewPresentation.statusDetail(confirmationBySpeaker[index]))
             }
             .frame(minWidth: 78, idealWidth: 110, alignment: .leading)
             Menu {
