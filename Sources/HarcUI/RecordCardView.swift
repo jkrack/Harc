@@ -141,7 +141,7 @@ struct RecordCardView: View {
                         : .recording,
                     size: .mini,
                     showsSymbol: false,
-                    audioLevel: { microphoneLevel }
+                    audioLevel: { meters.audioActivityLevel }
                 )
                 .accessibilityHidden(true)
                 Text(bridge.activeCaptureTitle ?? "Recording")
@@ -262,7 +262,4 @@ struct RecordCardView: View {
         .accessibilityIdentifier("harc.library.capture.recordButton")
     }
 
-    private var microphoneLevel: Double {
-        Double(meters.microphoneAmplitudeHistory.last ?? 0)
-    }
 }

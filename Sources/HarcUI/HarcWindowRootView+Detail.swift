@@ -121,6 +121,7 @@ extension HarcWindowRootView {
             if recordingState.isRecording {
                 LiveTranscriptPane(
                     recordingState: recordingState,
+                    audioLevel: { bridge.recordingMeters.audioActivityLevel },
                     lastUpdateAge: bridge.activeCaptureStatus?.transcriptAgeText()
                 )
             } else {

@@ -33,6 +33,8 @@ public struct HarcPresenceBlob: View {
     public let motion: HarcPresenceMotion
 
     @Environment(\.harcPresenceIsPressed) private var isPressed
+    @State private var classicAudio = HarcFluidAudioSmoother()
+    @State private var lastClassicFrameDate: Date?
     @State private var fluidSimulator = HarcFluidPresenceSimulator()
     @State private var lastFluidFrameDate: Date?
 
@@ -75,19 +77,29 @@ public struct HarcPresenceBlob: View {
         ) { context in
             let elapsed = context.date.timeIntervalSinceReferenceDate
             let phase = motionDisabled ? 0 : elapsed * style.phaseSpeed
-            let sensedLevel = style.respondsToAudio
-                ? min(max(audioLevel(), 0), 1)
-                : 0
-            let activity = motionDisabled ? 0 : sensedLevel
+            let activity = motionDisabled || !style.respondsToAudio
+                ? 0 : classicAudio.level
+            let recordingMotion = HarcRecordingPresenceMotion.forState(
+                state,
+                time: elapsed,
+                level: activity,
+                diameter: Double(metrics.diameter),
+                motionDisabled: motionDisabled
+            )
             let breath = motionDisabled || !style.animates
                 ? 0
                 : sin(elapsed * style.breathSpeed)
-            let breathScale = 1 + (breath * style.breathAmplitude)
+            let breathScale = recordingMotion == nil
+                ? 1 + (breath * style.breathAmplitude) : 1
 
             ZStack {
+                if let recordingMotion {
+                    recordingPulse(recordingMotion, color: style.haloColor, metrics: metrics)
+                }
                 HarcPresenceShape(
                     phase: phase,
-                    activity: activity + style.restingActivity
+                    activity: activity + style.restingActivity,
+                    recordingMotion: recordingMotion
                 )
                 .fill(style.haloColor.opacity(metrics.haloOpacity))
                 .blur(radius: metrics.haloBlur)
@@ -97,7 +109,8 @@ public struct HarcPresenceBlob: View {
 
                 HarcPresenceShape(
                     phase: phase,
-                    activity: activity + style.restingActivity
+                    activity: activity + style.restingActivity,
+                    recordingMotion: recordingMotion
                 )
                 .fill(
                     AngularGradient(
@@ -106,14 +119,16 @@ public struct HarcPresenceBlob: View {
                         angle: .degrees(
                             motionDisabled
                                 ? 0
-                                : elapsed * style.gradientDegreesPerSecond
+                                : (elapsed * style.gradientDegreesPerSecond)
+                                    .truncatingRemainder(dividingBy: 360)
                         )
                     )
                 )
                 .overlay {
                     HarcPresenceShape(
                         phase: phase,
-                        activity: activity + style.restingActivity
+                        activity: activity + style.restingActivity,
+                        recordingMotion: recordingMotion
                     )
                     .stroke(.white.opacity(0.20), lineWidth: metrics.strokeWidth)
                 }
@@ -130,10 +145,41 @@ public struct HarcPresenceBlob: View {
             }
             .frame(width: metrics.diameter, height: metrics.diameter)
             .contentShape(Circle())
+            .onChange(of: context.date, initial: true) { _, date in
+                guard !motionDisabled, style.respondsToAudio else { return }
+                let delta = lastClassicFrameDate.map {
+                    date.timeIntervalSince($0)
+                } ?? animationInterval(for: style)
+                lastClassicFrameDate = date
+                classicAudio.step(rawLevel: audioLevel(), deltaTime: delta)
+            }
         }
+        .onChange(of: state) { _, _ in resetClassicAudio() }
+        .onChange(of: motionDisabled) { _, _ in resetClassicAudio() }
+        .onDisappear { resetClassicAudio() }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Harc")
         .accessibilityValue(state.accessibilityValue)
+    }
+
+    private func resetClassicAudio() {
+        classicAudio.reset()
+        lastClassicFrameDate = nil
+    }
+
+    private func recordingPulse(
+        _ motion: HarcRecordingPresenceMotion,
+        color: Color,
+        metrics: HarcPresenceMetrics
+    ) -> some View {
+        Circle()
+            .stroke(
+                color.opacity(motion.pulseOpacity),
+                lineWidth: motion.isCompact ? 1.5 : 2
+            )
+            .frame(width: metrics.diameter * 0.8, height: metrics.diameter * 0.8)
+            .scaleEffect(motion.pulseScale)
+            .accessibilityHidden(true)
     }
 
     private func animationInterval(for style: HarcPresenceStyle) -> TimeInterval {
@@ -170,6 +216,15 @@ public struct HarcPresenceBlob: View {
                 )
                 : fluidSimulator.values(time: time, reduceMotion: false)
             ZStack {
+                if let pulse = HarcRecordingPresenceMotion.forState(
+                    state,
+                    time: time,
+                    level: values.level,
+                    diameter: Double(metrics.diameter),
+                    motionDisabled: motionDisabled
+                ) {
+                    recordingPulse(pulse, color: HarcPresenceStyle(state: state).haloColor, metrics: metrics)
+                }
                 HarcFluidPresenceCanvas(
                     values: values,
                     diameter: metrics.diameter
@@ -305,7 +360,7 @@ public enum HarcPresenceState: String, CaseIterable, Sendable {
         }
     }
 
-    fileprivate var isRecording: Bool {
+    var isRecording: Bool {
         self == .recording || self == .recordingAttention
     }
 }
@@ -387,7 +442,7 @@ struct HarcPresenceStyle {
             restingActivity = 0.06
             framesPerSecond = 15
             animates = true
-            respondsToAudio = false
+            respondsToAudio = true
         case .preparing, .saving:
             colors = [
                 HarcPresencePalette.indigo,
@@ -537,6 +592,7 @@ private struct HarcPresenceMetrics {
 private struct HarcPresenceShape: Shape {
     var phase: Double
     var activity: Double
+    var recordingMotion: HarcRecordingPresenceMotion? = nil
 
     var animatableData: AnimatablePair<Double, Double> {
         get { AnimatablePair(phase, activity) }
@@ -556,7 +612,10 @@ private struct HarcPresenceShape: Shape {
 
         for index in 0 ..< pointCount {
             let angle = (Double(index) / Double(pointCount)) * (.pi * 2)
-            let radius = HarcClassicPresenceMath.radius(
+            let radius = recordingMotion?.radius(
+                baseRadius: Double(baseRadius),
+                angle: angle
+            ) ?? HarcClassicPresenceMath.radius(
                 baseRadius: Double(baseRadius),
                 angle: angle,
                 phase: phase,
@@ -627,8 +686,8 @@ struct HarcFluidAudioSmoother: Equatable, Sendable {
     private(set) var level: Double = 0
 
     mutating func step(rawLevel: Double, deltaTime: Double) {
-        let rawLevel = min(max(rawLevel, 0), 1)
-        let deltaTime = min(max(deltaTime, 0), 0.05)
+        let rawLevel = rawLevel.isFinite ? min(max(rawLevel, 0), 1) : 0
+        let deltaTime = deltaTime.isFinite ? min(max(deltaTime, 0), 0.05) : 0
         let rate = rawLevel > level ? 0.35 : 0.06
         let frameIndependentRate = 1
             - pow(1 - rate, deltaTime * 60)
@@ -724,10 +783,13 @@ enum HarcFluidPresenceMath {
                 + 0.016 * sin((5 * angle) + (0.83 * waveTime * speed) + 4.1)
                 + 0.008 * sin((7 * angle) - (1.21 * waveTime * speed))
         ) * fluidity * (1 + (0.5 * morph))
-        let voice = level * (
-            0.07 + (0.035 * sin((4 * angle) + (2.2 * waveTime)))
-        )
-        return referenceRadius * (1 + breath + organic + voice) * grow
+        let idleRadius = referenceRadius * (1 + breath + organic)
+        let recordingRadius = HarcRecordingPresenceMotion(
+            time: waveTime,
+            level: level,
+            diameter: referenceDiameter
+        ).radius(baseRadius: referenceRadius, angle: angle)
+        return (idleRadius * (1 - morph) + recordingRadius * morph) * grow
     }
 
     static func points(
