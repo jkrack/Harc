@@ -1,6 +1,7 @@
 import Testing
 import Foundation
 import HarcCore
+import HarcDomain
 @testable import HarcStore
 
 /// Notes semantics for recordings and sessions: replace vs append, and the
@@ -106,10 +107,22 @@ struct NotesStoreTests {
             #expect(try await store.fetch(id: bID)?.id == bID)
             try await Task.sleep(for: .milliseconds(10))
         } while ContinuousClock.now < until
+        // A speaker retry may adopt new text after the notes commit but before
+        // the waiting projection runs. It must render the new row on release.
+        let latest = "Speaker 1: recovered while A was locked"
+        _ = try await observer.reconcileClientCapture(
+            originID: OriginRecordingID(deviceID: try DeviceID(Data(repeating: 1, count: 32)), recordingUUID: UUID()),
+            canonicalPCMHash: try CanonicalPCMHash(Data(repeating: 2, count: 32)), canonicalPCMFrames: 16_000,
+            masterURL: URL(fileURLWithPath: a.wavPath), startedAt: a.startedAt, endedAt: a.endedAt!,
+            transcriptText: latest, transcriptJSONURL: nil, transcriptMarkdownURL: url,
+            sttModelID: "fixture", transcribedAt: a.endedAt, replacingGeneratedText: a.transcriptText
+        )
         release.signal()
         #expect(try await holder.value, "B must finish before A's lock is released by the watchdog")
         try await save.value
-        #expect(try String(contentsOf: url, encoding: .utf8).contains("while locked"))
+        let document = try String(contentsOf: url, encoding: .utf8)
+        #expect(document.contains("## Notes\n\nwhile locked"))
+        #expect(OKFMarkdown.extractTranscript(from: document) == latest)
     }
 
     @Test("appendNote stacks blocks without touching prior content")

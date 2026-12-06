@@ -338,13 +338,7 @@ public actor RecordingStore {
     /// that changes projected content. Best-effort: the DB write already
     /// succeeded; a projection failure logs and moves on.
     func reprojectOKF(id: Int64) async {
-        // Keep the snapshot and its projection in order with transcript
-        // adoption. A notes save must not emit an older row after adoption.
-        let document = try? await db.read { database -> URL? in
-            guard let rec = try Recording.fetchOne(database, key: id) else { return nil }
-            return OKFProjection.writeDocument(recording: rec)
-        }
-        if let document { OKFMarkdown.regenerateDayIndex(in: document.deletingLastPathComponent()) }
+        await projectCurrentDocument(id: id)
         // A retitled/retagged member changes the session document's link
         // list and tag union — cascade to the owning session, if any.
         if let sessionID = try? await sessionID(forRecording: id) {

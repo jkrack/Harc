@@ -142,13 +142,9 @@ public extension RecordingStore {
         let projection = ProjectionDescriptor.readyV1
         let processing = ProcessingDescriptor.ready
         let storedVersion = try Self.storedProjectionVersion(projection)
-        return try await db.write { database in
-            guard let existing = try Recording.fetchOne(
-                database,
-                key: recordingID
-            ) else {
-                throw StoreError.notFound
-            }
+        guard let original = try await fetch(id: recordingID) else { throw StoreError.notFound }
+        guard original.processing.state != .ready else { return false }
+        return try await publishProjectedChange(for: original) { database, existing in
             guard existing.processing.state != .ready else { return false }
             try Self.installCurrentHostSpeakerEvidence(in: database, recording: existing, evidence: speakerEvidence)
             if let speakerOutcome {
@@ -188,14 +184,6 @@ public extension RecordingStore {
                 recordingID: recordingID,
                 changedAt: now
             )
-            guard let refreshed = try Recording.fetchOne(
-                database,
-                key: recordingID
-            ), OKFProjection.write(recording: refreshed) != nil else {
-                throw StoreError.writeFailed(
-                    "The Host processing projection could not be published."
-                )
-            }
             return true
         }
     }
@@ -221,10 +209,8 @@ public extension RecordingStore {
         let projection = ProjectionDescriptor.readyV1
         let processing = ProcessingDescriptor.ready
         let storedVersion = try Self.storedProjectionVersion(projection)
-        try await db.write { database in
-            guard let existing = try Recording.fetchOne(database, key: recordingID) else {
-                throw StoreError.notFound
-            }
+        guard let original = try await fetch(id: recordingID) else { throw StoreError.notFound }
+        try await publishProjectedChange(for: original) { database, existing in
             if let clusterMap {
                 guard clusterMap.canonicalRecordingID == existing.canonicalID,
                       clusterMap.canonicalPCMHash == existing.canonicalPCMHash,
@@ -294,14 +280,7 @@ public extension RecordingStore {
                     """, arguments: [recordingID, artifactSource.signedMetadataURL.path, artifactSource.bundleURL.path,
                         artifactSource.signedMetadataSHA256, artifactSource.bundleSHA256])
             }
-            guard let refreshed = try Recording.fetchOne(
-                database,
-                key: recordingID
-            ), OKFProjection.write(recording: refreshed) != nil else {
-                throw StoreError.writeFailed(
-                    "The accepted edge projection could not be published."
-                )
-            }
+            return true
         }
     }
 

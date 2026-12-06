@@ -101,12 +101,16 @@ public extension RecordingStore {
                         existing.captureDiscontinuities = discontinuities
                         if integrity.hasIssues { existing.captureIntegrity = integrity }
                         if shouldAdoptTranscript {
+                            if existing.transcriptText != transcriptText {
+                                try database.execute(sql: "DELETE FROM transcript_chunks WHERE recording_id = ?",
+                                                     arguments: [existing.id])
+                                existing.chunksIndexedAt = nil
+                            }
                             existing.transcriptText = transcriptText
                             existing.jsonPath = transcriptJSONURL?.path
                             existing.txtPath = transcriptMarkdownURL?.path
                             existing.sttModelID = sttModelID
                             existing.transcribedAt = transcribedAt
-                            existing.chunksIndexedAt = nil
                         }
                         existing.updatedAt = now
                         try existing.update(database)

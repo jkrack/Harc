@@ -656,6 +656,9 @@ struct HarcDesktopClientStopTests {
             _ = try TranscriptDocument.load(recording: row).save(editedText: "my correction")
             try await store.updateTranscriptText(id: rowID, text: "my correction")
         }
+        let indexed = try #require(try await store.fetch(id: rowID)?.transcriptText)
+        let embedder = HashedLexicalEmbedder()
+        #expect(try await store.indexTranscript(recordingID: rowID, text: indexed, embedder: embedder) == 1)
         var recovered = first
         recovered.speakers = [SpeakerSegment(speaker: 0, startMs: 0, endMs: 500),
                               SpeakerSegment(speaker: 1, startMs: 500, endMs: 1_000)]
@@ -689,6 +692,8 @@ struct HarcDesktopClientStopTests {
         let reopenedStore = try await RecordingStore.onDisk(url: database)
         let saved = try #require(try await reopenedStore.fetch(id: rowID))
         let reopened = TranscriptDocument.load(recording: saved)
+        let passages = try await reopenedStore.semanticSearch(query: indexed, embedder: embedder)
+        #expect(passages.map(\.text) == (scenario == .edited ? [indexed] : []))
         let expected = scenario == .edited ? "my correction" : "Speaker 1: one\n\nSpeaker 2: two"
         #expect(reopened.initialText == expected)
         #expect(saved.transcriptText == expected)

@@ -306,6 +306,30 @@ struct ProcessingArbitrationTests {
         ))
     }
 
+    @Test("a failed Markdown write rolls back Host and edge publication", arguments: [true, false])
+    func markdownFailureRollsBackReadiness(host: Bool) async throws {
+        let fixture = try await makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let store = fixture.store
+        let id = fixture.recordingID
+        if host {
+            #expect(try await store.stageHostProcessedTranscriptIfNotReady(
+                recordingID: id, text: "Host transcript", modelID: "host"
+            ))
+        }
+        let before = try #require(try await store.fetch(id: id))
+        try FileManager.default.createDirectory(at: OKFProjection.markdownURL(for: before),
+                                                withIntermediateDirectories: false)
+        await #expect(throws: StoreError.self) {
+            if host {
+                _ = try await store.publishHostProcessedProjectionIfNotReady(recordingID: id)
+            } else {
+                try await store.applyAcceptedEdgeTranscript(recordingID: id, text: "Edge transcript", modelID: "edge")
+            }
+        }
+        #expect(try await store.fetch(id: id) == before)
+    }
+
     private func makeFixture(canonicalPCMHash: CanonicalPCMHash? = nil) async throws -> Fixture {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
