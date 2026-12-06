@@ -542,7 +542,14 @@ final class HarcAppUITests: XCTestCase {
         let disclosure = app.disclosureTriangles["harc.recording.insights"]
         guard disclosure.waitForExistence(timeout: 4) else { return }
         if NSPredicate(format: "value == 0").evaluate(with: disclosure) {
-            disclosure.click()
+            let before = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+            before.name = "Compact insights before expansion"
+            before.lifetime = .deleteOnSuccess
+            add(before)
+            // The accessibility frame spans the entire row, including blank
+            // space. Press the visible leading chevron, not the row midpoint.
+            disclosure.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+                .withOffset(CGVector(dx: 12, dy: 0)).click()
         }
         let expanded = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "value == 1"), object: disclosure
