@@ -83,7 +83,7 @@ public struct RecordingIslandView: View {
                 state: micIsSilent ? .recordingAttention : .recording,
                 size: .mini,
                 showsSymbol: false,
-                audioLevel: { microphoneLevel }
+                audioLevel: { meters.audioActivityLevel }
             )
             .accessibilityHidden(true)
             elapsedText(font: .system(size: 12, weight: .semibold))
@@ -108,7 +108,7 @@ public struct RecordingIslandView: View {
                 state: micIsSilent ? .recordingAttention : .recording,
                 size: .mini,
                 showsSymbol: false,
-                audioLevel: { microphoneLevel }
+                audioLevel: { meters.audioActivityLevel }
             )
             .accessibilityHidden(true)
             elapsedText(font: .system(size: 15, weight: .semibold))
@@ -227,10 +227,6 @@ public struct RecordingIslandView: View {
     private var finishingText: String {
         guard let elapsed = recordingState.finishingElapsedText else { return "Finishing → Library" }
         return "Finishing \(elapsed) → Library"
-    }
-
-    private var microphoneLevel: Double {
-        Double(meters.microphoneAmplitudeHistory.last ?? 0)
     }
 
     @ViewBuilder

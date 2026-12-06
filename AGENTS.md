@@ -49,7 +49,12 @@ Flag the user before violating these product decisions.
 - `Sources/HarcPresenceUI/` owns the shared iOS/macOS organic presence blob,
   its semantic capture states, cross-platform palette, and Reduce Motion
   behavior. Use it for Harc's persistent capture presence instead of creating
-  platform-specific blob renderers.
+  platform-specific blob renderers. Active capture uses a gentle 1.6-second
+  pulse even in silence, with smoothed captured-audio deformation. Preserve
+  separate microphone-silence warnings, stable controls, and static Reduce
+  Motion/Live Activity snapshots. Meter sampling must not repaint an entire
+  transcript or publish through the broad app bridge. Validate with
+  `HarcPresenceUITests` and `RecordingMeterStateTests`.
 - `HarcMobileWidgets/` renders the local recording Live Activity and Dynamic
   Island. `HarcMobileActivityShared/` contains its attributes and recording-bound
   stop intent; `HarcMobileLiveActivity` is presentation-only and must never block

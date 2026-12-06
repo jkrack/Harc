@@ -28,6 +28,7 @@ struct HarcPresenceStateTests {
         #expect(style.animates)
         #expect(style.respondsToAudio)
         #expect(style.framesPerSecond == 24)
+        #expect(HarcPresenceStyle(state: .recordingAttention).respondsToAudio)
     }
 
     @Test("Terminal problems do not use reassuring motion")

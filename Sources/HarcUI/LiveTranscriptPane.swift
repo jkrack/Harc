@@ -16,6 +16,9 @@ import HarcPresenceUI
 /// recording is being transcribed rather than merely being recorded.
 struct LiveTranscriptPane: View {
     @ObservedObject var recordingState: RecordingState
+    // Sampled by the blob's own timeline; do not observe meters on the full
+    // transcript pane or repaint long transcripts at the audio cadence.
+    let audioLevel: () -> Double
     /// Seconds since the last chunk landed, from the bridge's transcript
     /// clock. Nil when nothing has landed yet.
     let lastUpdateAge: String?
@@ -41,7 +44,8 @@ struct LiveTranscriptPane: View {
             HarcPresenceBlob(
                 state: recordingState.isStopping ? .saving : .recording,
                 size: .mini,
-                showsSymbol: false
+                showsSymbol: false,
+                audioLevel: audioLevel
             )
             .accessibilityHidden(true)
             Text(recordingState.isStopping ? "Finishing…" : "Recording")
@@ -74,7 +78,8 @@ struct LiveTranscriptPane: View {
             Spacer()
             HarcPresenceBlob(
                 state: recordingState.isStopping ? .saving : .recording,
-                size: .standard
+                size: .standard,
+                audioLevel: audioLevel
             )
             .accessibilityHidden(true)
             Text(recordingState.isStopping ? "Finishing your recording" : "Transcribing as you record")

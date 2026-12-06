@@ -311,6 +311,16 @@ public final class RecordingMeterState: ObservableObject {
     @Published public private(set) var amplitudeHistory: [Float]
     @Published public private(set) var microphoneAmplitudeHistory: [Float]
 
+    /// Presence follows all captured audio, including the other side of a call.
+    /// Microphone-only warnings continue to use microphoneAmplitudeHistory.
+    public var audioActivityLevel: Double {
+        func normalized(_ sample: Float?) -> Double {
+            guard let sample, sample.isFinite else { return 0 }
+            return min(max(Double(sample), 0), 1)
+        }
+        return max(normalized(amplitudeHistory.last), normalized(microphoneAmplitudeHistory.last))
+    }
+
     public init(amplitudeHistory: [Float] = [], microphoneAmplitudeHistory: [Float] = []) {
         self.amplitudeHistory = amplitudeHistory
         self.microphoneAmplitudeHistory = microphoneAmplitudeHistory

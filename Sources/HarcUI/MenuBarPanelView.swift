@@ -481,10 +481,19 @@ public struct MenuBarPanelView: View {
                     .font(.harcCaption)
                     .foregroundStyle(.secondary)
             } else if recordingState.isRecording {
-                Text(elapsedText)
-                    .font(.system(size: 48, weight: .light, design: .rounded)) // token-exempt: Tide capture clock
-                    .monospacedDigit()
-                    .accessibilityLabel("Recording duration")
+                HStack(spacing: HarcSpacing.sm) {
+                    HarcPresenceBlob(
+                        state: microphoneIsSilent ? .recordingAttention : .recording,
+                        size: .mini,
+                        showsSymbol: false,
+                        audioLevel: { currentAmplitude }
+                    )
+                    .accessibilityHidden(true)
+                    Text(elapsedText)
+                        .font(.system(size: 48, weight: .light, design: .rounded)) // token-exempt: Tide capture clock
+                        .monospacedDigit()
+                        .accessibilityLabel("Recording duration")
+                }
                 Text(presenceTitle)
                     .font(.harcLabel)
                     .foregroundStyle(Color.harc(microphoneIsSilent ? .attention : .live))

@@ -62,10 +62,10 @@ struct HarcPresenceFluidMotionTests {
         #expect(radii.first == HarcFluidPresenceMath.referenceRadius)
     }
 
-    @Test("Classic remains the default and preserves its radius equation")
+    @Test("Classic remains the default and preserves its idle radius equation")
     @MainActor
     func classicOutputIsUnchanged() {
-        let blob = HarcPresenceBlob(state: .recording)
+        let blob = HarcPresenceBlob(state: .ready)
         #expect(blob.motion == .classic)
 
         let angle = 0.73
