@@ -1,5 +1,6 @@
 import SwiftUI
 import KeyboardShortcuts
+import HarcPresenceUI
 
 /// Compact floating dictation indicator — mirrors SuperWhisper's mini recording
 /// window. A glass capsule with a status dot, a live level waveform, a mode
@@ -53,8 +54,8 @@ public struct DictationHUDView: View {
         .accessibilityLabel(accessibilityLabel)
     }
 
-    /// Three states, told by shape and motion rather than hue: a pulsing
-    /// live dot while listening, a spinner while working, a static symbol
+    /// Three states, told by shape and motion rather than hue: the shared
+    /// audio-reactive presence while listening, a spinner while working, a static symbol
     /// when resolved. Eight phase colors on a 9pt dot — several of them
     /// adjacent hues, beside a waveform in a similar color — asked the user
     /// to read state from a paint chip. Detail stays in the text beside it.
@@ -62,10 +63,13 @@ public struct DictationHUDView: View {
     private var statusDot: some View {
         switch hudState {
         case .listening:
-            Circle()
-                .fill(Color.harc(.live))
-                .frame(width: 9, height: 9)
-                .modifier(PulsingDot())
+            HarcPresenceBlob(
+                state: micLooksSilent ? .recordingAttention : .recording,
+                size: .mini,
+                showsSymbol: false,
+                audioLevel: { Double(state.levelHistory.last ?? 0) }
+            )
+            .accessibilityHidden(true)
         case .working:
             ProgressView()
                 .controlSize(.small)
@@ -332,18 +336,5 @@ public struct DictationHUDView: View {
 
     private var accessibilityLabel: String {
         "Dictation: \(statusText), mode \(modeStore.activeMode.name)"
-    }
-}
-
-/// The listening pulse — motion carries "live" so hue doesn't have to.
-private struct PulsingDot: ViewModifier {
-    @State private var pulsing = false
-
-    func body(content: Content) -> some View {
-        content
-            .scaleEffect(pulsing ? 1.25 : 0.9)
-            .opacity(pulsing ? 1.0 : 0.75)
-            .animation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true), value: pulsing)
-            .onAppear { pulsing = true }
     }
 }
