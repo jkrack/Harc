@@ -14,6 +14,19 @@ public enum OKFMarkdown {
     public static let documentType = "Meeting Transcript"
     public static let transcriptHeader = "## Transcript"
 
+    /// The editor, notes projection and Client finalizer all update the same
+    /// document. Coordinate the read/modify/write, including its JSON sibling.
+    public static func coordinateRecordingWrite<T>(at markdownURL: URL, _ body: () throws -> T) throws -> T {
+        var failure: NSError?
+        var result: Result<T, Error>?
+        NSFileCoordinator().coordinate(writingItemAt: markdownURL, options: [], error: &failure) { _ in
+            result = Result { try body() }
+        }
+        if let failure { throw failure }
+        guard let result else { throw CocoaError(.fileWriteUnknown) }
+        return try result.get()
+    }
+
     public struct Fields: Sendable {
         public var title: String
         public var startedAt: Date?

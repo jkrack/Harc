@@ -251,9 +251,7 @@ public extension RecordingStore {
         // Keep the on-disk .md artifact in step with the DB, the same way every
         // other content mutation does. Best-effort: the write already
         // committed, and a projection failure must not undo it.
-        if let refreshed = try? await fetch(id: recordingID) {
-            OKFProjection.write(recording: refreshed)
-        }
+        await projectCurrentDocument(id: recordingID)
     }
 
     /// Mark a freshly captured recording with the engine that transcribed it,

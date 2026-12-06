@@ -79,7 +79,7 @@ enum HarcDesktopClientRecovery {
                        try HarcDesktopClientTransferCoordinator.hasVerifiedHostCopy(existing,
                             store: store, expectedTrust: activeTrust) {
                         let sidecar = try decodeSidecar(sidecarURL)
-                        guard sidecar.pendingFinalization == nil else { throw RecoveryError.missingMaster }
+                        guard !sidecar.hasPendingLocalPublication else { throw RecoveryError.missingMaster }
                         try validateHostOnlyCapture(sidecar.capture,
                             stored: existing.finalizedCapture.capture,
                             recordingUUID: recordingUUID, deviceID: deviceID)
@@ -97,7 +97,7 @@ enum HarcDesktopClientRecovery {
                         masterURL: masterURL,
                         deviceID: deviceID
                     )
-                    if sidecar.pendingFinalization != nil {
+                    if sidecar.hasPendingLocalPublication {
                         try DurableFileIO.synchronizeDirectory(at: root)
                         try DurableFileIO.synchronizeFileAndParent(at: sidecarURL)
                     }

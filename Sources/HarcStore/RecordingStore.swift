@@ -338,8 +338,7 @@ public actor RecordingStore {
     /// that changes projected content. Best-effort: the DB write already
     /// succeeded; a projection failure logs and moves on.
     func reprojectOKF(id: Int64) async {
-        guard let rec = try? await fetch(id: id) else { return }
-        OKFProjection.write(recording: rec)
+        await projectCurrentDocument(id: id)
         // A retitled/retagged member changes the session document's link
         // list and tag union — cascade to the owning session, if any.
         if let sessionID = try? await sessionID(forRecording: id) {

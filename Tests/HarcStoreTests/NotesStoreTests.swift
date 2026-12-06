@@ -1,5 +1,7 @@
 import Testing
 import Foundation
+import HarcCore
+import HarcDomain
 @testable import HarcStore
 
 /// Notes semantics for recordings and sessions: replace vs append, and the
@@ -58,6 +60,69 @@ struct NotesStoreTests {
         #expect(try await store.fetch(id: rec.id!)?.notesMarkdown == nil)
         let cleared = try String(contentsOf: mdURL, encoding: .utf8)
         #expect(!cleared.contains("## Notes"))
+    }
+
+    @Test("recording B can be fetched while a notes save waits for recording A's Markdown")
+    func fetchWhileAnotherDocumentIsLocked() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let database = root.appendingPathComponent("library.sqlite")
+        let store = try await RecordingStore.onDisk(url: database)
+        let observer = try await RecordingStore.onDisk(url: database)
+        let a = try await seed(store: store, dayDir: root, time: "10-00-00")
+        let b = try await seed(store: store, dayDir: root, time: "11-00-00")
+        let aID = try #require(a.id)
+        let bID = try #require(b.id)
+        let url = OKFProjection.markdownURL(for: a)
+        try await store.updateNotes(id: aID, markdown: "initial")
+
+        let (entered, signal) = AsyncStream<Void>.makeStream()
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let holder = Task.detached {
+            defer { signal.finish() }
+            return try OKFMarkdown.coordinateRecordingWrite(at: url) {
+                signal.yield(())
+                // Bound a failing test even when B is stuck behind A.
+                return release.wait(timeout: .now() + 5) == .success
+            }
+        }
+        var events = entered.makeAsyncIterator()
+        guard await events.next() != nil else {
+            _ = try await holder.value
+            Issue.record("Could not lock recording A")
+            return
+        }
+        let save = Task { try await store.updateNotes(id: aID, markdown: "while locked") }
+        let deadline = ContinuousClock.now + .seconds(4)
+        while try await observer.fetch(id: aID)?.notesMarkdown != "while locked" {
+            try #require(ContinuousClock.now < deadline, "The notes transaction must commit before projection")
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        // Exercise the original Store throughout the coordinated wait. The
+        // observer is used only to establish that the notes commit happened.
+        let until = ContinuousClock.now + .milliseconds(120)
+        repeat {
+            #expect(try await store.fetch(id: bID)?.id == bID)
+            try await Task.sleep(for: .milliseconds(10))
+        } while ContinuousClock.now < until
+        // A speaker retry may adopt new text after the notes commit but before
+        // the waiting projection runs. It must render the new row on release.
+        let latest = "Speaker 1: recovered while A was locked"
+        _ = try await observer.reconcileClientCapture(
+            originID: OriginRecordingID(deviceID: try DeviceID(Data(repeating: 1, count: 32)), recordingUUID: UUID()),
+            canonicalPCMHash: try CanonicalPCMHash(Data(repeating: 2, count: 32)), canonicalPCMFrames: 16_000,
+            masterURL: URL(fileURLWithPath: a.wavPath), startedAt: a.startedAt, endedAt: a.endedAt!,
+            transcriptText: latest, transcriptJSONURL: nil, transcriptMarkdownURL: url,
+            sttModelID: "fixture", transcribedAt: a.endedAt, replacingGeneratedText: a.transcriptText
+        )
+        release.signal()
+        #expect(try await holder.value, "B must finish before A's lock is released by the watchdog")
+        try await save.value
+        let document = try String(contentsOf: url, encoding: .utf8)
+        #expect(document.contains("## Notes\n\nwhile locked"))
+        #expect(OKFMarkdown.extractTranscript(from: document) == latest)
     }
 
     @Test("appendNote stacks blocks without touching prior content")

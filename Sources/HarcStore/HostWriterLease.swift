@@ -148,6 +148,24 @@ struct StoreDatabaseAccess {
     let writerCoordinator: StoreWriterCoordinator
     let waitForLock: Bool
 
+    // File-coordinator accessors are synchronous. They enter these short
+    // database operations only after the document has been granted.
+    func readSynchronously<T>(_ value: (Database) throws -> T) throws -> T {
+        let access = try writerCoordinator.beginReadAccess(waitForLock: waitForLock)
+        return try queue.read { database in
+            try access.validate(in: database)
+            return try value(database)
+        }
+    }
+
+    func writeSynchronously<T>(_ updates: (Database) throws -> T) throws -> T {
+        let access = try writerCoordinator.beginWriteAccess(waitForLock: waitForLock)
+        return try queue.write { database in
+            try access.validate(in: database)
+            return try updates(database)
+        }
+    }
+
     func read<T>(
         _ value: @escaping @Sendable (Database) throws -> T
     ) async throws -> T {

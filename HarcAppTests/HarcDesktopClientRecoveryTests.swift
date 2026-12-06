@@ -543,7 +543,8 @@ struct HarcDesktopClientStopTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let identity = InstallationSigningIdentity(key: InstallationSigningKey(keychainSoftware: SoftwareP256SigningKey()))
         let outbox = try HarcTransferStore(rootDirectory: root, installationDeviceID: identity.deviceID)
-        let library = try await RecordingStore.inMemory()
+        let database = root.appendingPathComponent("Library.sqlite")
+        let library = try await RecordingStore.onDisk(url: database)
         let committer: any RecordingCommitter = try HarcDesktopClientRecordingCommitter(
             identity: identity, transferStore: outbox, root: root, localStore: library,
             currentModelID: "fixture", onAccepted: { _ in }
@@ -599,18 +600,125 @@ struct HarcDesktopClientStopTests {
         #expect(next.originID != row.originID)
         #expect(try AVAudioFile(forReading: URL(fileURLWithPath: next.wavPath)).length == 8_000)
         #expect(try AVAudioFile(forReading: URL(fileURLWithPath: row.wavPath)).length == 32_000)
+        let firstID = try #require(row.id)
+        try await library.updateNotes(id: firstID, markdown: "Keep these meeting notes")
         latch.finish()
         let enrichedDeadline = ContinuousClock.now + .seconds(5)
         while try await library.fetchByWavPath(row.wavPath)?.transcriptText == nil,
               ContinuousClock.now < enrichedDeadline {
             try await Task.sleep(for: .milliseconds(10))
         }
-        let enriched = try #require(try await library.fetchByWavPath(row.wavPath))
+        let reopenedStore = try await RecordingStore.onDisk(url: database)
+        let enriched = try #require(try await reopenedStore.fetchByWavPath(row.wavPath))
         #expect(enriched.id == row.id)
         #expect(enriched.transcriptText?.contains("first recording") == true)
+        let reopened = TranscriptDocument.load(recording: enriched)
+        #expect(reopened.initialText == "first recording")
+        #expect(enriched.notesMarkdown == "Keep these meeting notes")
+        #expect(try String(contentsOf: reopened.txtURL, encoding: .utf8).contains("Keep these meeting notes"))
         #expect(try await library.fetchByWavPath(next.wavPath)?.transcriptText == nil)
         #expect(try outbox.recordingOutboxes().count == 2)
         _ = try await stopping.value
+    }
+
+    enum SpeakerRetryCase: CaseIterable, Sendable {
+        case unedited, edited, interrupted
+    }
+
+    @Test("reopening after a speaker retry uses the recovered turns and preserves manual edits", arguments: SpeakerRetryCase.allCases)
+    func reopensAfterSpeakerRetry(scenario: SpeakerRetryCase) async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let id = UUID()
+        try fixture.writeCapture(recording: id, deviceID: fixture.deviceID)
+        let capture = try fixture.readSidecar(id).capture
+        let master = fixture.masterURL(id)
+        let first = SessionTranscript(
+            startedAt: capture.captureStartedAt, endedAt: capture.captureEndedAt, audioPath: master.path,
+            joinedText: "one two", words: [
+                Word(text: "one", startMs: 0, endMs: 500), Word(text: "two", startMs: 500, endMs: 1_000)
+            ], speakers: [], chunks: []
+        )
+        let failed = HarcDesktopClientCaptureSidecar(
+            capture: capture, transcript: first, speakerEmbeddings: [], speakerProcessingStatus: .retryNeeded,
+            localFinalization: .completed, persistedAt: capture.captureEndedAt
+        )
+        try HarcDesktopClientFiles.replaceSidecar(failed, at: fixture.sidecarURL(id))
+        let database = fixture.root.appendingPathComponent("Library.sqlite")
+        let store = try await RecordingStore.onDisk(url: database)
+        let candidates = try fixture.recoveryOutcome().localCandidates
+        let row = try await HarcDesktopClientLocalRecovery.reconcilePersistedCapture(
+            try #require(candidates.first), store: store, currentModelID: "fixture"
+        ).recording
+        let rowID = try #require(row.id)
+        try await store.updateNotes(id: rowID, markdown: "Preserve these notes")
+        if scenario == .edited {
+            _ = try TranscriptDocument.load(recording: row).save(editedText: "my correction")
+            try await store.updateTranscriptText(id: rowID, text: "my correction")
+        }
+        let indexed = try #require(try await store.fetch(id: rowID)?.transcriptText)
+        let embedder = HashedLexicalEmbedder()
+        #expect(try await store.indexTranscript(recordingID: rowID, text: indexed, embedder: embedder) == 1)
+        var recovered = first
+        recovered.speakers = [SpeakerSegment(speaker: 0, startMs: 0, endMs: 500),
+                              SpeakerSegment(speaker: 1, startMs: 500, endMs: 1_000)]
+        let jsonURL = try #require(row.jsonPath.map { URL(fileURLWithPath: $0) })
+        let savedJSON = try Data(contentsOf: jsonURL)
+        var outcome = await HarcDesktopClientLocalRecovery.reconcile(candidates, store: store, currentModelID: "fixture") { _ in
+            if scenario == .interrupted {
+                try FileManager.default.removeItem(at: jsonURL)
+                try FileManager.default.createDirectory(at: jsonURL, withIntermediateDirectories: false)
+            }
+            return HarcDesktopClientLocalTranscription(transcript: recovered, speakerEmbeddings: [])
+        }
+        if scenario == .interrupted {
+            #expect(outcome.failed == 1)
+            let interrupted = try fixture.readSidecar(id)
+            #expect(interrupted.speakerProcessingStatus == .retryNeeded)
+            #expect(interrupted.pendingSpeakerProjection != nil)
+            try FileManager.default.removeItem(at: jsonURL)
+            try savedJSON.write(to: jsonURL)
+            outcome = await HarcDesktopClientLocalRecovery.reconcile(
+                try fixture.recoveryOutcome().localCandidates, store: store, currentModelID: "fixture"
+            ) { _ in
+                Issue.record("repeat projection must reuse the durable speaker result")
+                throw HarcDesktopClientError.finalizationIncomplete
+            }
+            #expect(outcome.transcriptReused == 1)
+        } else {
+            #expect(outcome.transcribed == 1)
+        }
+        #expect(outcome.failed == 0)
+        let reopenedStore = try await RecordingStore.onDisk(url: database)
+        let saved = try #require(try await reopenedStore.fetch(id: rowID))
+        let reopened = TranscriptDocument.load(recording: saved)
+        let passages = try await reopenedStore.semanticSearch(query: indexed, embedder: embedder)
+        #expect(passages.map(\.text) == (scenario == .edited ? [indexed] : []))
+        let expected = scenario == .edited ? "my correction" : "Speaker 1: one\n\nSpeaker 2: two"
+        #expect(reopened.initialText == expected)
+        #expect(saved.transcriptText == expected)
+        #expect(try String(contentsOf: reopened.txtURL, encoding: .utf8).contains("Preserve these notes"))
+        if scenario == .edited {
+            #expect(try Data(contentsOf: jsonURL) == savedJSON)
+            #expect(reopened.structuredTranscript?.manualEditAt != nil)
+        } else {
+            #expect(reopened.speakers == recovered.speakers)
+        }
+        let completed = try fixture.readSidecar(id)
+        #expect(completed.speakerProcessingStatus == .ready)
+        #expect(!completed.hasPendingLocalPublication)
+        if scenario == .unedited {
+            // Reverting a transcript after publication is an edit, even when
+            // its text happens to match the failed speaker generation.
+            let markdown = try String(contentsOf: reopened.txtURL, encoding: .utf8)
+            let reverted = try #require(OKFMarkdown.replacingTranscript(in: markdown, with: "one two"))
+            try Data(reverted.utf8).write(to: reopened.txtURL)
+            _ = await HarcDesktopClientLocalRecovery.reconcile(candidates, store: reopenedStore, currentModelID: "fixture") { _ in
+                Issue.record("stale inventory scheduled another speaker pass")
+                throw HarcDesktopClientError.finalizationIncomplete
+            }
+            #expect(try String(contentsOf: reopened.txtURL, encoding: .utf8) == reverted)
+        }
     }
 
     @Test("a persisted pending finalizer resumes once after failure and ignores stale inventory")

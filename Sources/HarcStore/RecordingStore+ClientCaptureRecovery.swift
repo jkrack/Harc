@@ -17,6 +17,8 @@ public extension RecordingStore {
     /// Make one verified, durable Client capture visible in this Mac's local
     /// library. Host delivery is deliberately not part of this transaction:
     /// an unavailable route must never hide or strand locally owned audio.
+    /// A caller that verified the prior generated artifacts can supply their
+    /// text for an exact compare-and-replace inside the row transaction.
     func reconcileClientCapture(
         originID: OriginRecordingID,
         canonicalPCMHash: CanonicalPCMHash,
@@ -29,7 +31,8 @@ public extension RecordingStore {
         transcriptMarkdownURL: URL?,
         sttModelID: String?,
         transcribedAt: Date?,
-        discontinuities: [CaptureDiscontinuity] = []
+        discontinuities: [CaptureDiscontinuity] = [],
+        replacingGeneratedText: String? = nil
     ) async throws -> ClientCaptureLibraryResult {
         guard discontinuities.allSatisfy({ $0.recordingID == originID && $0.affectedFrames.endFrameExclusive <= canonicalPCMFrames }) else {
             throw StoreError.invalidData("Client capture discontinuity binding is invalid")
@@ -75,6 +78,7 @@ public extension RecordingStore {
 
                     let shouldAdoptTranscript = transcriptText != nil && (
                         existing.transcriptText == nil
+                            || (existing.transcriptText == replacingGeneratedText && existing.transcriptText != transcriptText)
                             || (
                                 existing.transcriptText == transcriptText
                                     && (existing.jsonPath == nil
@@ -97,12 +101,16 @@ public extension RecordingStore {
                         existing.captureDiscontinuities = discontinuities
                         if integrity.hasIssues { existing.captureIntegrity = integrity }
                         if shouldAdoptTranscript {
+                            if existing.transcriptText != transcriptText {
+                                try database.execute(sql: "DELETE FROM transcript_chunks WHERE recording_id = ?",
+                                                     arguments: [existing.id])
+                                existing.chunksIndexedAt = nil
+                            }
                             existing.transcriptText = transcriptText
                             existing.jsonPath = transcriptJSONURL?.path
                             existing.txtPath = transcriptMarkdownURL?.path
                             existing.sttModelID = sttModelID
                             existing.transcribedAt = transcribedAt
-                            existing.chunksIndexedAt = nil
                         }
                         existing.updatedAt = now
                         try existing.update(database)

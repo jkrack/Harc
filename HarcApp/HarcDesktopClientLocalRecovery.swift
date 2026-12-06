@@ -58,7 +58,7 @@ enum HarcDesktopClientLocalRecovery {
                     .lowercased().prefix(8)
             )
             do {
-                if candidate.sidecar.pendingFinalization != nil {
+                if candidate.sidecar.needsProtectedLibraryProjection {
                     // A scan can finish before the live worker publishes. Take
                     // ownership and re-read its generation before scheduling STT.
                     guard let lease = HarcDesktopCaptureLease.acquire(candidate.masterURL) else { continue }
@@ -71,11 +71,19 @@ enum HarcDesktopClientLocalRecovery {
                     let initial = try await reconcilePersistedCapture(current, store: store, currentModelID: currentModelID)
                     if initial.inserted { outcome.added += 1 } else { outcome.alreadyVisible += 1 }
                     await onLibraryChange()
-                    guard let prefs = latest.pendingFinalization else { continue }
+                    let prefs = latest.pendingFinalization
+                    guard latest.pendingSpeakerProjection == nil && (prefs != nil || latest.speakerProcessingNeedsRetry) else {
+                        guard latest.transcript != nil else { throw HarcDesktopClientError.finalizationIncomplete }
+                        outcome.transcriptReused += 1
+                        continue
+                    }
+                    let modelID = prefs.map {
+                        HarcDesktopLocalLibraryReprocessPlanner.currentModelID(diarize: $0.diarize, vad: $0.vad)
+                    } ?? currentModelID
                     let generated = try await transcribe(current)
                     try await publishFinalization(current, transcript: generated.transcript,
                         embeddings: generated.speakerEmbeddings, retrySpeakers: false, store: store,
-                        modelID: HarcDesktopLocalLibraryReprocessPlanner.currentModelID(diarize: prefs.diarize, vad: prefs.vad))
+                        modelID: modelID)
                     outcome.transcribed += 1
                     await onLibraryChange()
                     continue
@@ -122,7 +130,7 @@ enum HarcDesktopClientLocalRecovery {
                 transcript.audioPath = candidate.masterURL.path
                 let generatedArtifacts = try writeTranscript(
                     transcript,
-                    nextTo: candidate.masterURL, preservingExisting: sidecar.localFinalization != nil
+                    nextTo: candidate.masterURL
                 )
                 let completed = try await store.reconcileClientCapture(
                     originID: capture.originRecordingID,
@@ -177,15 +185,25 @@ enum HarcDesktopClientLocalRecovery {
         embeddings: [SpeakerEmbeddingRow], retrySpeakers: Bool, store: RecordingStore, modelID: String
     ) async throws {
         let pending = try HarcDesktopClientRecovery.decodeSidecar(candidate.sidecarURL)
-        guard pending.capture == candidate.sidecar.capture,
-              pending.pendingFinalization != nil,
+        let isPending = pending.pendingFinalization != nil && pending.transcript == nil
+        let isSpeakerRetry = pending.pendingFinalization == nil && pending.speakerProcessingNeedsRetry && pending.pendingSpeakerProjection == nil
+        guard pending.capture == candidate.sidecar.capture, pending.needsProtectedLibraryProjection,
+              isPending || isSpeakerRetry,
               pending.pendingFinalization == candidate.sidecar.pendingFinalization,
-              pending.transcript == nil else { throw HarcDesktopClientError.captureIdentityMismatch }
+              pending.speakerProcessingStatus == candidate.sidecar.speakerProcessingStatus,
+              pending.transcript == candidate.sidecar.transcript else { throw HarcDesktopClientError.captureIdentityMismatch }
         var transcript = transcript
         transcript.audioPath = candidate.masterURL.path
+        var previous: TranscriptWriter.GeneratedRevision?
+        if var original = pending.transcript, original.manualEditAt == nil {
+            original.audioPath = candidate.masterURL.path
+            previous = try TranscriptWriter.GeneratedRevision(original)
+        }
+        let projectSpeakers = isSpeakerRetry && !retrySpeakers
         let complete = HarcDesktopClientCaptureSidecar(
             capture: pending.capture, transcript: transcript, speakerEmbeddings: embeddings,
-            speakerProcessingStatus: retrySpeakers ? .retryNeeded : .ready, localFinalization: .completed,
+            speakerProcessingStatus: (retrySpeakers || projectSpeakers) ? .retryNeeded : .ready, localFinalization: .completed,
+            pendingSpeakerProjection: projectSpeakers ? .init(replacing: previous) : nil,
             persistedAt: pending.persistedAt, sourceLocalCanonicalID: pending.sourceLocalCanonicalID
         )
         try HarcDesktopClientFiles.replaceSidecar(complete, at: candidate.sidecarURL)
@@ -205,13 +223,36 @@ enum HarcDesktopClientLocalRecovery {
     ) async throws -> ClientCaptureLibraryResult {
         let sidecar = candidate.sidecar
         let capture = sidecar.capture
+        if sidecar.pendingSpeakerProjection != nil {
+            guard case .completed = sidecar.localFinalization, sidecar.speakerProcessingNeedsRetry,
+                  sidecar.transcript != nil else { throw HarcDesktopClientError.finalizationIncomplete }
+        }
         // A prior replacement may have reached rename but failed its barrier.
         // Reconciliation must complete it before projecting the derived result.
         if case .completed = sidecar.localFinalization {
             try DurableFileIO.synchronizeFileAndParent(at: candidate.sidecarURL)
         }
-        let artifacts = try sidecar.transcript.map {
-            try writeTranscript($0, nextTo: candidate.masterURL, preservingExisting: sidecar.localFinalization != nil)
+        var artifacts: (json: URL, markdown: URL)?
+        var replacingText: String?
+        var transcript = sidecar.transcript
+        transcript?.audioPath = candidate.masterURL.path
+        let rendered = transcript.map(persistedTranscriptText)
+        if let transcript {
+            if sidecar.needsProtectedLibraryProjection {
+                let row = try await store.fetchByWavPath(candidate.masterURL.path)
+                let existing = row?.transcriptText
+                let previous = sidecar.pendingSpeakerProjection?.replacing
+                let canReplace = existing.map { $0 == rendered || previous?.matches(text: $0) == true } ?? true
+                if canReplace, try TranscriptWriter.reconcileClientSiblings(
+                    transcript: transcript, nextTo: candidate.masterURL, replacing: previous, fillingAudioOnlyRow: existing == nil,
+                    missingMarkdown: { text in row.map { OKFProjection.markdown(for: $0, transcript: text) } }
+                ) {
+                    artifacts = siblingURLs(for: candidate.masterURL)
+                    replacingText = existing
+                }
+            } else {
+                artifacts = try writeTranscript(transcript, nextTo: candidate.masterURL)
+            }
         }
         var result = try await store.reconcileClientCapture(
             originID: capture.originRecordingID,
@@ -220,21 +261,31 @@ enum HarcDesktopClientLocalRecovery {
             masterURL: candidate.masterURL,
             startedAt: capture.captureStartedAt,
             endedAt: capture.captureEndedAt,
-            transcriptText: sidecar.transcript.map {
-                persistedTranscriptText($0)
-            },
+            transcriptText: artifacts == nil ? nil : rendered,
             transcriptJSONURL: artifacts?.json,
             transcriptMarkdownURL: artifacts?.markdown,
-            sttModelID: sidecar.transcript == nil ? nil : currentModelID,
-            transcribedAt: sidecar.transcript == nil ? nil : sidecar.persistedAt,
-            discontinuities: capture.discontinuities
+            sttModelID: artifacts == nil ? nil : currentModelID,
+            transcribedAt: artifacts == nil ? nil : sidecar.persistedAt,
+            discontinuities: capture.discontinuities,
+            replacingGeneratedText: replacingText
         )
+        // A metadata save between sibling publication and row adoption can
+        // project the previous speaker text along with the new notes. Its
+        // snapshot is serialized with the row write. Merge that last projection
+        // without disturbing a transcript edited in the meantime.
+        if let previous = sidecar.pendingSpeakerProjection?.replacing, let replacingText, let transcript,
+           replacingText != result.recording.transcriptText,
+           result.recording.transcriptText == rendered {
+            _ = try TranscriptWriter.reconcileClientSiblings(
+                transcript: transcript, nextTo: candidate.masterURL, replacing: previous
+            )
+        }
         // v0.14.9 and earlier mirrored SessionTranscript.joinedText into the
         // DB even though TranscriptWriter had produced a speaker-labeled
         // Markdown sibling. Repair only that exact untouched flat value. A
         // divergent DB transcript or a manually edited sidecar is user data
         // and must never be replaced automatically.
-        if sidecar.localFinalization == nil, let transcript = sidecar.transcript,
+        if !sidecar.needsProtectedLibraryProjection, let transcript = sidecar.transcript,
            transcript.manualEditAt == nil {
             let rendered = persistedTranscriptText(transcript)
             if rendered != transcript.joinedText,
@@ -259,6 +310,16 @@ enum HarcDesktopClientLocalRecovery {
             recording: result.recording,
             store: store
         )
+        if sidecar.pendingSpeakerProjection != nil {
+            // A failed file write or DB commit leaves the recovered result
+            // replayable. Publish readiness only after the Library is reconciled.
+            if let artifacts {
+                try DurableFileIO.synchronizeFileAndParent(at: artifacts.json)
+                try DurableFileIO.synchronizeFileAndParent(at: artifacts.markdown)
+            }
+            try HarcDesktopClientFiles.replaceSidecar(sidecar.completingSpeakerProjection(), at: candidate.sidecarURL)
+            try DurableFileIO.synchronizeFileAndParent(at: candidate.sidecarURL)
+        }
         return result
     }
 
@@ -332,11 +393,15 @@ enum HarcDesktopClientLocalRecovery {
 
     private static func writeTranscript(
         _ source: SessionTranscript,
-        nextTo masterURL: URL, preservingExisting: Bool = false
+        nextTo masterURL: URL
     ) throws -> (json: URL, markdown: URL) {
         var transcript = source
         transcript.audioPath = masterURL.path
-        try TranscriptWriter.writeSiblings(transcript: transcript, nextTo: masterURL, preservingExisting: preservingExisting)
+        try TranscriptWriter.writeSiblings(transcript: transcript, nextTo: masterURL)
+        return siblingURLs(for: masterURL)
+    }
+
+    private static func siblingURLs(for masterURL: URL) -> (json: URL, markdown: URL) {
         let stem = masterURL.deletingPathExtension().lastPathComponent
         let parent = masterURL.deletingLastPathComponent()
         return (
