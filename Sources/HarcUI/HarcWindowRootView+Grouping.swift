@@ -127,10 +127,12 @@ extension HarcWindowRootView {
 
     /// The row's secondary line: time · duration · speakers — the facts that
     /// used to masquerade as the title, demoted to context.
-    static func rowSecondaryLine(for rec: Recording) -> String {
+    static func rowSecondaryLine(for rec: Recording, locale: Locale = .current, timeZone: TimeZone = .current) -> String {
         var parts: [String] = []
 
         let fmt = DateFormatter()
+        fmt.locale = locale
+        fmt.timeZone = timeZone
         fmt.dateStyle = .none
         let duration = rec.endedAt.map { max(0, $0.timeIntervalSince(rec.startedAt)) }
         fmt.timeStyle = duration.map { $0 <= 1 } == true ? .medium : .short
