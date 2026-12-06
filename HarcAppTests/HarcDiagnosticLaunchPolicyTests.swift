@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import Harc
 
@@ -64,6 +65,40 @@ struct HarcDiagnosticLaunchPolicyTests {
             bundleIdentifier: "com.harc.Harc.UIPolishDiagnostic",
             environment: ["HARC_UI_TESTING": "1", "HARC_UI_TEST_ROOT": root]
         ) == nil)
+    }
+
+    @Test func acceptsExistingCanonicalFixtureRootOnRelaunch() throws {
+        let root = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+            .appendingPathComponent("harc-app-ui-\(UUID().uuidString)", isDirectory: true)
+        let nested = root.appendingPathComponent("complete-dark", isDirectory: true)
+        #expect(HarcDiagnosticLaunchPolicy.isIsolatedFixtureRoot(nested.path))
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        #expect(HarcDiagnosticLaunchPolicy.isIsolatedFixtureRoot(root.path))
+        #expect(HarcDiagnosticLaunchPolicy.isIsolatedFixtureRoot(nested.path))
+        #expect(HarcDiagnosticLaunchPolicy.rejectionMessage(
+            bundleIdentifier: "com.harc.Harc.UIPolishDiagnostic",
+            environment: ["HARC_UI_TESTING": "1", "HARC_UI_TEST_ROOT": nested.path]
+        ) == nil)
+    }
+
+    @Test func rejectsSymlinkedAndDanglingFixtureRoots() throws {
+        let parent = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+        let target = parent.appendingPathComponent("harc-app-ui-\(UUID().uuidString)", isDirectory: true)
+        let link = parent.appendingPathComponent("harc-app-ui-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: target) }
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        defer { try? FileManager.default.removeItem(at: link) }
+        #expect(!HarcDiagnosticLaunchPolicy.isIsolatedFixtureRoot(link.path))
+        #expect(!HarcDiagnosticLaunchPolicy.isIsolatedFixtureRoot(
+            link.appendingPathComponent("missing", isDirectory: true).path
+        ))
+        try FileManager.default.removeItem(at: target)
+        #expect(!HarcDiagnosticLaunchPolicy.isIsolatedFixtureRoot(link.path))
+        #expect(!HarcDiagnosticLaunchPolicy.isIsolatedFixtureRoot(
+            link.appendingPathComponent("missing", isDirectory: true).path
+        ))
     }
 
     @Test func leavesOtherBuildsUnchanged() {

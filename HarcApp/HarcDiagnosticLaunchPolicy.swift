@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 /// The UI-polish build must never run the ordinary app bootstrap. Check this
 /// before constructing SwiftUI state or AppDelegate, which otherwise shares
@@ -32,7 +33,7 @@ enum HarcDiagnosticLaunchPolicy {
 
     static func isIsolatedFixtureRoot(_ raw: String) -> Bool {
         let root = URL(fileURLWithPath: raw, isDirectory: true)
-            .standardizedFileURL.resolvingSymlinksInPath()
+            .standardizedFileURL
         guard raw == root.path else { return false }
         let prefix = "harc-app-ui-"
         let components = root.pathComponents
@@ -43,9 +44,36 @@ enum HarcDiagnosticLaunchPolicy {
             let directory = components[parentComponents.count]
             if directory.hasPrefix(prefix),
                UUID(uuidString: String(directory.dropFirst(prefix.count))) != nil {
-                return true
+                return hasCanonicalFilesystemPath(root)
             }
         }
         return false
+    }
+
+    private static func hasCanonicalFilesystemPath(_ root: URL) -> Bool {
+        // Foundation rewrites an existing /private/tmp URL to its /tmp alias.
+        // realpath keeps the filesystem spelling and detects redirected parents.
+        // A fresh fixture need not exist yet, so resolve its nearest existing
+        // ancestor and retain only components proved absent with lstat.
+        var ancestor = root
+        var missingComponents: [String] = []
+        while true {
+            if let resolved = realpath(ancestor.path, nil) {
+                defer { free(resolved) }
+                var canonical = URL(fileURLWithPath: String(cString: resolved), isDirectory: true)
+                for component in missingComponents.reversed() {
+                    canonical.appendPathComponent(component, isDirectory: true)
+                }
+                return canonical.path == root.path
+            }
+            guard errno == ENOENT, ancestor.path != "/" else { return false }
+            var info = stat()
+            guard lstat(ancestor.path, &info) == -1, errno == ENOENT else {
+                // In particular, a dangling symlink is not an absent component.
+                return false
+            }
+            missingComponents.append(ancestor.lastPathComponent)
+            ancestor.deleteLastPathComponent()
+        }
     }
 }

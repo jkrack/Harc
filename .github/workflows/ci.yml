@@ -364,6 +364,8 @@ jobs:
             --require-bundle HarcAppUITests \
             --require-test HarcAppTests/HarcDiagnosticLaunchPolicyTests/acceptsIsolatedHarness \
             --require-test HarcAppTests/HarcDiagnosticLaunchPolicyTests/rejectsBuildWithoutUITestSupport \
+            --require-test HarcAppTests/HarcDiagnosticLaunchPolicyTests/acceptsExistingCanonicalFixtureRootOnRelaunch \
+            --require-test HarcAppTests/HarcDiagnosticLaunchPolicyTests/rejectsSymlinkedAndDanglingFixtureRoots \
             --require-test HarcAppUITests/HarcAppUITests/testPolishedSettingsLight \
             --require-test HarcAppUITests/HarcAppUITests/testPolishedSettingsDark \
             --require-test HarcAppUITests/HarcAppUITests/testPolishedQuickThoughtsLight \

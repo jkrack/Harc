@@ -5540,7 +5540,7 @@ private extension AppDelegate {
               ProcessInfo.processInfo.environment["HARC_UI_TEST_PROJECT_REVIEW"] == "host",
               let root = uiTestRootURL,
               HarcDiagnosticLaunchPolicy.isIsolatedFixtureRoot(
-                root.standardizedFileURL.resolvingSymlinksInPath().path
+                root.path
               ) else { return }
         let metadata = try await store.libraryMetadata()
         guard metadata.writerMode == .standalone else { return }
