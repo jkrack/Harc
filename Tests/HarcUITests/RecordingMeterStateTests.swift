@@ -6,6 +6,25 @@ import Testing
 @Suite("Recording meter isolation")
 @MainActor
 struct RecordingMeterStateTests {
+    @Test("Presence follows system speech without concealing a silent microphone")
+    func presenceUsesCapturedAudio() {
+        let meters = RecordingMeterState(amplitudeHistory: [0.8], microphoneAmplitudeHistory: [0])
+        #expect(abs(meters.audioActivityLevel - 0.8) < 0.000_001)
+        #expect(meters.microphoneAmplitudeHistory == [0])
+        meters.setAmplitudeHistory([])
+        meters.setMicrophoneAmplitudeHistory([0.6])
+        #expect(abs(meters.audioActivityLevel - 0.6) < 0.000_001)
+    }
+
+    @Test("Presence clamps invalid levels without modifying stored meter evidence")
+    func presenceSanitizesLevels() {
+        let meters = RecordingMeterState(amplitudeHistory: [.nan], microphoneAmplitudeHistory: [2])
+        #expect(meters.audioActivityLevel == 1)
+        #expect(meters.amplitudeHistory.last?.isNaN == true)
+        meters.setMicrophoneAmplitudeHistory([-.infinity])
+        #expect(meters.audioActivityLevel == 0)
+    }
+
     @Test("meter pulses do not publish broad Library bridge changes")
     func meterUpdatesStayNarrow() {
         let bridge = HarcAppBridge(recordingState: RecordingState(), trayState: PostStopTrayState())
