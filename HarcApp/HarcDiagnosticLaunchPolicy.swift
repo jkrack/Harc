@@ -23,18 +23,29 @@ enum HarcDiagnosticLaunchPolicy {
         }
         if let raw = environment["HARC_UI_TEST_ROOT"],
            !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let root = URL(fileURLWithPath: raw, isDirectory: true)
-                .standardizedFileURL.resolvingSymlinksInPath()
-            let prefix = "harc-app-ui-"
-            let components = root.pathComponents
-            guard raw == root.path,
-                  components.count >= 4,
-                  Array(components.prefix(3)) == ["/", "private", "tmp"],
-                  components[3].hasPrefix(prefix),
-                  UUID(uuidString: String(components[3].dropFirst(prefix.count))) != nil else {
-                return "Harc UI diagnostic refused to start: HARC_UI_TEST_ROOT must be a canonical /private/tmp/harc-app-ui-<UUID> test path."
+            guard isIsolatedFixtureRoot(raw) else {
+                return "Harc UI diagnostic refused to start: HARC_UI_TEST_ROOT must be a canonical UUID-scoped path under /private/tmp or the approved SSD UI-test fixtures directory."
             }
         }
         return nil
+    }
+
+    static func isIsolatedFixtureRoot(_ raw: String) -> Bool {
+        let root = URL(fileURLWithPath: raw, isDirectory: true)
+            .standardizedFileURL.resolvingSymlinksInPath()
+        guard raw == root.path else { return false }
+        let prefix = "harc-app-ui-"
+        let components = root.pathComponents
+        for parent in ["/private/tmp", "/Volumes/MacMiniSDD/HarcBuilds/UITestFixtures"] {
+            let parentComponents = URL(fileURLWithPath: parent).pathComponents
+            guard components.count > parentComponents.count,
+                  Array(components.prefix(parentComponents.count)) == parentComponents else { continue }
+            let directory = components[parentComponents.count]
+            if directory.hasPrefix(prefix),
+               UUID(uuidString: String(directory.dropFirst(prefix.count))) != nil {
+                return true
+            }
+        }
+        return false
     }
 }

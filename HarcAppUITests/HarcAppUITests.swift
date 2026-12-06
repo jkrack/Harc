@@ -15,11 +15,33 @@ final class HarcAppUITests: XCTestCase {
         // enumeration resolves /tmp, so mixing aliases makes legacy ingestion
         // treat the same fixture WAV as a second recording after relaunch.
         // Never point synthetic fixtures at the user's normal Library.
-        rootURL = URL(fileURLWithPath: "/private/tmp/harc-app-ui-\(UUID().uuidString)", isDirectory: true)
+        let ssdParent = "/Volumes/MacMiniSDD/HarcBuilds/UITestFixtures"
+        let parentPath = ProcessInfo.processInfo.environment["HARC_UI_TEST_FIXTURE_PARENT"] ?? "/private/tmp"
+        guard ["/private/tmp", ssdParent].contains(parentPath) else {
+            throw NSError(domain: "HarcUITestIsolation", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "Unsupported UI-test fixture parent."])
+        }
+        if parentPath == ssdParent {
+            let volume = URL(fileURLWithPath: "/Volumes/MacMiniSDD")
+            guard try volume.resourceValues(forKeys: [.volumeURLKey]).volume?.path == volume.path else {
+                throw NSError(domain: "HarcUITestIsolation", code: 2,
+                              userInfo: [NSLocalizedDescriptionKey: "The UI-test SSD must be mounted."])
+            }
+        }
+        let parent = URL(fileURLWithPath: parentPath, isDirectory: true)
+            .standardizedFileURL.resolvingSymlinksInPath()
+        guard parent.path == parentPath else {
+            throw NSError(domain: "HarcUITestIsolation", code: 3,
+                          userInfo: [NSLocalizedDescriptionKey: "UI-test fixture paths must be canonical."])
+        }
+        rootURL = parent.appendingPathComponent("harc-app-ui-\(UUID().uuidString)", isDirectory: true)
+        let temporary = rootURL.appendingPathComponent("Temporary", isDirectory: true)
+        try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
 
         app = XCUIApplication()
         app.launchEnvironment["HARC_UI_TESTING"] = "1"
         app.launchEnvironment["HARC_UI_TEST_ROOT"] = rootURL.path
+        app.launchEnvironment["TMPDIR"] = temporary.path
         app.launchEnvironment["HARC_UI_TEST_SEED_LIBRARY"] = "1"
         app.launchEnvironment["HARC_UI_TEST_OPEN_LIBRARY"] = "1"
     }

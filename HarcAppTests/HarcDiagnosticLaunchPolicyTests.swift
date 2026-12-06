@@ -43,6 +43,10 @@ struct HarcDiagnosticLaunchPolicyTests {
         "/private/tmp/harc-app-ui-invalid",
         "/tmp/harc-app-ui-00000000-0000-0000-0000-000000000001",
         "/private/tmp/harc-app-ui-00000000-0000-0000-0000-000000000001/../../Library",
+        "/Volumes/MacMiniSDD/HarcBuilds/UITestFixtures",
+        "/Volumes/MacMiniSDD/HarcBuilds/UITestFixtures/harc-app-ui-invalid",
+        "/Volumes/MacMiniSDD/Recordings/harc-app-ui-00000000-0000-0000-0000-000000000001",
+        "/Volumes/MacMiniSDD/HarcBuilds/UITestFixtures/harc-app-ui-00000000-0000-0000-0000-000000000001/../../Library",
     ])
     func rejectsUnsafeExplicitRoots(root: String) {
         #expect(HarcDiagnosticLaunchPolicy.rejectionMessage(
@@ -51,11 +55,14 @@ struct HarcDiagnosticLaunchPolicyTests {
         ) != nil)
     }
 
-    @Test func acceptsCanonicalNestedFixtureRoot() {
+    @Test(arguments: [
+        "/private/tmp/harc-app-ui-00000000-0000-0000-0000-000000000001/complete-dark",
+        "/Volumes/MacMiniSDD/HarcBuilds/UITestFixtures/harc-app-ui-00000000-0000-0000-0000-000000000001/complete-dark",
+    ])
+    func acceptsCanonicalNestedFixtureRoot(root: String) {
         #expect(HarcDiagnosticLaunchPolicy.rejectionMessage(
             bundleIdentifier: "com.harc.Harc.UIPolishDiagnostic",
-            environment: ["HARC_UI_TESTING": "1", "HARC_UI_TEST_ROOT":
-                "/private/tmp/harc-app-ui-00000000-0000-0000-0000-000000000001/complete-dark"]
+            environment: ["HARC_UI_TESTING": "1", "HARC_UI_TEST_ROOT": root]
         ) == nil)
     }
 

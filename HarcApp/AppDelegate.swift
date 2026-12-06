@@ -5539,7 +5539,9 @@ private extension AppDelegate {
         guard isUITesting,
               ProcessInfo.processInfo.environment["HARC_UI_TEST_PROJECT_REVIEW"] == "host",
               let root = uiTestRootURL,
-              root.standardizedFileURL.path.hasPrefix("/tmp/harc-app-ui-") else { return }
+              HarcDiagnosticLaunchPolicy.isIsolatedFixtureRoot(
+                root.standardizedFileURL.resolvingSymlinksInPath().path
+              ) else { return }
         let metadata = try await store.libraryMetadata()
         guard metadata.writerMode == .standalone else { return }
         let project = try await store.createKnowledgeProject(name: "Customer renewal")
