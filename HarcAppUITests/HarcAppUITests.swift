@@ -547,9 +547,10 @@ final class HarcAppUITests: XCTestCase {
             before.lifetime = .deleteOnSuccess
             add(before)
             // The accessibility frame spans the entire row, including blank
-            // space. Press the visible leading chevron, not the row midpoint.
+            // space and workspace padding. The captured glyph is 26 points
+            // inside that frame; press it instead of the row midpoint/margin.
             disclosure.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
-                .withOffset(CGVector(dx: 12, dy: 0)).click()
+                .withOffset(CGVector(dx: 26, dy: 0)).click()
         }
         let expanded = XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "value == 1"), object: disclosure
