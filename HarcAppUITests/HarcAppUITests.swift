@@ -282,6 +282,7 @@ final class HarcAppUITests: XCTestCase {
             XCTAssertTrue(row.waitForExistence(timeout: 60), app.debugDescription)
             row.click()
             if ["complete", "integrity", "origins"].contains(state) {
+                revealRecordingInsights()
                 XCTAssertTrue(staticText(containing: "Talk time").waitForExistence(timeout: 20), app.debugDescription)
                 XCTAssertTrue(app.descendants(matching: .any)["harc.player.waveform.ready"].waitForExistence(timeout: 60), app.debugDescription)
             }
@@ -524,6 +525,7 @@ final class HarcAppUITests: XCTestCase {
             XCTAssertTrue(recording.waitForExistence(timeout: 8), app.debugDescription)
             recording.click()
             XCTAssertTrue(app.searchFields["harc.library.search"].waitForExistence(timeout: 4))
+            revealRecordingInsights()
             XCTAssertTrue(staticText(containing: "Talk time").waitForExistence(timeout: 4), app.debugDescription)
             XCTAssertTrue(staticText(containing: "Action items").waitForExistence(timeout: 4), app.debugDescription)
             let screenshot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
@@ -532,6 +534,22 @@ final class HarcAppUITests: XCTestCase {
             add(screenshot)
             app.terminate()
         }
+    }
+
+    private func revealRecordingInsights(file: StaticString = #filePath, line: UInt = #line) {
+        // Compact layouts keep secondary content behind this user-facing
+        // disclosure. Wide layouts already show the same insight cards.
+        let disclosure = app.disclosureTriangles["harc.recording.insights"]
+        guard disclosure.waitForExistence(timeout: 4) else { return }
+        if NSPredicate(format: "value == 0").evaluate(with: disclosure) {
+            disclosure.click()
+        }
+        let expanded = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == 1"), object: disclosure
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [expanded], timeout: 4), .completed,
+                       "Compact recording insights must expand before checking their content",
+                       file: file, line: line)
     }
 
     func testLibrarySearchFindsRecordingByTitleAndTranscript() throws {
