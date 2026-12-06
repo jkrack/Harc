@@ -17,19 +17,14 @@ public struct TranscriptionSettingsView: View {
     public var body: some View {
         Group {
             Section {
-                Toggle("Transcribe speakers (diarization)", isOn: $prefs.diarize)
-                    .tint(Color.accentColor)
-                Toggle("Voice-activity detection", isOn: $prefs.vadEnabled)
-                    .tint(Color.accentColor)
+                Toggle(isOn: $prefs.diarize) {
+                    SettingsControlLabel("Transcribe speakers (diarization)", detail: "Label different voices in the transcript.")
+                }
+                Toggle(isOn: $prefs.vadEnabled) {
+                    SettingsControlLabel("Voice-activity detection", detail: "Skip silent regions during transcription. Turn off if speech is being clipped.")
+                }
             } header: {
                 Text("Speech")
-            } footer: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Speakers adds per-speaker segments to transcripts — worth keeping on for meetings, since it's what lets a downstream LLM tell participants apart.")
-                    Text("Voice-activity detection skips silent regions before transcription. Faster and quieter on battery; disable if you suspect a word is being clipped.")
-                }
-                .font(.harcLabel)
-                .foregroundStyle(Color.secondary)
             }
 
             Section {

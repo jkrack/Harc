@@ -25,10 +25,10 @@ public struct GeneralSettingsView: View {
                     launchAtLogin = SMAppService.mainApp.status == .enabled
                 }
         } header: {
-            Text("General")
+            Text("Appearance & startup")
         } footer: {
-            Text("Host, Client, pairing, recovery, and connection diagnostics are in Devices & Sync.")
-                .font(.harcLabel)
+            Text("Manage pairing and connection settings in Devices & Sync.")
+                .font(.harcCaption)
                 .foregroundStyle(.secondary)
         }
     }

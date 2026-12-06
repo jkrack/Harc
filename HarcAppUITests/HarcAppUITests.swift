@@ -15,11 +15,36 @@ final class HarcAppUITests: XCTestCase {
         // enumeration resolves /tmp, so mixing aliases makes legacy ingestion
         // treat the same fixture WAV as a second recording after relaunch.
         // Never point synthetic fixtures at the user's normal Library.
-        rootURL = URL(fileURLWithPath: "/private/tmp/harc-app-ui-\(UUID().uuidString)", isDirectory: true)
+        let ssdParent = "/Volumes/MacMiniSDD/HarcBuilds/UITestFixtures"
+        let parentPath = ProcessInfo.processInfo.environment["HARC_UI_TEST_FIXTURE_PARENT"] ?? "/private/tmp"
+        guard ["/private/tmp", ssdParent].contains(parentPath) else {
+            throw NSError(domain: "HarcUITestIsolation", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "Unsupported UI-test fixture parent."])
+        }
+        if parentPath == ssdParent {
+            let volume = URL(fileURLWithPath: "/Volumes/MacMiniSDD")
+            guard try volume.resourceValues(forKeys: [.volumeURLKey]).volume?.path == volume.path else {
+                throw NSError(domain: "HarcUITestIsolation", code: 2,
+                              userInfo: [NSLocalizedDescriptionKey: "The UI-test SSD must be mounted."])
+            }
+        }
+        let parent = URL(fileURLWithPath: parentPath, isDirectory: true)
+        guard parent.path == parentPath else {
+            throw NSError(domain: "HarcUITestIsolation", code: 3,
+                          userInfo: [NSLocalizedDescriptionKey: "UI-test fixture paths must be canonical."])
+        }
+        rootURL = parent.appendingPathComponent("harc-app-ui-\(UUID().uuidString)", isDirectory: true)
+        // Foundation standardizes/resolves the existing /private/tmp to /tmp. Keep
+        // the approved spelling here; the target's launch guard uses realpath
+        // to reject filesystem redirection before it creates any fixtures.
+        // Xcode's UI runner is sandboxed read-only outside its container.
+        // The guarded target creates its own UUID-scoped fixtures; do not
+        // make the runner write the shared temporary or SSD directory.
 
         app = XCUIApplication()
         app.launchEnvironment["HARC_UI_TESTING"] = "1"
         app.launchEnvironment["HARC_UI_TEST_ROOT"] = rootURL.path
+        app.launchEnvironment["TMPDIR"] = parent.path
         app.launchEnvironment["HARC_UI_TEST_SEED_LIBRARY"] = "1"
         app.launchEnvironment["HARC_UI_TEST_OPEN_LIBRARY"] = "1"
     }
@@ -257,6 +282,7 @@ final class HarcAppUITests: XCTestCase {
             XCTAssertTrue(row.waitForExistence(timeout: 60), app.debugDescription)
             row.click()
             if ["complete", "integrity", "origins"].contains(state) {
+                revealRecordingInsights()
                 XCTAssertTrue(staticText(containing: "Talk time").waitForExistence(timeout: 20), app.debugDescription)
                 XCTAssertTrue(app.descendants(matching: .any)["harc.player.waveform.ready"].waitForExistence(timeout: 60), app.debugDescription)
             }
@@ -323,6 +349,14 @@ final class HarcAppUITests: XCTestCase {
         row.click()
         let waveform = app.descendants(matching: .any)["harc.player.waveform.ready"]
         XCTAssertTrue(waveform.waitForExistence(timeout: 60))
+        let compactHeight = waveform.frame.height
+        XCTAssertLessThan(compactHeight, 100, "Playback should leave room for reading by default")
+        let expand = app.buttons["harc.player.expand"]
+        expand.click()
+        XCTAssertTrue(app.buttons["Collapse waveform"].waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(waveform.frame.height, compactHeight)
+        expand.click()
+        XCTAssertTrue(app.buttons["Expand waveform"].waitForExistence(timeout: 5))
         // The macOS waveform AX node is an adjustable Other without a textual
         // value. Read the visible, named elapsed control for every seek surface.
         let elapsed = app.staticTexts["harc.player.elapsed"]
@@ -387,6 +421,25 @@ final class HarcAppUITests: XCTestCase {
         XCTAssertEqual(playPause.label, "Play recording")
         let screenshot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
         screenshot.name = "Playback controls after transcript seek"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+
+    func testInspectorKeepsTranscriptReadable() throws {
+        app.launchEnvironment["HARC_UI_TEST_LIBRARY_STATE"] = "complete"
+        app.launch()
+        let row = app.staticTexts.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@", "harc.library.recording.")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 60))
+        row.click()
+        XCTAssertTrue(app.descendants(matching: .any)["harc.player.waveform.ready"].waitForExistence(timeout: 60))
+        app.buttons["Inspector"].click()
+        let editor = app.textViews["harc.transcript.editor"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        let readable = NSPredicate { _, _ in editor.frame.height >= 180 }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: readable, object: editor)], timeout: 10), .completed)
+        let screenshot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        screenshot.name = "Compact player and transcript with Inspector"
         screenshot.lifetime = .keepAlways
         add(screenshot)
     }
@@ -472,6 +525,7 @@ final class HarcAppUITests: XCTestCase {
             XCTAssertTrue(recording.waitForExistence(timeout: 8), app.debugDescription)
             recording.click()
             XCTAssertTrue(app.searchFields["harc.library.search"].waitForExistence(timeout: 4))
+            revealRecordingInsights()
             XCTAssertTrue(staticText(containing: "Talk time").waitForExistence(timeout: 4), app.debugDescription)
             XCTAssertTrue(staticText(containing: "Action items").waitForExistence(timeout: 4), app.debugDescription)
             let screenshot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
@@ -480,6 +534,30 @@ final class HarcAppUITests: XCTestCase {
             add(screenshot)
             app.terminate()
         }
+    }
+
+    private func revealRecordingInsights(file: StaticString = #filePath, line: UInt = #line) {
+        // Compact layouts keep secondary content behind this user-facing
+        // disclosure. Wide layouts already show the same insight cards.
+        let disclosure = app.disclosureTriangles["harc.recording.insights"]
+        guard disclosure.waitForExistence(timeout: 4) else { return }
+        if NSPredicate(format: "value == 0").evaluate(with: disclosure) {
+            let before = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+            before.name = "Compact insights before expansion"
+            before.lifetime = .deleteOnSuccess
+            add(before)
+            // The accessibility frame spans the entire row, including blank
+            // space and workspace padding. The captured glyph is 26 points
+            // inside that frame; press it instead of the row midpoint/margin.
+            disclosure.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+                .withOffset(CGVector(dx: 26, dy: 0)).click()
+        }
+        let expanded = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == 1"), object: disclosure
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [expanded], timeout: 4), .completed,
+                       "Compact recording insights must expand before checking their content",
+                       file: file, line: line)
     }
 
     func testLibrarySearchFindsRecordingByTitleAndTranscript() throws {
@@ -513,6 +591,91 @@ final class HarcAppUITests: XCTestCase {
         XCTAssertTrue(app.windows["Harc Settings"].waitForExistence(timeout: 6) || app.windows["Settings"].waitForExistence(timeout: 6) || app.windows["General"].waitForExistence(timeout: 6))
         XCTAssertTrue(app.staticTexts["General"].waitForExistence(timeout: 4))
         XCTAssertTrue(app.staticTexts["Appearance"].waitForExistence(timeout: 4))
+    }
+
+    func testPolishedSettingsLight() throws { try verifyPolishedSettings(appearance: "light") }
+    func testPolishedSettingsDark() throws { try verifyPolishedSettings(appearance: "dark") }
+
+    private func verifyPolishedSettings(appearance: String) throws {
+        app.launchEnvironment["HARC_UI_TEST_APPEARANCE"] = appearance
+        launchFixtureLibrary()
+        app.typeKey(",", modifierFlags: .command)
+        let window = app.windows.containing(.staticText, identifier: "harc.settings.heading").firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 10), app.debugDescription)
+        for pane in ["General", "Devices & Sync", "Recording", "Transcription", "Dictation", "Writing Tools", "AI Models", "Agents", "About"] {
+            let row = window.outlines.staticTexts[pane]
+            XCTAssertTrue(row.waitForExistence(timeout: 5), app.debugDescription)
+            row.click()
+            let heading = window.staticTexts["harc.settings.heading"]
+            let selected = NSPredicate { _, _ in heading.label == pane || heading.value as? String == pane }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: selected, object: heading)], timeout: 5), .completed)
+            if ["General", "Devices & Sync", "Dictation"].contains(pane) {
+                app.activate()
+                let shot = XCTAttachment(screenshot: window.screenshot())
+                shot.name = "polished-settings-\(pane)-\(appearance)"
+                shot.lifetime = .keepAlways
+                add(shot)
+                if pane == "Dictation" {
+                    window.scrollViews.containing(.button, identifier: "Manage Modes and Vocabulary").firstMatch.swipeUp()
+                    let lower = XCTAttachment(screenshot: window.screenshot())
+                    lower.name = "polished-settings-Dictation-lower-\(appearance)"
+                    lower.lifetime = .keepAlways
+                    add(lower)
+                }
+            }
+        }
+        let search = window.searchFields.firstMatch
+        search.click()
+        search.typeText("vocabulary")
+        let vocabulary = window.outlines.staticTexts["Vocabulary"]
+        XCTAssertTrue(vocabulary.waitForExistence(timeout: 5))
+        vocabulary.click()
+        XCTAssertTrue(window.buttons["Add"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(window.staticTexts["Vocabulary"].exists)
+    }
+
+    func testPolishedQuickThoughtsLight() throws { try verifyPolishedQuickThoughts(appearance: "light") }
+    func testPolishedQuickThoughtsDark() throws { try verifyPolishedQuickThoughts(appearance: "dark") }
+
+    private func verifyPolishedQuickThoughts(appearance: String) throws {
+        app.launchEnvironment["HARC_UI_TEST_APPEARANCE"] = appearance
+        launchFixtureLibrary()
+        app.buttons["libraryQuickThoughts"].click()
+        let body = app.textViews["harc.thought.body"]
+        XCTAssertTrue(body.waitForExistence(timeout: 10))
+        let title = app.textFields["harc.thought.title"]
+        title.click()
+        title.typeText("Planning note")
+        body.click()
+        body.typeText("Review the renewal plan before Friday.")
+        XCTAssertEqual(body.value as? String, "Review the renewal plan before Friday.")
+        XCTAssertTrue(app.buttons["harc.thought.speak"].exists)
+        app.buttons["harc.thought.new"].click()
+        title.click()
+        title.typeText("New idea")
+        body.click()
+        body.typeText("Use a shorter agenda for the next planning meeting.")
+        app.activate()
+        let shot = XCTAttachment(screenshot: app.sheets.firstMatch.screenshot())
+        shot.name = "polished-quick-thoughts-\(appearance)"
+        shot.lifetime = .keepAlways
+        add(shot)
+        let previous = app.outlines.staticTexts["Planning note"]
+        XCTAssertTrue(previous.waitForExistence(timeout: 5))
+        previous.click()
+        XCTAssertEqual(body.value as? String, "Review the renewal plan before Friday.")
+        app.buttons["harc.thought.done"].click()
+        XCTAssertTrue(body.waitForNonExistence(timeout: 5))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.buttons["libraryQuickThoughts"].waitForExistence(timeout: 30))
+        app.buttons["libraryQuickThoughts"].click()
+        XCTAssertTrue(body.waitForExistence(timeout: 10))
+        XCTAssertEqual(title.value as? String, "New idea")
+        XCTAssertEqual(body.value as? String, "Use a shorter agenda for the next planning meeting.")
+        previous.click()
+        XCTAssertEqual(body.value as? String, "Review the renewal plan before Friday.")
+        app.buttons["harc.thought.done"].click()
     }
 
     func testSettingsCanOpenAfterLibraryIsClosedAndReopened() throws {

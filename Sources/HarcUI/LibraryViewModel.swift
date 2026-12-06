@@ -50,7 +50,7 @@ public final class LibraryViewModel: ObservableObject {
     private func knownOriginDeviceLabel(for deviceID: DeviceID) -> String? {
         guard let label = originDeviceLabels[deviceID]?.trimmingCharacters(in: .whitespacesAndNewlines),
               !label.isEmpty else { return nil }
-        return label
+        return LibraryRecordingPresentation.deviceName(label)
     }
 
     public func originLabel(for recording: Recording) -> String {

@@ -308,6 +308,7 @@ jobs:
             -clonedSourcePackagesDirPath .ci-cache/macos/SourcePackages \
             CODE_SIGN_IDENTITY="-" \
             CODE_SIGNING_REQUIRED=NO \
+            HARC_MAC_DIAGNOSTIC_SUFFIX=.UIPolishDiagnostic \
             HARC_BUILD_SHA="$(git rev-parse HEAD)" \
             build-for-testing 2>&1 | tee build/validation/macos-build.log
 
@@ -334,6 +335,7 @@ jobs:
             -resultBundlePath build/validation/macos-tests.xcresult \
             CODE_SIGN_IDENTITY="-" \
             CODE_SIGNING_REQUIRED=NO \
+            HARC_MAC_DIAGNOSTIC_SUFFIX=.UIPolishDiagnostic \
             HARC_BUILD_SHA="$(git rev-parse HEAD)" \
             test-without-building 2>&1 | tee build/validation/macos-tests.log
 
@@ -360,6 +362,15 @@ jobs:
             --tests build/validation/macos-test-tree.json \
             --require-bundle HarcAppTests \
             --require-bundle HarcAppUITests \
+            --require-test HarcAppTests/HarcDiagnosticLaunchPolicyTests/acceptsIsolatedHarness \
+            --require-test HarcAppTests/HarcDiagnosticLaunchPolicyTests/rejectsBuildWithoutUITestSupport \
+            --require-test HarcAppTests/HarcDiagnosticLaunchPolicyTests/acceptsExistingCanonicalFixtureRootOnRelaunch \
+            --require-test HarcAppTests/HarcDiagnosticLaunchPolicyTests/rejectsSymlinkedAndDanglingFixtureRoots \
+            --require-test HarcAppUITests/HarcAppUITests/testPolishedSettingsLight \
+            --require-test HarcAppUITests/HarcAppUITests/testPolishedSettingsDark \
+            --require-test HarcAppUITests/HarcAppUITests/testPolishedQuickThoughtsLight \
+            --require-test HarcAppUITests/HarcAppUITests/testPolishedQuickThoughtsDark \
+            --require-test HarcAppUITests/HarcAppUITests/testInspectorKeepsTranscriptReadable \
             --require-test HarcAppTests/HarcPreRollCaptureIsolationTests/syntheticTestsStopPreRollEvenWhenPreparing \
             --require-test HarcAppTests/HarcPreRollCaptureIsolationTests/productionPreparationPreservesPreRoll \
             --require-test HarcAppTests/HarcPreRollCaptureIsolationTests/productionIdleAllowsEligiblePreRoll \

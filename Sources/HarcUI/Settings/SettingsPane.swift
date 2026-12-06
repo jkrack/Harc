@@ -42,6 +42,20 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable
         case .about: return "info.circle"
         }
     }
+
+    var summary: String {
+        switch self {
+        case .general: return "Appearance and startup."
+        case .hostSync: return "Choose this Mac’s role and manage trusted connections."
+        case .recording: return "Capture controls, recording destinations, and what happens when you stop."
+        case .transcription: return "Choose how audio becomes a transcript and keep the Library searchable."
+        case .dictation: return "Choose how dictation starts, delivers text, and keeps local history."
+        case .modes: return "Manage writing modes, app rules, and vocabulary."
+        case .ai: return "Manage models and automatic summaries on this Mac."
+        case .agents: return "Connect tools to your Harc Library with local MCP access."
+        case .about: return "Version, updates, storage, and permissions."
+        }
+    }
 }
 
 // MARK: - Search
@@ -87,6 +101,8 @@ enum SettingsSearchIndex {
               keywords: ["recover", "retry", "archive", "outbox", "missing recordings", "transfer"]),
         .init(pane: .hostSync, label: "Developer Log",
               keywords: ["diagnostic", "debug", "grpc", "error", "troubleshoot", "copy log"]),
+        .init(pane: .hostSync, label: "Advanced repair tools",
+              keywords: ["repair", "receipts", "verify", "moved library", "rebind"]),
         .init(pane: .hostSync, label: "Harc Remote",
               keywords: ["relay", "vpn", "other networks", "cloudflare", "tunnel"]),
 

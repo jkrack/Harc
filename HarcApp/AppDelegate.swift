@@ -776,8 +776,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
 
         // Dictation clips are disposable — sweep orphans left by a crash
         // mid-dictation. Never routed into the recording recovery inbox.
-        Task.detached(priority: .utility) {
-            _ = DictationCacheCleaner.cleanOrphans()
+        if !isUITesting {
+            Task.detached(priority: .utility) {
+                _ = DictationCacheCleaner.cleanOrphans()
+            }
         }
 
         notificationPresenter.registerCategory()
@@ -3810,8 +3812,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
         let window = NSWindow(contentViewController: NSHostingController(rootView: root))
         window.title = "Harc Settings"
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-        window.setContentSize(NSSize(width: 760, height: 720))
-        window.minSize = NSSize(width: 640, height: 560)
+        window.setContentSize(NSSize(width: 820, height: 720))
+        window.minSize = NSSize(width: 820, height: 560)
         window.isReleasedWhenClosed = false
         positionSettingsWindow(window)
 
@@ -5537,7 +5539,9 @@ private extension AppDelegate {
         guard isUITesting,
               ProcessInfo.processInfo.environment["HARC_UI_TEST_PROJECT_REVIEW"] == "host",
               let root = uiTestRootURL,
-              root.standardizedFileURL.path.hasPrefix("/tmp/harc-app-ui-") else { return }
+              HarcDiagnosticLaunchPolicy.isIsolatedFixtureRoot(
+                root.path
+              ) else { return }
         let metadata = try await store.libraryMetadata()
         guard metadata.writerMode == .standalone else { return }
         let project = try await store.createKnowledgeProject(name: "Customer renewal")

@@ -15,14 +15,21 @@ public struct WaveformPlayerView: View {
     let tint: Color
     let speakerSegments: [SpeakerSegment]
     let speakerColors: [Int: Color]
+    let showsElapsed: Bool
 
     // Owned externally when the caller needs to drive it (the detail pane's
     // ⌘-click-to-seek and playback word highlight); self-owned otherwise.
     @ObservedObject var model: WaveformPlayerModel
 
-    @StateObject private var fallbackModel = WaveformPlayerModel()
     @State private var showsSpeakerTimeline = false
+    @State private var isExpanded = false
+    @State private var loadAttempt = 0
     @GestureState private var scrubTime: Double?
+
+    private struct LoadRequest: Hashable {
+        let url: URL?
+        let attempt: Int
+    }
 
     private var displayedTime: Double { scrubTime ?? model.currentTime }
 
@@ -32,13 +39,15 @@ public struct WaveformPlayerView: View {
         tint: Color = HarcTideStyle.ocean,
         speakerSegments: [SpeakerSegment] = [],
         speakerColors: [Int: Color] = [:],
-        model: WaveformPlayerModel? = nil
+        model: WaveformPlayerModel? = nil,
+        showsElapsed: Bool = true
     ) {
         self.envelope = envelope
         self.audioURL = audioURL
         self.tint = tint
         self.speakerSegments = speakerSegments
         self.speakerColors = speakerColors
+        self.showsElapsed = showsElapsed
         if let model {
             self._model = ObservedObject(wrappedValue: model)
         } else {
@@ -50,43 +59,57 @@ public struct WaveformPlayerView: View {
 
     public var body: some View {
         VStack(spacing: HarcSpacing.sm) {
-            if !hasLevels && !showsSpeakerTimeline {
-                HStack(spacing: HarcSpacing.md) {
-                    if model.duration > 0 { playButton }
-                    Text(model.duration <= 0 ? "No playable audio was saved"
-                         : model.duration < 1 ? "Less than a second of audio"
-                         : model.duration <= 1 ? "1 second of audio" : "Audio ready to play")
+            switch model.audioState {
+            case .idle, .loading:
+                HStack(spacing: HarcSpacing.sm) {
+                    if audioURL != nil { ProgressView().controlSize(.small) }
+                    Text(audioURL == nil ? "No audio available" : "Loading audio…")
                         .font(.harcCaption)
                         .foregroundStyle(.secondary)
-                    Spacer(minLength: 0)
-                    if model.duration > 1 {
-                        Text(formatTime(model.duration)).font(.harcMono)
+                    Spacer()
+                }
+                .accessibilityIdentifier(audioURL == nil ? "harc.player.empty" : "harc.player.loading")
+            case .unavailable, .failed:
+                HStack(spacing: HarcSpacing.sm) {
+                    Image(systemName: "exclamationmark.circle")
+                    Text(model.audioState == .unavailable ? "Audio file unavailable" : "Couldn’t open this audio")
+                        .font(.harcCaption)
+                    Spacer()
+                    if audioURL != nil {
+                        Button("Retry") { loadAttempt += 1 }
+                            .accessibilityIdentifier("harc.player.retry")
                     }
                 }
-            } else {
-                Group {
-                    if showsSpeakerTimeline {
-                        speakerTimeline
-                    } else if hasLevels {
-                        waveform
-                    } else {
-                        Text("No audio levels for this recording")
-                            .font(.harcCaption)
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("harc.player.unavailable")
+            case .ready:
+                if hasLevels || showsSpeakerTimeline {
+                    Group {
+                        if showsSpeakerTimeline {
+                            speakerTimeline
+                        } else {
+                            waveform
+                        }
                     }
+                    .frame(height: isExpanded ? HarcLibraryStyle.expandedWaveformHeight : HarcLibraryStyle.waveformHeight)
                 }
-                .frame(height: hasLevels || showsSpeakerTimeline ? 150 : 72) // token-exempt: Tide's primary data plot.
                 if !speakerSegments.isEmpty {
                     speakerLane
                         .frame(height: 24) // token-exempt: generous speaker-strip seek target.
                 }
-                if hasLevels || !speakerSegments.isEmpty {
-                    HStack(spacing: 4) {
-                        playButton
+                HStack(spacing: HarcSpacing.sm) {
+                    playButton
+                    if showsElapsed {
                         Text(formatRange(current: displayedTime, total: model.duration))
                             .accessibilityIdentifier("harc.player.elapsed")
-                        Spacer()
+                    }
+                    if !hasLevels, speakerSegments.isEmpty {
+                        Text(model.duration < 1 ? "Less than a second of audio"
+                             : model.duration <= 1 ? "1 second of audio" : "Audio ready to play")
+                            .font(.harcCaption)
+                    }
+                    Spacer()
+                    if hasLevels || !speakerSegments.isEmpty {
                         modeButton("Energy", selected: !showsSpeakerTimeline) {
                             showsSpeakerTimeline = false
                         }
@@ -95,20 +118,31 @@ public struct WaveformPlayerView: View {
                                 showsSpeakerTimeline = true
                             }
                         }
+                        Button {
+                            isExpanded.toggle()
+                        } label: {
+                            Image(systemName: isExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                        }
+                        .buttonStyle(.borderless)
+                        .help(isExpanded ? "Collapse waveform" : "Expand waveform")
+                        .accessibilityLabel(isExpanded ? "Collapse waveform" : "Expand waveform")
+                        .accessibilityIdentifier("harc.player.expand")
                     }
-                    .font(.harcMono)
-                    .foregroundStyle(.secondary)
                 }
+                .font(.harcMono)
+                .foregroundStyle(.secondary)
             }
         }
-        .padding(.horizontal, HarcSpacing.lg)
+        .padding(.horizontal, HarcSpacing.md)
         .padding(.vertical, HarcSpacing.md)
-        .background(hasLevels ? HarcTideStyle.plotFill : HarcTideStyle.cardFill, in: RoundedRectangle(cornerRadius: HarcTideStyle.plotRadius))
+        .background(HarcLibraryStyle.surface, in: RoundedRectangle(cornerRadius: HarcLibraryStyle.cardRadius))
         .overlay {
-            RoundedRectangle(cornerRadius: HarcTideStyle.plotRadius)
-                .strokeBorder(HarcTideStyle.cardBorder, lineWidth: 1)
+            RoundedRectangle(cornerRadius: HarcLibraryStyle.cardRadius)
+                .strokeBorder(HarcLibraryStyle.border, lineWidth: 1)
         }
-        .task(id: audioURL) {
+        .task(id: LoadRequest(url: audioURL, attempt: loadAttempt)) {
+            showsSpeakerTimeline = false
+            isExpanded = false
             guard let audioURL else {
                 await model.unload()
                 return
@@ -135,16 +169,16 @@ public struct WaveformPlayerView: View {
             Label(model.isPlaying ? "Pause" : "Play",
                   systemImage: model.isPlaying ? "pause.fill" : "play.fill")
                 .font(.harcLabel.weight(.semibold))
-                .foregroundStyle(HarcTideStyle.onAccent)
+                .foregroundStyle(.white)
                 .padding(.horizontal, HarcSpacing.md)
                 .frame(height: 32) // token-exempt: compact, labeled playback control.
-                .background(Capsule().fill(HarcTideStyle.cyan))
+                .background(Capsule().fill(HarcLibraryStyle.playControl))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(model.isPlaying ? "Pause recording" : "Play recording")
         .accessibilityIdentifier("harc.player.playPause")
         .help(model.isPlaying ? "Pause recording" : "Play recording")
-        .disabled(audioURL == nil || model.duration <= 0)
+        .disabled(model.audioState != .ready)
     }
 
     private var waveform: some View {
@@ -212,8 +246,8 @@ public struct WaveformPlayerView: View {
             Canvas { context, size in
                 guard model.duration > 0 else { return }
                 let speakers = Array(Set(speakerSegments.map(\.speaker))).sorted()
-                let rowHeight: CGFloat = 20
-                let rowSpacing: CGFloat = 8
+                let rowSpacing = HarcSpacing.xs
+                let rowHeight = min(20, max(1, (size.height - CGFloat(max(0, speakers.count - 1)) * rowSpacing) / CGFloat(max(1, speakers.count))))
                 let totalHeight = CGFloat(speakers.count) * rowHeight
                     + CGFloat(max(0, speakers.count - 1)) * rowSpacing
                 let top = max(0, (size.height - totalHeight) / 2)
@@ -279,7 +313,7 @@ public struct WaveformPlayerView: View {
             context.stroke(line, with: .color(HarcTideStyle.played), lineWidth: min(2, stroke))
             let radius = min(5, size.width / 2, size.height / 2)
             let capX = min(size.width - radius, max(radius, position))
-            HarcTideStyle.drawNowDot(in: context, at: CGPoint(x: capX, y: radius), radius: radius)
+            drawPositionDot(in: context, at: CGPoint(x: capX, y: radius), radius: radius)
         }
     }
 
@@ -312,7 +346,7 @@ public struct WaveformPlayerView: View {
             let width = HarcTideStyle.curveInset + max(0, size.width - 2 * HarcTideStyle.curveInset)
                 * min(1, max(0, displayedTime / model.duration))
             played.clip(to: Path(CGRect(x: 0, y: 0, width: width, height: size.height)))
-            played.stroke(trace, with: .color(HarcTideStyle.played), lineWidth: 2)
+            played.stroke(trace, with: .color(HarcLibraryStyle.played), lineWidth: 2)
         }
     }
 
@@ -323,11 +357,18 @@ public struct WaveformPlayerView: View {
         var p = Path()
         p.move(to: CGPoint(x: x, y: 0))
         p.addLine(to: CGPoint(x: x, y: size.height))
-        ctx.stroke(p, with: .color(HarcTideStyle.played.opacity(0.5)), lineWidth: 1)
+        ctx.stroke(p, with: .color(HarcLibraryStyle.playhead.opacity(0.5)), lineWidth: 1)
         let curve = HarcTideCurve(samples: envelope, size: size,
                                   baseline: size.height - 8, amplitude: size.height - 14,
                                   horizontalInset: HarcTideStyle.curveInset)
-        HarcTideStyle.drawNowDot(in: ctx, at: curve.point(at: fraction), radius: 7)
+        drawPositionDot(in: ctx, at: curve.point(at: fraction), radius: 7)
+    }
+
+    private func drawPositionDot(in context: GraphicsContext, at point: CGPoint, radius: CGFloat) {
+        let circle = Path(ellipseIn: CGRect(x: point.x - radius, y: point.y - radius,
+                                          width: radius * 2, height: radius * 2))
+        context.fill(circle, with: .color(HarcLibraryStyle.playhead))
+        context.stroke(circle, with: .color(.white), lineWidth: 2)
     }
 
     private func formatRange(current: Double, total: Double) -> String {
@@ -342,99 +383,5 @@ public struct WaveformPlayerView: View {
         let s = total % 60
         if h > 0 { return String(format: "%d:%02d:%02d", h, m, s) }
         return String(format: "%d:%02d", m, s)
-    }
-}
-
-// MARK: - Model
-
-@MainActor
-public final class WaveformPlayerModel: ObservableObject {
-    /// Stable per-URL instances for callers that don't inject a model, so a
-    /// SwiftUI re-init doesn't reset playback mid-listen.
-    private static var sharedModels: [String: WaveformPlayerModel] = [:]
-    static func shared(for url: URL?) -> WaveformPlayerModel {
-        let key = url?.path ?? "-"
-        if let existing = sharedModels[key] { return existing }
-        let created = WaveformPlayerModel()
-        // Cap the cache — entries are tiny, but unbounded growth is a leak.
-        if sharedModels.count > 16 { sharedModels.removeAll() }
-        sharedModels[key] = created
-        return created
-    }
-
-    @Published private(set) var isPlaying = false
-    @Published private(set) var currentTime: Double = 0
-    @Published private(set) var duration: Double = 0
-
-    private let player = TranscriptAudioPlayer()
-    private var pollTimer: Timer?
-    private var loadedURL: URL?
-
-    func load(url: URL) async {
-        guard loadedURL != url else { return }
-        await pause()
-        do {
-            try await player.load(url: url)
-            loadedURL = url
-            duration = await player.duration
-            currentTime = 0
-        } catch {
-            loadedURL = nil
-            duration = 0
-            currentTime = 0
-        }
-    }
-
-    func unload() async {
-        await pause()
-        loadedURL = nil
-        currentTime = 0
-        duration = 0
-    }
-
-    func toggle() async {
-        if isPlaying {
-            await pause()
-        } else {
-            await play()
-        }
-    }
-
-    func play() async {
-        await player.play()
-        isPlaying = true
-        startPolling()
-    }
-
-    func pause() async {
-        await player.pause()
-        isPlaying = false
-        stopPolling()
-    }
-
-    func seek(to seconds: Double, andPlay: Bool) async {
-        await player.seek(to: seconds)
-        currentTime = await player.currentTime
-        if andPlay { await play() }
-    }
-
-    private func startPolling() {
-        pollTimer?.invalidate()
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 12.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.currentTime = await self.player.currentTime
-                let stillPlaying = await self.player.isPlaying
-                if !stillPlaying && self.isPlaying {
-                    self.isPlaying = false
-                    self.stopPolling()
-                }
-            }
-        }
-    }
-
-    private func stopPolling() {
-        pollTimer?.invalidate()
-        pollTimer = nil
     }
 }
