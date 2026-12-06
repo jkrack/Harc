@@ -77,10 +77,12 @@ public extension RecordingStore {
         let stamp = Int(now.timeIntervalSince1970 * 1000)
 
         return try await db.write { db in
-            // A retry or manual edit may replace the text while this snapshot
-            // is queued for indexing. Only install chunks for the current row.
+            // Client recovery binds the origin when adopting generated text.
+            // Reject a queued older generation after that commit. Unbound
+            // local recordings still accept the post-stop caller's supplied text.
             guard let isCurrent = try Bool.fetchOne(db,
-                sql: "SELECT transcript_text IS ? FROM recordings WHERE id = ?", arguments: [text, recordingID]
+                sql: "SELECT origin_recording_uuid IS NULL OR transcript_text IS ? FROM recordings WHERE id = ?",
+                arguments: [text, recordingID]
             ) else { throw StoreError.notFound }
             guard isCurrent else { return 0 }
             // Replace wholesale: a re-transcription changes the text under

@@ -91,14 +91,11 @@ struct ArchiveReprocessorTests {
     func reprocessInvalidatesChunkIndex() async throws {
         let store = try await RecordingStore.inMemory()
         let embedder = HashedLexicalEmbedder()
-        var recording = makeRecording("Indexed", at: 0)
-        let original = "the original database migration discussion"
-        recording.transcriptText = original
-        let rec = try await store.upsert(recording)
+        let rec = try await store.upsert(makeRecording("Indexed", at: 0))
 
         try await store.indexTranscript(
             recordingID: rec.id!,
-            text: original,
+            text: "the original database migration discussion",
             embedder: embedder
         )
         #expect(try await !store.semanticSearch(query: "database migration", embedder: embedder).isEmpty)
