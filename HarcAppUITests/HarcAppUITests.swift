@@ -35,13 +35,14 @@ final class HarcAppUITests: XCTestCase {
                           userInfo: [NSLocalizedDescriptionKey: "UI-test fixture paths must be canonical."])
         }
         rootURL = parent.appendingPathComponent("harc-app-ui-\(UUID().uuidString)", isDirectory: true)
-        let temporary = rootURL.appendingPathComponent("Temporary", isDirectory: true)
-        try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
+        // Xcode's UI runner is sandboxed read-only outside its container.
+        // The guarded target creates its own UUID-scoped fixtures; do not
+        // make the runner write the shared temporary or SSD directory.
 
         app = XCUIApplication()
         app.launchEnvironment["HARC_UI_TESTING"] = "1"
         app.launchEnvironment["HARC_UI_TEST_ROOT"] = rootURL.path
-        app.launchEnvironment["TMPDIR"] = temporary.path
+        app.launchEnvironment["TMPDIR"] = parent.path
         app.launchEnvironment["HARC_UI_TEST_SEED_LIBRARY"] = "1"
         app.launchEnvironment["HARC_UI_TEST_OPEN_LIBRARY"] = "1"
     }
