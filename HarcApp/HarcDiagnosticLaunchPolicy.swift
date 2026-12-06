@@ -32,8 +32,12 @@ enum HarcDiagnosticLaunchPolicy {
     }
 
     static func isIsolatedFixtureRoot(_ raw: String) -> Bool {
+        let lexicalComponents = raw.split(separator: "/", omittingEmptySubsequences: false)
+        guard lexicalComponents.first == "",
+              lexicalComponents.dropFirst().allSatisfy({
+                  !$0.isEmpty && $0 != "." && $0 != ".."
+              }) else { return false }
         let root = URL(fileURLWithPath: raw, isDirectory: true)
-            .standardizedFileURL
         guard raw == root.path else { return false }
         let prefix = "harc-app-ui-"
         let components = root.pathComponents
@@ -51,7 +55,8 @@ enum HarcDiagnosticLaunchPolicy {
     }
 
     private static func hasCanonicalFilesystemPath(_ root: URL) -> Bool {
-        // Foundation rewrites an existing /private/tmp URL to its /tmp alias.
+        // Both Foundation file-path standardization and symlink resolution
+        // rewrite an existing /private/tmp URL to its /tmp alias.
         // realpath keeps the filesystem spelling and detects redirected parents.
         // A fresh fixture need not exist yet, so resolve its nearest existing
         // ancestor and retain only components proved absent with lstat.

@@ -29,13 +29,12 @@ final class HarcAppUITests: XCTestCase {
             }
         }
         let parent = URL(fileURLWithPath: parentPath, isDirectory: true)
-            .standardizedFileURL
         guard parent.path == parentPath else {
             throw NSError(domain: "HarcUITestIsolation", code: 3,
                           userInfo: [NSLocalizedDescriptionKey: "UI-test fixture paths must be canonical."])
         }
         rootURL = parent.appendingPathComponent("harc-app-ui-\(UUID().uuidString)", isDirectory: true)
-        // Foundation resolves the existing /private/tmp parent to /tmp. Keep
+        // Foundation standardizes/resolves the existing /private/tmp to /tmp. Keep
         // the approved spelling here; the target's launch guard uses realpath
         // to reject filesystem redirection before it creates any fixtures.
         // Xcode's UI runner is sandboxed read-only outside its container.
