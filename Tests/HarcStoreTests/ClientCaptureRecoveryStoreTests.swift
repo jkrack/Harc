@@ -63,6 +63,31 @@ struct ClientCaptureRecoveryStoreTests {
         #expect(try await store.fetchAll().count == 1)
     }
 
+    @Test("a speaker retry immediately invalidates the old search passages")
+    func speakerRetryInvalidatesSearchPassages() async throws {
+        let store = try await RecordingStore.inMemory()
+        let facts = try fixtureFacts()
+        let old = "the deadline is Monday"
+        let new = "Speaker 1: the deadline is Friday"
+        let first = try await reconcile(store: store, facts: facts, transcript: old)
+        let id = try #require(first.recording.id)
+        let embedder = HashedLexicalEmbedder()
+        #expect(try await store.indexTranscript(recordingID: id, text: old, embedder: embedder) == 1)
+        #expect(try await store.semanticSearch(query: "Monday", embedder: embedder).first?.text == old)
+
+        let retry = try await reconcile(store: store, facts: facts, transcript: new, replacing: old)
+        #expect(retry.recording.transcriptText == new)
+        #expect(try await store.semanticSearch(query: "Monday", embedder: embedder).isEmpty)
+        #expect(try await store.recordingsNeedingIndex().map(\.id) == [id])
+        #expect(try await store.indexTranscript(recordingID: id, text: new, embedder: embedder) == 1)
+
+        // A delayed indexer can submit its old snapshot after recovery. An
+        // exact recovery replay must also leave the new index intact.
+        #expect(try await store.indexTranscript(recordingID: id, text: old, embedder: embedder) == 0)
+        _ = try await reconcile(store: store, facts: facts, transcript: new, replacing: old)
+        #expect(try await store.semanticSearch(query: "Friday", embedder: embedder).first?.text == new)
+    }
+
     @Test("an origin already bound to different PCM remains fail closed")
     func rejectsAudioConflict() async throws {
         let store = try await RecordingStore.inMemory()
@@ -111,7 +136,8 @@ struct ClientCaptureRecoveryStoreTests {
     private func reconcile(
         store: RecordingStore,
         facts: Facts,
-        transcript: String? = nil
+        transcript: String? = nil,
+        replacing priorText: String? = nil
     ) async throws -> ClientCaptureLibraryResult {
         try await store.reconcileClientCapture(
             originID: facts.origin,
@@ -128,7 +154,8 @@ struct ClientCaptureRecoveryStoreTests {
                 URL(fileURLWithPath: "/tmp/client-recovered.md")
             },
             sttModelID: transcript == nil ? nil : "parakeet-test",
-            transcribedAt: transcript == nil ? nil : facts.started
+            transcribedAt: transcript == nil ? nil : facts.started,
+            replacingGeneratedText: priorText
         )
     }
 }
