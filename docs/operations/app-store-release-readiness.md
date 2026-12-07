@@ -153,11 +153,18 @@ and connection.
 
 ## Archive, upload, and submission
 
-Run the repository-side preflight before creating an archive:
+From the root of the clean Git checkout for the intended source commit,
+regenerate the Xcode project and run the repository-side preflight before
+creating an archive:
 
 ```bash
+xcodegen generate
 ./scripts/preflight-harcmobile-app-store.sh
 ```
+
+Run these steps in the candidate checkout, not an archive of the source tree.
+Preflight reads the Git commit and the generated `HarcMobileApp/Info.plist`;
+without them, it reports missing source identity and plist declarations.
 
 It checks the active current-candidate record against source version/build; the
 historical evidence file is not a current-version requirement. A matching record
