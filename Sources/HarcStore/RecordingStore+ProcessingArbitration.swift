@@ -137,6 +137,7 @@ public extension RecordingStore {
         speakerEvidence: [Int: Data] = [:],
         speakerOutcome: HostSpeakerProcessingOutcome? = nil,
         structuredTranscriptData: Data? = nil,
+        suggestedTitle: String? = nil,
         now: Date = Date()
     ) async throws -> Bool {
         let projection = ProjectionDescriptor.readyV1
@@ -159,7 +160,8 @@ public extension RecordingStore {
                     UPDATE recordings
                     SET processing_state = ?, processing_failure_detail = ?,
                         projection_state = ?, projection_failure_detail = ?,
-                        projection_version = ?, updated_at = ?
+                        projection_version = ?, updated_at = ?,
+                        suggested_title = COALESCE(suggested_title, ?)
                     WHERE id = ?
                     """,
                 arguments: [
@@ -169,6 +171,7 @@ public extension RecordingStore {
                     encodeStoredFailure(projection.failure),
                     storedVersion,
                     now,
+                    suggestedTitle,
                     recordingID,
                 ]
             )
@@ -205,6 +208,7 @@ public extension RecordingStore {
         structuredTranscriptData: Data?, clusterMap: SpeakerClusterMap? = nil,
         artifactSource: SelectedEdgeArtifactSource? = nil, now: Date = Date()
     ) async throws {
+        let suggestedTitle = TitleSuggester.fromTranscript(text)
         let stamp = try Self.transcriptionStamp(now)
         let projection = ProjectionDescriptor.readyV1
         let processing = ProcessingDescriptor.ready
@@ -238,7 +242,8 @@ public extension RecordingStore {
                         transcribed_at = ?, chunks_indexed_at = NULL,
                         processing_state = ?, processing_failure_detail = ?,
                         projection_state = ?, projection_failure_detail = ?,
-                        projection_version = ?, updated_at = ?
+                        projection_version = ?, updated_at = ?,
+                        suggested_title = COALESCE(suggested_title, ?)
                     WHERE id = ?
                     """,
                 arguments: [
@@ -252,6 +257,7 @@ public extension RecordingStore {
                     encodeStoredFailure(projection.failure),
                     storedVersion,
                     now,
+                    suggestedTitle,
                     recordingID,
                 ]
             )

@@ -4,6 +4,19 @@ import Foundation
 
 @Suite("TitleSuggester")
 struct TitleSuggesterTests {
+    @Test("topic titles skip greetings, quote transcript words and stay bounded")
+    func transcriptTopics() {
+        #expect(TitleSuggester.fromTranscript(nil) == nil)
+        #expect(TitleSuggester.fromTranscript("Okay. Yes. Thanks.") == nil)
+        #expect(TitleSuggester.fromTranscript("Hi everyone. The discussion focused on next quarter budget planning. We need a decision.")
+            == "Next quarter budget planning")
+        let long = "The revised onboarding timeline needs " + String(repeating: "careful review ", count: 80)
+        let title = TitleSuggester.fromTranscript(long)
+        #expect(title != nil)
+        #expect((title?.count ?? 0) <= 72)
+        #expect(long.contains(title ?? ""))
+    }
+
     @Test("nil/empty transcripts return nil")
     func emptyInputs() {
         #expect(TitleSuggester.suggest(from: nil) == nil)

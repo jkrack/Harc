@@ -245,11 +245,34 @@ print(Path('summary.json' if sys.argv[4] == 'summary' else 'tree.json').read_tex
         )]
         detail_cases.append('HarcMobileAppTests/HarcMobileAudioEnvelopeTests/'
                             'testLongLocalPlaybackSeeksExactlyWhilePaused')
+        detail_cases.append(detail_suite + '/testNotesAutosaveAndLibraryPinSurviveRelaunchWithoutMac')
+        detail_cases.extend('HarcMobileAppTests/HarcMobileRecordingDetailPresentationTests/' + name for name in (
+            'testNotesAutosaveBeforeHostAndSurviveRelaunch',
+            'testNewerTypingSurvivesQueuedNotesAndRelaunchThenSyncs',
+            'testAutosaveKeepsBothVersionsWhenMacNotesChanged',
+            'testNotesDoNotAutomaticallyFollowAnotherHostAuthority',
+            'testFailedPhoneWriteNeverClaimsSavedAndCanRetry',
+            'testNotesAndPinBothSyncAfterLocalRelaunch',
+            'testPinWaitsForQueuedNotesRevisionBeforeSending',
+            'testPinAcknowledgementKeepsPhoneOverrideUntilLibraryCacheCatchesUp',
+            'testSettledPinDoesNotOverwriteLaterMacChange',
+            'testLateDetailCannotBindPhoneNotesToAnotherHost',
+            'testForeignRecordingDetailCannotPopulatePhoneNotes',
+            'testRetainedMetadataCannotRouteToAnotherAuthorityOfSameLibrary',
+            'testNotesFilesRejectSymlinkedDirectoryWithoutChangingTarget',
+        ))
+        detail_cases.append('HarcMobileAppTests/HarcMobileLocalLibraryTests/'
+                            'testRemovingPhoneCopyWithoutVerifiedReceiptFailsAndPreservesMaster')
         # Reviewed backlog additions retain the original selection and gate.
         detail_cases.append('HarcMobileAppTests/HarcMobileAudioEnvelopeTests/'
                             'testCanonicalPlaybackPreservesRPCStatusWithoutTransportCause')
         detail_cases.extend('HarcMobileAppTests/HarcMobileLibraryRefreshPresentationTests/' + name
                             for name in ('interruptedFullResyncAndRetry', 'repeatedFullResyncIsBounded'))
+        protected_cache_suite = 'HarcMobileAppTests/HarcMobileProtectedLibraryCacheTests'
+        detail_suites.append(protected_cache_suite)
+        detail_cases.extend(protected_cache_suite + '/' + name for name in (
+            'lockUnlockNotifications', 'backgroundUnlockStaysClosed', 'lockBeforeCacheCreation',
+        ))
         detail_suites.append(transcription_suite)
         detail_cases.extend(transcription_cases)
         first_capture_ui = ('HarcMobileUITests/HarcMobileReleaseReadinessUITests/'

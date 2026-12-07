@@ -95,6 +95,9 @@ struct HarcMobileRootView: View {
             }
             if selectedTab == .record { presentFinishedRecording(state) }
         }
+        .onChange(of: model.libraryCoordinator?.lastUpdatedAt) { _, _ in
+            model.recordingEdits?.synchronize()
+        }
         .onChange(of: selectedTab) { _, tab in
             if tab == .record { presentFinishedRecording(model.captureCoordinator?.state) }
         }
@@ -121,22 +124,31 @@ struct HarcMobileRootView: View {
         }
         .onReceive(
             NotificationCenter.default.publisher(
+                for: UIApplication.protectedDataWillBecomeUnavailableNotification
+            )
+        ) { _ in
+            model.protectedDataWillBecomeUnavailable()
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(
                 for: UIApplication.didBecomeActiveNotification
             )
         ) { _ in
-            model.localTranscription?.setForeground(true)
-            model.transferCoordinator?.refreshLocalRecordings()
-            model.transferCoordinator?.reconcileBackgroundUploads()
-            model.libraryCoordinator?.refresh()
-            model.hostHealthCoordinator?.startMonitoring()
+            model.applicationDidBecomeActive()
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(
+                for: UIApplication.willResignActiveNotification
+            )
+        ) { _ in
+            model.applicationWillResignActive()
         }
         .onReceive(
             NotificationCenter.default.publisher(
                 for: UIApplication.didEnterBackgroundNotification
             )
         ) { _ in
-            model.localTranscription?.setForeground(false)
-            model.hostHealthCoordinator?.stopMonitoring()
+            model.applicationWillResignActive()
         }
         .sheet(isPresented: $showsSetupAndSync) {
             HarcMobileSetupAndSyncView()
@@ -326,12 +338,18 @@ struct HarcMobileRootView: View {
             if unifiedLibraryGroups.isEmpty {
                 Section { unifiedLibraryEmptyState.listRowBackground(HarcTideStyle.cardFill) }
             } else {
-                ForEach(unifiedLibraryGroups.filter { libraryDay == nil || $0.day == libraryDay }) { group in
-                    Section(group.title) {
-                        ForEach(group.recordings) { recording in
+                let groups = unifiedLibraryGroups.filter { libraryDay == nil || $0.day == libraryDay }
+                let pinned = groups.flatMap(\.recordings).filter(isPinned)
+                if !pinned.isEmpty {
+                    Section("Pinned") { ForEach(pinned) { unifiedLibraryRow($0) } }
+                }
+                ForEach(groups) { group in
+                    let unpinned = group.recordings.filter { !isPinned($0) }
+                    if !unpinned.isEmpty { Section(group.title) {
+                        ForEach(unpinned) { recording in
                             unifiedLibraryRow(recording)
                         }
-                    }
+                    } }
                 }
             }
         }
@@ -414,6 +432,13 @@ struct HarcMobileRootView: View {
         switch item {
         case .local(let recording): max(0, recording.duration)
         case .host(let recording): Double(recording.canonicalAudio.totalFrames ?? 0) / 16_000
+        }
+    }
+
+    private func isPinned(_ item: HarcMobileUnifiedLibraryItem) -> Bool {
+        switch item {
+        case .local(let local): model.recordingEdits?.isPinned(.origin(local.originID)) ?? false
+        case .host(let host): model.recordingEdits?.isPinned(host.originID.map(HarcMobileRecordingReference.origin) ?? .canonical(host.canonicalID), hostValue: host.pinned) ?? host.pinned
         }
     }
 
@@ -502,6 +527,10 @@ struct HarcMobileRootView: View {
                         summary: nil
                     )
                 }
+                .modifier(HarcMobileLibraryRecordingActions(
+                    reference: recording.originID.map(HarcMobileRecordingReference.origin) ?? .canonical(recording.canonicalID),
+                    host: recording,
+                    local: model.transferCoordinator?.localRecordings.first { $0.originID == recording.originID }))
             }
         }
     }
@@ -1092,78 +1121,28 @@ private struct HarcMobileLiveDot: View {
 
 struct HarcMobileLocalRecordingRow: View {
     let recording: HarcMobileLocalRecording
-    let captureIsActive: Bool
-    let retryTransfer: (UUID) -> Void
-    let transferRetryIsAvailable: Bool
     let highlightQuery: String?
 
-    @State private var audio: HarcMobileLocalRecordingAudioController
-    @State private var showsExport = false
-
-    init(
-        recording: HarcMobileLocalRecording,
-        captureIsActive: Bool,
-        retryTransfer: @escaping (UUID) -> Void,
-        transferRetryIsAvailable: Bool,
-        highlightQuery: String? = nil
-    ) {
+    init(recording: HarcMobileLocalRecording, captureIsActive: Bool,
+         retryTransfer: @escaping (UUID) -> Void, transferRetryIsAvailable: Bool,
+         highlightQuery: String? = nil) {
         self.recording = recording
-        self.captureIsActive = captureIsActive
-        self.retryTransfer = retryTransfer
-        self.transferRetryIsAvailable = transferRetryIsAvailable
         self.highlightQuery = highlightQuery
-        _audio = State(
-            initialValue: HarcMobileLocalRecordingAudioController(
-                url: recording.masterFileURL
-            )
-        )
     }
 
     var body: some View {
         NavigationLink {
             HarcMobileRecordingDetailView(recording: recording)
         } label: {
-            HarcMobileLocalRecordingLabel(
-                recording: recording,
-                highlightQuery: highlightQuery
-            )
+            HarcMobileLocalRecordingLabel(recording: recording, highlightQuery: highlightQuery)
         }
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button("Export", systemImage: "square.and.arrow.up") {
-                audio.stop()
-                showsExport = true
-            }
-            .tint(.blue)
-            .disabled(captureIsActive)
-
-            Button(playbackActionTitle, systemImage: playbackActionSymbol) {
-                Task { await audio.playOrPause() }
-            }
-            .tint(HarcMobilePalette.action)
-            .disabled(captureIsActive)
-        }
-        .sheet(isPresented: $showsExport) {
-            HarcMobileLocalRecordingExportView(
-                recording: recording,
-                isPresented: $showsExport
-            )
-        }
+        .modifier(HarcMobileLibraryRecordingActions(reference: .origin(recording.originID), host: nil, local: recording))
         .accessibilityIdentifier("harc.mobile.local.recording.\(recording.id)")
-        .onDisappear { audio.stop() }
-    }
-
-    private var playbackActionTitle: String {
-        if case .playing = audio.state { return "Pause" }
-        return "Play"
-    }
-
-    private var playbackActionSymbol: String {
-        if case .playing = audio.state { return "pause.fill" }
-        return "play.fill"
     }
 }
 
 private struct HarcMobileLocalRecordingLabel: View {
+    @Environment(HarcMobileAppModel.self) private var model
     let recording: HarcMobileLocalRecording
     let highlightQuery: String?
 
@@ -1173,6 +1152,9 @@ private struct HarcMobileLocalRecordingLabel: View {
                 Text(title)
                     .font(.headline)
                     .lineLimit(2)
+                if model.recordingEdits?.isPinned(.origin(recording.originID)) == true {
+                    Image(systemName: "pin.fill").foregroundStyle(HarcMobilePalette.action).accessibilityLabel("Pinned")
+                }
                 Spacer(minLength: 6)
                 Text("iPhone")
                     .font(.caption2.weight(.semibold))
@@ -1249,17 +1231,18 @@ struct HarcMobileLocalRecordingExportView: View {
 }
 
 private struct HarcMobileHostRecordingRow: View {
+    @Environment(HarcMobileAppModel.self) private var model
     let recording: LibraryRecordingSummary
     let summary: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(recording.title ?? recording.suggestedTitle ?? "Untitled Recording")
+                Text(HarcMobileUnifiedLibrary.title(recording))
                     .font(.headline)
                     .lineLimit(2)
                 Spacer(minLength: 6)
-                if recording.pinned {
+                if model.recordingEdits?.isPinned(recording.originID.map(HarcMobileRecordingReference.origin) ?? .canonical(recording.canonicalID), hostValue: recording.pinned) ?? recording.pinned {
                     Image(systemName: "pin.fill")
                         .foregroundStyle(.tint)
                         .accessibilityLabel("Pinned")
