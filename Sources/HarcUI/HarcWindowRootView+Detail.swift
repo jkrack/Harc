@@ -135,7 +135,11 @@ extension HarcWindowRootView {
             if let recording = selectedRecording {
                 detailContent(recording: recording)
                     .inspector(isPresented: $inspectorOpen) {
-                        inspectorContent(recording: recording)
+                        // Keep editor drafts mounted after the first presentation.
+                        if inspectorOpen || hasPresentedInspector {
+                            inspectorContent(recording: recording)
+                                .onAppear { hasPresentedInspector = true }
+                        }
                     }
             } else {
                 ContentUnavailableView {

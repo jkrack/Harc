@@ -77,6 +77,7 @@ public struct HarcWindowRootView: View {
     @State var selection: LibrarySelection?
     @State var mutationFailure: LibraryMutationFailure?
     @State var inspectorOpen: Bool = false
+    @State var hasPresentedInspector = false
     @State var showingAddPerson = false
 
     // Transcript text is loaded lazily on selection change to avoid
