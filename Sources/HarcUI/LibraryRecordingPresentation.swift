@@ -3,11 +3,12 @@ import HarcStore
 
 /// Display-only fallbacks. Opening the Library never renames a recording.
 enum LibraryRecordingPresentation {
-    static func title(for recording: Recording, locale: Locale = .current) -> String {
+    static func title(for recording: Recording, locale: Locale = .current, timeZone: TimeZone = .current) -> String {
         if let title = recording.title?.harcTrimmedNonEmpty { return title }
         if let suggestion = recording.suggestedTitle?.harcTrimmedNonEmpty { return suggestion }
         let formatter = DateFormatter()
         formatter.locale = locale
+        formatter.timeZone = timeZone
         let duration = recording.endedAt?.timeIntervalSince(recording.startedAt)
         formatter.timeStyle = duration.map { $0 <= 60 } == true ? .medium : .short
         formatter.dateStyle = .none
