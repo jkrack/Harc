@@ -447,10 +447,19 @@ enum ClientStoreCoding {
 }
 
 final class ClientStoreDatabase: @unchecked Sendable {
-    let queue: DatabaseQueue
     let databaseURL: URL
     let policy: ClientStoreStoragePolicy
     let attributes: any ClientStoreStorageAttributeApplying
+    private let accessLock = NSRecursiveLock()
+    private var connection: DatabaseQueue?
+    private var isSuspended = false
+    private var requiresClose = false
+
+    // Internal inspection/fault-injection seam. Production accesses stay inside
+    // withQueue so suspension drains the complete SQL operation before closing.
+    var queue: DatabaseQueue {
+        get throws { try withQueue { $0 } }
+    }
 
     init(
         databaseURL: URL,
@@ -476,11 +485,18 @@ final class ClientStoreDatabase: @unchecked Sendable {
         )
         try attributes.applyAndVerify(policy, to: .directory(directory))
 
+        let queue = try openConnection()
+        connection = queue
+        try migrator.migrate(queue)
+        try refreshStorageAttributes()
+    }
+
+    private func openConnection() throws -> DatabaseQueue {
         var configuration = Configuration()
         configuration.foreignKeysEnabled = true
         configuration.journalMode = .wal
         configuration.busyMode = .timeout(5)
-        queue = try DatabaseQueue(path: self.databaseURL.path, configuration: configuration)
+        let queue = try DatabaseQueue(path: databaseURL.path, configuration: configuration)
         // GRDB deliberately lowers WAL connections to NORMAL unless the
         // application restores its durability policy. Transfer acknowledgments,
         // task mappings, and trust mutations are power-loss boundaries, so both
@@ -490,46 +506,96 @@ final class ClientStoreDatabase: @unchecked Sendable {
             try db.execute(sql: "PRAGMA synchronous = FULL")
             try db.execute(sql: "PRAGMA fullfsync = ON")
         }
-        try migrator.migrate(queue)
-        try refreshStorageAttributes()
+        return queue
     }
 
     func read<T>(_ body: (Database) throws -> T) throws -> T {
-        try ensureProtectedDataAvailable()
-        return try queue.read(body)
+        try withQueue { try $0.read(body) }
     }
 
     func write<T>(_ body: (Database) throws -> T) throws -> T {
-        try ensureProtectedDataAvailable()
-        let value = try queue.write(body)
-        try refreshStorageAttributes()
-        return value
+        try withQueue { queue in
+            let value = try queue.write(body)
+            try refreshStorageAttributes()
+            return value
+        }
     }
 
     func checkpoint() throws {
-        try ensureProtectedDataAvailable()
-        try queue.writeWithoutTransaction { db in
-            _ = try db.checkpoint(.passive)
+        try withQueue { queue in
+            try queue.writeWithoutTransaction { db in
+                _ = try db.checkpoint(.passive)
+            }
+            try refreshStorageAttributes()
         }
-        try refreshStorageAttributes()
     }
 
     func ensureProtectedDataAvailable() throws {
-        guard attributes.isProtectedDataAvailable(for: policy) else {
-            throw ClientStoreError.protectedDataUnavailable
+        try accessLock.withLock {
+            guard !isSuspended, attributes.isProtectedDataAvailable(for: policy) else {
+                throw ClientStoreError.protectedDataUnavailable
+            }
         }
     }
 
     func refreshStorageAttributes() throws {
-        try ensureProtectedDataAvailable()
-        let directory = databaseURL.deletingLastPathComponent()
-        try attributes.applyAndVerify(policy, to: .directory(directory))
-        try attributes.applyAndVerify(policy, to: .database(databaseURL))
-        for suffix in ["-wal", "-shm"] {
-            let sidecar = URL(fileURLWithPath: databaseURL.path + suffix)
-            if FileManager.default.fileExists(atPath: sidecar.path) {
-                try attributes.applyAndVerify(policy, to: .sidecar(sidecar))
+        try accessLock.withLock {
+            try ensureProtectedDataAvailable()
+            let directory = databaseURL.deletingLastPathComponent()
+            try attributes.applyAndVerify(policy, to: .directory(directory))
+            try attributes.applyAndVerify(policy, to: .database(databaseURL))
+            for suffix in ["-wal", "-shm"] {
+                let sidecar = URL(fileURLWithPath: databaseURL.path + suffix)
+                if FileManager.default.fileExists(atPath: sidecar.path) {
+                    try attributes.applyAndVerify(policy, to: .sidecar(sidecar))
+                }
             }
+        }
+    }
+
+    /// Called synchronously before iOS revokes access to protected files. The
+    /// lock drains in-flight SQL, rejects subsequent work, and closes SQLite's
+    /// mapped WAL index. GRDB's suspension alone still permits WAL reads.
+    func suspendProtectedDataAccess() {
+        accessLock.withLock {
+            isSuspended = true
+            requiresClose = true
+            do {
+                try closeConnection()
+            } catch {
+                // Fail closed. Retain this connection only to retry its close;
+                // never reuse it. A failed retry is surfaced by the next access
+                // after unlock, before any new SQL or connection is admitted.
+            }
+        }
+    }
+
+    func resumeProtectedDataAccess() {
+        accessLock.withLock { isSuspended = false }
+    }
+
+    private func closeConnection() throws {
+        try connection?.close()
+        connection = nil
+        requiresClose = false
+    }
+
+    private func withQueue<T>(_ body: (DatabaseQueue) throws -> T) throws -> T {
+        try accessLock.withLock {
+            try ensureProtectedDataAvailable()
+            if requiresClose { try closeConnection() }
+            if connection == nil {
+                connection = try openConnection()
+                do {
+                    try refreshStorageAttributes()
+                } catch {
+                    requiresClose = true
+                    try? closeConnection()
+                    throw error
+                }
+            }
+            guard let connection else { throw ClientStoreError.protectedDataUnavailable }
+            return try body(connection)
         }
     }
 }

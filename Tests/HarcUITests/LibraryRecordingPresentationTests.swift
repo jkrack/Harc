@@ -17,6 +17,20 @@ struct LibraryRecordingPresentationTests {
         #expect(first.suggestedTitle == nil)
     }
 
+    @Test("date labels follow the row’s display time zone")
+    @MainActor func rowTimeZone() throws {
+        let locale = Locale(identifier: "en_US")
+        let utc = try #require(TimeZone(secondsFromGMT: 0))
+        let tokyo = try #require(TimeZone(identifier: "Asia/Tokyo"))
+        var recording = Recording(wavPath: "/synthetic/zone.wav", startedAt: Date(timeIntervalSince1970: 0))
+        #expect(LibraryRecordingPresentation.title(for: recording, locale: locale, timeZone: utc)
+                != LibraryRecordingPresentation.title(for: recording, locale: locale, timeZone: tokyo))
+
+        recording.title = "Meeting"
+        #expect(HarcWindowRootView.rowSecondaryLine(for: recording, locale: locale, timeZone: utc)
+                != HarcWindowRootView.rowSecondaryLine(for: recording, locale: locale, timeZone: tokyo))
+    }
+
     @Test("human titles take precedence over suggestions; suggestions precede fallback")
     func titlePrecedence() {
         var recording = Recording(wavPath: "/synthetic/one.wav", startedAt: Date())

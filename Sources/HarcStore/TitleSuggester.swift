@@ -52,6 +52,33 @@ public enum TitleSuggester {
         return Array(entities.prefix(2)).joined(separator: ", ")
     }
 
+    /// A bounded, on-device topic hint from the first substantive transcript
+    /// sentence. It quotes source wording instead of inventing a meeting topic.
+    /// Summaries can later refine this hint; a custom title is a separate field.
+    public static func fromTranscript(_ transcript: String?) -> String? {
+        guard let transcript else { return nil }
+        let text = String(transcript.prefix(12_000))
+        let tokenizer = NLTokenizer(unit: .sentence)
+        tokenizer.string = text
+        var suggestion: String?
+        tokenizer.enumerateTokens(in: text.startIndex..<text.endIndex) { range, _ in
+            var sentence = String(text[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+            // Plain transcript renderers may prefix a timestamp or speaker label.
+            sentence = sentence.replacingOccurrences(of: #"^\[?\d{1,2}:\d{2}(?::\d{2})?\]?\s*"#,
+                with: "", options: .regularExpression)
+            sentence = sentence.replacingOccurrences(of: #"^(?:Speaker \d+|S\d+):\s*"#,
+                with: "", options: [.regularExpression, .caseInsensitive])
+            let lower = sentence.lowercased()
+            let greetings = ["hello", "hi everyone", "hey everyone", "good morning", "good afternoon",
+                "thanks for joining", "thank you for joining", "can you hear me", "testing", "test test"]
+            guard sentence.split(whereSeparator: \.isWhitespace).count >= 5,
+                  !greetings.contains(where: { lower.hasPrefix($0) }) else { return true }
+            suggestion = fromSummary(sentence)
+            return suggestion == nil
+        }
+        return suggestion ?? suggest(from: text)
+    }
+
     /// Find the first occurrence of `key` in `text` ignoring case and return
     /// the original-case substring. Falls back to `key.capitalized` if not found.
     private static func prettyCase(_ key: String, in text: String) -> String {

@@ -41,6 +41,7 @@ TEST_OPTIONS=("${XCODE_OPTIONS[@]}" \
   -only-testing:HarcMobileAppTests/HarcMobileAudioSummaryRefreshTests \
   -only-testing:HarcMobileUITests/HarcMobileRecordingDetailUITests \
   -only-testing:HarcMobileAppTests/HarcMobileLibraryRefreshPresentationTests \
+  -only-testing:HarcMobileAppTests/HarcMobileProtectedLibraryCacheTests \
   -only-testing:HarcMobileAppTests/HarcMobilePlaybackSessionTests \
   -only-testing:HarcMobileAppTests/HarcMobileFinalizationRecoveryTests \
   -only-testing:HarcMobileAppTests/HarcMobileUploadPreparationTests \
@@ -84,6 +85,21 @@ python3 scripts/check-xcode-test-results.py \
   --require-test HarcMobileAppTests/HarcMobileAudioEnvelopeTests/testLongLocalPlaybackSeeksExactlyWhilePaused \
   --require-test HarcMobileUITests/HarcMobileRecordingDetailUITests/testLocalDetailRemainsUsableAtLargestDynamicType \
   --require-test HarcMobileUITests/HarcMobileRecordingDetailUITests/testStorageWarningSurvivesDoneRecentAndLibrary \
+  --require-test HarcMobileUITests/HarcMobileRecordingDetailUITests/testNotesAutosaveAndLibraryPinSurviveRelaunchWithoutMac \
+  --require-test HarcMobileAppTests/HarcMobileRecordingDetailPresentationTests/testNotesAutosaveBeforeHostAndSurviveRelaunch \
+  --require-test HarcMobileAppTests/HarcMobileRecordingDetailPresentationTests/testNewerTypingSurvivesQueuedNotesAndRelaunchThenSyncs \
+  --require-test HarcMobileAppTests/HarcMobileRecordingDetailPresentationTests/testAutosaveKeepsBothVersionsWhenMacNotesChanged \
+  --require-test HarcMobileAppTests/HarcMobileRecordingDetailPresentationTests/testNotesDoNotAutomaticallyFollowAnotherHostAuthority \
+  --require-test HarcMobileAppTests/HarcMobileRecordingDetailPresentationTests/testFailedPhoneWriteNeverClaimsSavedAndCanRetry \
+  --require-test HarcMobileAppTests/HarcMobileRecordingDetailPresentationTests/testNotesAndPinBothSyncAfterLocalRelaunch \
+  --require-test HarcMobileAppTests/HarcMobileRecordingDetailPresentationTests/testPinWaitsForQueuedNotesRevisionBeforeSending \
+  --require-test HarcMobileAppTests/HarcMobileRecordingDetailPresentationTests/testPinAcknowledgementKeepsPhoneOverrideUntilLibraryCacheCatchesUp \
+  --require-test HarcMobileAppTests/HarcMobileRecordingDetailPresentationTests/testSettledPinDoesNotOverwriteLaterMacChange \
+  --require-test HarcMobileAppTests/HarcMobileRecordingDetailPresentationTests/testLateDetailCannotBindPhoneNotesToAnotherHost \
+  --require-test HarcMobileAppTests/HarcMobileRecordingDetailPresentationTests/testForeignRecordingDetailCannotPopulatePhoneNotes \
+  --require-test HarcMobileAppTests/HarcMobileRecordingDetailPresentationTests/testRetainedMetadataCannotRouteToAnotherAuthorityOfSameLibrary \
+  --require-test HarcMobileAppTests/HarcMobileRecordingDetailPresentationTests/testNotesFilesRejectSymlinkedDirectoryWithoutChangingTarget \
+  --require-test HarcMobileAppTests/HarcMobileLocalLibraryTests/testRemovingPhoneCopyWithoutVerifiedReceiptFailsAndPreservesMaster \
   --require-test HarcMobileAppTests/HarcMobileLocalTranscriptionTests/testPreviewPersistsSeparatelyAndExactRetryReusesIt \
   --require-test HarcMobileAppTests/HarcMobileLocalTranscriptionTests/testRejectsWrongAudioBindingAndInvalidTimeline \
   --require-test HarcMobileAppTests/HarcMobileLocalTranscriptionTests/testCaptureSuspendsQueueAndModelFailureLeavesAudioUntouched \
@@ -93,6 +109,9 @@ python3 scripts/check-xcode-test-results.py \
   --require-test HarcMobileAppTests/HarcMobileLocalTranscriptionTests/testRestoreDoesNotStartUnrequestedHistoricalWork \
   --require-test HarcMobileAppTests/HarcMobileLibraryRefreshPresentationTests/interruptedFullResyncAndRetry \
   --require-test HarcMobileAppTests/HarcMobileLibraryRefreshPresentationTests/repeatedFullResyncIsBounded \
+  --require-test HarcMobileAppTests/HarcMobileProtectedLibraryCacheTests/lockUnlockNotifications \
+  --require-test HarcMobileAppTests/HarcMobileProtectedLibraryCacheTests/backgroundUnlockStaysClosed \
+  --require-test HarcMobileAppTests/HarcMobileProtectedLibraryCacheTests/lockBeforeCacheCreation \
   --require-test HarcMobileAppTests/HarcMobileAudioEnvelopeTests/testCanonicalPlaybackPreservesRPCStatusWithoutTransportCause \
   --require-bundle HarcMobileAppTests \
   --require-test HarcMobileAppTests/HarcMobileCaptureExperienceTests/testFirstCaptureGuideDoesNotMislabelExistingOrUnrecoverableAudioAsEmpty \

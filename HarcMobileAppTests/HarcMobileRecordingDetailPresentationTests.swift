@@ -1,5 +1,8 @@
 import Foundation
 import HarcDomain
+import HarcClientStore
+import HarcIdentity
+import HarcProtocol
 import XCTest
 @testable import HarcMobile
 
@@ -430,6 +433,329 @@ final class HarcMobileRecordingDetailPresentationTests: XCTestCase {
         XCTAssertFalse(draft.hasUnsavedChanges)
     }
 
+    @MainActor
+    func testNotesAutosaveBeforeHostAndSurviveRelaunch() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = HarcMobileRecordingEditFiles(root: root)
+        let reference = HarcMobileRecordingReference.origin(try localRecording().originID)
+        let host = RecordingEditHostFixture()
+        let edits = HarcMobileRecordingEdits(files: files)
+        await edits.start(coordinator: host, foreground: true)
+        edits.editNotes("First thought", for: reference)
+        edits.editNotes("First thought plus the next step", for: reference)
+        try await waitUntil { !edits.hasUnpersistedText(reference) }
+        XCTAssertEqual(edits.status(for: reference), .waitingForMac)
+        edits.setPinned(true, for: reference)
+        try await waitUntil { !edits.hasUnpersistedText(reference) }
+        edits.setForeground(false)
+        let relaunched = HarcMobileRecordingEdits(files: files)
+        await relaunched.start(coordinator: host, foreground: true)
+        XCTAssertEqual(relaunched.text(for: reference), "First thought plus the next step")
+        XCTAssertTrue(relaunched.isPinned(reference))
+        XCTAssertEqual(host.submissions.count, 0)
+        relaunched.setForeground(false)
+    }
+
+    @MainActor
+    func testNewerTypingSurvivesQueuedNotesAndRelaunchThenSyncs() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = HarcMobileRecordingEditFiles(root: root)
+        let summary = try hostRecording(origin: localRecording().originID)
+        let reference = HarcMobileRecordingReference.origin(try XCTUnwrap(summary.originID))
+        let host = RecordingEditHostFixture(summary: summary)
+        let edits = HarcMobileRecordingEdits(files: files)
+        await edits.start(coordinator: host, foreground: true)
+        edits.editNotes("Queued version", for: reference)
+        try await waitUntil { host.submissions.count == 1 }
+        edits.editNotes("Newest typing while Mac is offline", for: reference)
+        try await waitUntil { !edits.hasUnpersistedText(reference) }
+        edits.setForeground(false)
+        let relaunched = HarcMobileRecordingEdits(files: files)
+        await relaunched.start(coordinator: host, foreground: true)
+        XCTAssertEqual(relaunched.text(for: reference), "Newest typing while Mac is offline")
+        XCTAssertTrue(relaunched.entries[reference]?.notes.hasQueuedSubmission == true)
+        try host.completeQueuedNotes()
+        host.applyImmediately = true
+        // Let the already scheduled cycle read the settled operation.
+        try await waitUntil { host.submissions.count == 2 }
+        try await waitUntil { relaunched.status(for: reference) == .synced }
+        XCTAssertEqual(host.notes, "Newest typing while Mac is offline")
+        XCTAssertEqual(relaunched.text(for: reference), host.notes)
+        relaunched.setForeground(false)
+    }
+
+    @MainActor
+    func testAutosaveKeepsBothVersionsWhenMacNotesChanged() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let summary = try hostRecording(origin: localRecording().originID)
+        let reference = HarcMobileRecordingReference.origin(try XCTUnwrap(summary.originID))
+        let host = RecordingEditHostFixture(summary: summary)
+        let edits = HarcMobileRecordingEdits(files: .init(root: root))
+        await edits.start(coordinator: host, foreground: true)
+        edits.editNotes("Phone notes before sync", for: reference)
+        host.notes = "Different notes on Mac"
+        try await waitUntil { edits.status(for: reference) == .conflict }
+        XCTAssertEqual(edits.text(for: reference), "Phone notes before sync")
+        XCTAssertTrue(host.submissions.isEmpty)
+        edits.resolveNotes(reference, useMac: false)
+        host.applyImmediately = true
+        try await waitUntil { host.notes == "Phone notes before sync" }
+        try await waitUntil { edits.status(for: reference) == .synced }
+        // Clearing notes is also an autosaved edit, not a missing value.
+        edits.editNotes("   \n", for: reference)
+        try await waitUntil { host.notes.isEmpty }
+        try await waitUntil { edits.text(for: reference).isEmpty }
+        edits.setForeground(false)
+    }
+
+    @MainActor
+    func testNotesDoNotAutomaticallyFollowAnotherHostAuthority() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let summary = try hostRecording(origin: localRecording().originID)
+        let reference = HarcMobileRecordingReference.origin(try XCTUnwrap(summary.originID))
+        let host = RecordingEditHostFixture(summary: summary)
+        let edits = HarcMobileRecordingEdits(files: .init(root: root))
+        await edits.start(coordinator: host, foreground: true)
+        edits.observe(try .init(summary: summary), reference: reference, expectedBinding: try host.recordingEditBinding())
+        edits.editNotes("Notes for original adopted Mac", for: reference)
+        host.binding = "different-authority"
+        try await waitUntil { edits.status(for: reference) == .differentMac }
+        XCTAssertTrue(host.submissions.isEmpty)
+        XCTAssertEqual(edits.text(for: reference), "Notes for original adopted Mac")
+        edits.setForeground(false)
+    }
+
+    @MainActor
+    func testFailedPhoneWriteNeverClaimsSavedAndCanRetry() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let reference = HarcMobileRecordingReference.origin(try localRecording().originID)
+        let edits = HarcMobileRecordingEdits(files: .init(root: root))
+        await edits.start(coordinator: RecordingEditHostFixture(), foreground: true)
+        // A regular file occupies the directory, inducing a real persistence failure.
+        try Data("occupied".utf8).write(to: root)
+        edits.editNotes("Keep this text", for: reference)
+        try await waitUntil { edits.status(for: reference) == .saveFailed }
+        XCTAssertTrue(edits.hasUnpersistedText(reference))
+        XCTAssertEqual(edits.text(for: reference), "Keep this text")
+        try FileManager.default.removeItem(at: root)
+        edits.retrySaving()
+        try await waitUntil { !edits.hasUnpersistedText(reference) }
+        XCTAssertEqual(edits.status(for: reference), .waitingForMac)
+        edits.setForeground(false)
+    }
+
+    @MainActor
+    func testNotesAndPinBothSyncAfterLocalRelaunch() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = HarcMobileRecordingEditFiles(root: root)
+        let summary = try hostRecording(origin: localRecording().originID)
+        let reference = HarcMobileRecordingReference.origin(try XCTUnwrap(summary.originID))
+        let entryHost = RecordingEditHostFixture()
+        let local = HarcMobileRecordingEdits(files: files)
+        await local.start(coordinator: entryHost, foreground: true)
+        local.editNotes("Budget review next steps", for: reference)
+        local.setPinned(true, for: reference)
+        await local.flushNotes()
+        local.setForeground(false)
+        let host = RecordingEditHostFixture(summary: summary)
+        host.applyImmediately = true
+        let restored = HarcMobileRecordingEdits(files: files)
+        await restored.start(coordinator: host, foreground: true)
+        try await waitUntil { host.notes == "Budget review next steps" && host.recordings.first?.pinned == true }
+        try await waitUntil { restored.status(for: reference) == .synced }
+        XCTAssertEqual(host.submissions.count, 1)
+        XCTAssertEqual(host.pinValues, [true])
+        restored.setForeground(false)
+    }
+
+    @MainActor
+    func testPinWaitsForQueuedNotesRevisionBeforeSending() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let summary = try hostRecording(origin: localRecording().originID)
+        let reference = HarcMobileRecordingReference.origin(try XCTUnwrap(summary.originID))
+        let host = RecordingEditHostFixture(summary: summary)
+        let edits = HarcMobileRecordingEdits(files: .init(root: root))
+        await edits.start(coordinator: host, foreground: true)
+        edits.editNotes("Queued notes", for: reference)
+        try await waitUntil { host.submissions.count == 1 }
+        edits.setPinned(true, for: reference)
+        await edits.flushNotes()
+        // Exercise the autosave controller's delayed next cycle while the exact
+        // notes operation is outstanding. Local pinning remains immediate.
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertTrue(edits.isPinned(reference))
+        XCTAssertTrue(host.pinValues.isEmpty, "Pin must use the revision after queued notes settle")
+        try host.completeQueuedNotes()
+        host.applyImmediately = true
+        edits.synchronize()
+        try await waitUntil { host.pinValues == [true] && host.recordings.first?.pinned == true }
+        try await waitUntil { edits.status(for: reference) == .synced }
+        edits.setForeground(false)
+    }
+
+    @MainActor
+    func testPinAcknowledgementKeepsPhoneOverrideUntilLibraryCacheCatchesUp() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = HarcMobileRecordingEditFiles(root: root)
+        let summary = try hostRecording(origin: localRecording().originID)
+        let reference = HarcMobileRecordingReference.origin(try XCTUnwrap(summary.originID))
+        let host = RecordingEditHostFixture(summary: summary)
+        host.applyImmediately = true; host.hidePinFromCache = true
+        let edits = HarcMobileRecordingEdits(files: files)
+        await edits.start(coordinator: host, foreground: true)
+        edits.setPinned(true, for: reference)
+        try await waitUntil { host.pinValues == [true] }
+        await edits.flushNotes()
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertFalse(try XCTUnwrap(host.recordings.first).pinned)
+        XCTAssertTrue(edits.isPinned(reference, hostValue: false))
+        XCTAssertTrue(edits.entries[reference]?.pinPending == true)
+        edits.setForeground(false)
+        let restored = HarcMobileRecordingEdits(files: files)
+        await restored.start(coordinator: host, foreground: true)
+        XCTAssertTrue(restored.isPinned(reference, hostValue: false))
+        host.revealServerSnapshot()
+        restored.synchronize()
+        try await waitUntil { restored.entries[reference]?.pinPending == false }
+        XCTAssertTrue(restored.isPinned(reference, hostValue: try XCTUnwrap(host.recordings.first).pinned))
+        XCTAssertEqual(host.pinValues, [true])
+        restored.setForeground(false)
+    }
+
+    @MainActor
+    func testSettledPinDoesNotOverwriteLaterMacChange() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let summary = try hostRecording(origin: localRecording().originID)
+        let reference = HarcMobileRecordingReference.origin(try XCTUnwrap(summary.originID))
+        let host = RecordingEditHostFixture(summary: summary)
+        host.applyImmediately = true; host.hidePinFromCache = true
+        let edits = HarcMobileRecordingEdits(files: .init(root: root))
+        await edits.start(coordinator: host, foreground: true)
+        edits.setPinned(true, for: reference)
+        try await waitUntil { host.pinValues == [true] }
+        try await Task.sleep(for: .seconds(2))
+        try host.editPinOnMac(false)
+        edits.synchronize()
+        try await waitUntil { edits.entries[reference]?.pinPending == false }
+        XCTAssertEqual(host.pinValues, [true], "An old acknowledged intent must not be signed again")
+        XCTAssertFalse(edits.isPinned(reference, hostValue: false))
+        edits.setForeground(false)
+    }
+
+    @MainActor
+    func testLateDetailCannotBindPhoneNotesToAnotherHost() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let summary = try hostRecording(origin: localRecording().originID)
+        let reference = HarcMobileRecordingReference.origin(try XCTUnwrap(summary.originID))
+        let host = RecordingEditHostFixture(summary: summary)
+        host.changesAuthorityDuringRead = true
+        let edits = HarcMobileRecordingEdits(files: .init(root: root))
+        await edits.start(coordinator: host, foreground: true)
+        edits.editNotes("Keep these notes on this iPhone", for: reference)
+        try await waitUntil { host.detailReadCount > 0 }
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertNil(edits.entries[reference]?.binding)
+        XCTAssertTrue(host.submissions.isEmpty)
+        XCTAssertEqual(edits.text(for: reference), "Keep these notes on this iPhone")
+        edits.setForeground(false)
+    }
+
+    @MainActor
+    func testForeignRecordingDetailCannotPopulatePhoneNotes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let reference = HarcMobileRecordingReference.origin(try localRecording().originID)
+        let foreign = try hostRecording(origin: localRecording(deviceByte: 2).originID)
+        let host = RecordingEditHostFixture()
+        let edits = HarcMobileRecordingEdits(files: .init(root: root))
+        await edits.start(coordinator: host, foreground: true)
+        XCTAssertFalse(edits.observe(try .init(summary: foreign, notesMarkdown: "Other recording"),
+            reference: reference, expectedBinding: try host.recordingEditBinding()))
+        XCTAssertNil(edits.entries[reference])
+        XCTAssertEqual(edits.text(for: reference), "")
+        edits.setForeground(false)
+    }
+
+    func testRetainedMetadataCannotRouteToAnotherAuthorityOfSameLibrary() throws {
+        let key = SoftwareP256SigningKey()
+        let authority = SoftwareP256SigningKey().publicKey.hostAuthorityID
+        let library = LibraryID(UUID())
+        let operation = OperationID(UUID())
+        let canonical = CanonicalRecordingID(UUID())
+        let grant = GrantID(UUID())
+        let issuedAt = TransportTrustFixtures.nowMilliseconds
+        let expiresAt = issuedAt + HarcProtocolLimits.initialCommandLifetimeMilliseconds
+        var payload = Harc_V1_MetadataMutationV1()
+        payload.protocol = HarcProtocolVersion.v1.protobufV1()
+        payload.libraryID = Harc_V1_LibraryIDV1(library)
+        payload.hostAuthorityID = Harc_V1_HostAuthorityIDV1(authority)
+        payload.requestingDeviceID = Harc_V1_DeviceIDV1(key.publicKey.deviceID)
+        payload.grantID = Harc_V1_GrantIDV1(grant)
+        payload.grantEpoch = 1
+        payload.operationID = Harc_V1_OperationIDV1(operation)
+        payload.issuedAtUnixMs = issuedAt; payload.expiresAtUnixMs = expiresAt
+        payload.canonicalRecordingID = Harc_V1_CanonicalRecordingIDV1(canonical)
+        payload.expectedRevision = EntityRevision.initial.rawValue
+        var notes = Harc_V1_SetNotesMarkdownMutationV1(); notes.markdown = "Synthetic protected notes"
+        payload.mutation = .setNotesMarkdown(notes)
+        let bytes = try payload.serializedData()
+        let envelope = try HarcSignedEnvelopeV1(messageType: .metadataMutation, protocolVersion: .v1,
+            libraryID: library, hostAuthorityID: authority, signerDeviceID: key.publicKey.deviceID,
+            grantID: grant.rawValue, grantEpoch: 1, operationID: operation.rawValue,
+            issuedAtUnixMilliseconds: issuedAt, expiresAtUnixMilliseconds: expiresAt,
+            payloadType: .metadataMutation, expectedRevision: EntityRevision.initial.rawValue,
+            payloadSHA256: HarcSignedEnvelopeV1.payloadDigest(bytes))
+        let signed = try HarcSignedObjectV1.sign(header: envelope, exactPayloadBytes: bytes, using: key)
+        let queued = try OfflineMetadataMutation(operationID: operation, libraryID: library,
+            canonicalRecordingID: canonical, expectedRevision: .initial, kind: .setNotes,
+            exactPayload: signed.exactFramedBytes,
+            createdAt: Date(timeIntervalSince1970: Double(issuedAt) / 1_000))
+        XCTAssertTrue(try HarcMobileSignedMetadataMutation.matchesDestination(queued,
+            libraryID: library, hostAuthorityID: authority, devicePublicKey: key.publicKey))
+        XCTAssertFalse(try HarcMobileSignedMetadataMutation.matchesDestination(queued,
+            libraryID: library, hostAuthorityID: SoftwareP256SigningKey().publicKey.hostAuthorityID,
+            devicePublicKey: key.publicKey))
+        XCTAssertFalse(try HarcMobileSignedMetadataMutation.matchesDestination(queued,
+            libraryID: LibraryID(UUID()), hostAuthorityID: authority, devicePublicKey: key.publicKey))
+        XCTAssertThrowsError(try HarcMobileSignedMetadataMutation.matchesDestination(queued,
+            libraryID: library, hostAuthorityID: authority, devicePublicKey: SoftwareP256SigningKey().publicKey))
+    }
+
+    func testNotesFilesRejectSymlinkedDirectoryWithoutChangingTarget() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let target = root.appendingPathComponent("target", isDirectory: true)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        let sentinel = target.appendingPathComponent("keep.txt")
+        try Data("keep".utf8).write(to: sentinel)
+        let link = root.appendingPathComponent("notes")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        let files = HarcMobileRecordingEditFiles(root: link)
+        let reference = HarcMobileRecordingReference.origin(try localRecording().originID)
+        do { try await files.save(.init(reference: reference)); XCTFail("A symlink is not a notes directory") }
+        catch { XCTAssertEqual(try Data(contentsOf: sentinel), Data("keep".utf8)) }
+        do { _ = try await files.loadAll(); XCTFail("A symlink cannot supply restored notes") }
+        catch { XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: target.path), ["keep.txt"]) }
+    }
+
+    @MainActor
+    private func waitUntil(file: StaticString = #filePath, line: UInt = #line,
+                           _ predicate: @escaping @MainActor () -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+        while !predicate(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(predicate(), "Expected autosave state did not settle", file: file, line: line)
+    }
+
     private func revisedSummary(_ original: LibraryRecordingSummary) throws -> LibraryRecordingSummary {
         try .init(canonicalID: original.canonicalID, originID: original.originID,
                   revision: original.revision.next(), startedAt: original.startedAt,
@@ -464,5 +790,69 @@ final class HarcMobileRecordingDetailPresentationTests: XCTestCase {
     ) throws -> LibraryRecordingSummary {
         try .init(canonicalID: CanonicalRecordingID(UUID()), originID: origin, revision: .initial,
                   startedAt: .distantPast, processing: ProcessingDescriptor(state: state))
+    }
+}
+
+@MainActor
+private final class RecordingEditHostFixture: HarcMobileRecordingEditSyncing {
+    var recordings: [LibraryRecordingSummary]
+    var conflicts: [VisibleLibraryConflict] = []
+    var binding = "fixture-original-authority"
+    var notes = ""
+    var serverSummary: LibraryRecordingSummary?
+    var hidePinFromCache = false
+    var changesAuthorityDuringRead = false
+    var detailReadCount = 0
+    var applyImmediately = false
+    var submissions: [String] = []
+    var pinValues: [Bool] = []
+    var pending = Set<OperationID>()
+    var pendingKinds: [OperationID: OfflineMetadataMutationKind] = [:]
+    init(summary: LibraryRecordingSummary? = nil) { recordings = summary.map { [$0] } ?? [] }
+    func recordingEditBinding() throws -> String { binding }
+    func pendingMetadataOperationIDs() throws -> Set<OperationID> { pending }
+    func hasPendingEdit(summary: LibraryRecordingSummary, kind: OfflineMetadataMutationKind) throws -> Bool {
+        pendingKinds.values.contains(kind)
+    }
+    func recordingDetail(canonicalID: CanonicalRecordingID) async throws -> LibraryRecordingDetail {
+        detailReadCount += 1
+        let detail = try LibraryRecordingDetail(summary: XCTUnwrap(serverSummary ?? recordings.first), notesMarkdown: notes)
+        if changesAuthorityDuringRead { binding += "-changed" }
+        return detail
+    }
+    func mutationKind(for conflict: VisibleLibraryConflict) throws -> OfflineMetadataMutationKind? { .setNotes }
+    func acceptHostValue(for conflict: VisibleLibraryConflict) throws {}
+    func submitMetadataMutationWithOperationID(summary: LibraryRecordingSummary,
+        mutation: HarcMobileMetadataMutation, expectedBinding: String?,
+        onQueued: (@MainActor (OperationID) async throws -> Void)?) async throws -> HarcMobileLibraryCoordinator.MetadataSubmission {
+        guard expectedBinding == binding else { throw CocoaError(.fileReadNoPermission) }
+        let op = OperationID(UUID())
+        pending.insert(op)
+        pendingKinds[op] = mutation.queueKind
+        try await onQueued?(op)
+        if case .setNotesMarkdown(let text) = mutation { submissions.append(text ?? "") }
+        if case .setPinned(let value) = mutation { pinValues.append(value) }
+        if applyImmediately { try completeQueuedNotes() }
+        return .init(outcome: applyImmediately ? .applied : .queuedOffline, operationID: op)
+    }
+    func completeQueuedNotes() throws {
+        notes = submissions.last ?? ""
+        pending.removeAll()
+        pendingKinds.removeAll()
+        if let summary = serverSummary ?? recordings.first {
+            serverSummary = try .init(canonicalID: summary.canonicalID, originID: summary.originID,
+                revision: summary.revision.next(), startedAt: summary.startedAt,
+                pinned: pinValues.last ?? summary.pinned, processing: summary.processing)
+            if !hidePinFromCache || pinValues.isEmpty { revealServerSnapshot() }
+        }
+    }
+    func revealServerSnapshot() {
+        if let serverSummary { recordings = [serverSummary] }
+    }
+    func editPinOnMac(_ pinned: Bool) throws {
+        let summary = try XCTUnwrap(serverSummary ?? recordings.first)
+        serverSummary = try .init(canonicalID: summary.canonicalID, originID: summary.originID,
+            revision: summary.revision.next(), startedAt: summary.startedAt,
+            pinned: pinned, processing: summary.processing)
     }
 }

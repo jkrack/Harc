@@ -31,6 +31,8 @@ public extension NSNotification.Name {
 /// This view is hosted by `HarcWindowController`.
 public struct HarcWindowRootView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
+    @Environment(\.timeZone) private var timeZone
     @ObservedObject var libraryVM: LibraryViewModel
     @ObservedObject var recordingState: RecordingState
     @ObservedObject var bridge: HarcAppBridge
@@ -1234,42 +1236,15 @@ public struct HarcWindowRootView: View {
     /// to match `selection`.
     func recordingLabel(_ rec: Recording) -> some View {
         let isSelected = selection == .recording(wavPath: rec.wavPath)
-        return HStack(alignment: .top, spacing: HarcSpacing.sm) {
-            Image(systemName: rec.pinned ? "pin.fill" : "waveform")
-                .foregroundStyle(HarcTideStyle.cyan) // pinned is decoration, not status — the glyph shape carries it
-                .frame(width: 18, alignment: .center)
-                .padding(.top, 2)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(LibraryRecordingPresentation.title(for: rec))
-                    .font(isSelected ? .harcBody.weight(.semibold) : .harcBody)
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-                    .truncationMode(.tail)
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: HarcSpacing.xs) {
-                    Text(Self.rowSecondaryLine(for: rec))
-                    if let deviceID = rec.originID?.deviceID {
-                        Text("·")
-                        Text(libraryVM.originDeviceLabel(for: deviceID))
-                    }
-                }
-                .font(.harcCaption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .help(libraryVM.originLabel(for: rec))
-                // Untitled recordings need this context most of all.
-                if !rec.preview.isEmpty {
-                    Text(rec.preview)
-                        .font(.harcCaption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.vertical, HarcSpacing.xs)
-        .frame(minHeight: 44, alignment: .topLeading)
+        return RecordingRowContent(
+            recording: rec,
+            isSelected: isSelected,
+            deviceLabel: rec.originID.map { libraryVM.originDeviceLabel(for: $0.deviceID) },
+            originHelp: libraryVM.originLabel(for: rec),
+            locale: locale,
+            timeZone: timeZone
+        )
+        .equatable()
         // Quiet selection. The system's emphasized accent fill made the
         // selected row the loudest element in a window whose real content is
         // a paragraph of text — the eye landed in the sidebar and had to be
@@ -1291,6 +1266,54 @@ public struct HarcWindowRootView: View {
         // Double-click used to open the second window; the detail pane IS
         // the editor now, so a second click has nothing extra to add.
         .contextMenu { contextMenu(for: rec) }
+    }
+
+    private struct RecordingRowContent: View, Equatable {
+        let recording: Recording
+        let isSelected: Bool
+        let deviceLabel: String?
+        let originHelp: String
+        let locale: Locale
+        let timeZone: TimeZone
+
+        var body: some View {
+            HStack(alignment: .top, spacing: HarcSpacing.sm) {
+                Image(systemName: recording.pinned ? "pin.fill" : "waveform")
+                    .foregroundStyle(HarcTideStyle.cyan) // pinned is decoration, not status — the glyph shape carries it
+                    .frame(width: 18, alignment: .center)
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(LibraryRecordingPresentation.title(for: recording, locale: locale, timeZone: timeZone))
+                        .font(isSelected ? .harcBody.weight(.semibold) : .harcBody)
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .truncationMode(.tail)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: HarcSpacing.xs) {
+                        Text(HarcWindowRootView.rowSecondaryLine(for: recording, locale: locale, timeZone: timeZone))
+                        if let deviceLabel {
+                            Text("·")
+                            Text(deviceLabel)
+                        }
+                    }
+                    .font(.harcCaption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .help(originHelp)
+                    // Untitled recordings need this context most of all.
+                    if !recording.preview.isEmpty {
+                        Text(recording.preview)
+                            .font(.harcCaption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.vertical, HarcSpacing.xs)
+            .frame(minHeight: 44, alignment: .topLeading)
+        }
     }
 
     @ViewBuilder

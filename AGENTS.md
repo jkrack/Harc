@@ -307,6 +307,14 @@ the Host retry path before staging or ready publication.
 
 ## Reliability Rules
 
+- Automatic local UI hang diagnostics must stay off the main actor and recording
+  pipeline. Sample only Harc's own PID, without elevation or weakened signing;
+  bound capture frequency, subprocess lifetime and local retention. Never add
+  recording content or sync/upload these reports. Sleep, stale heartbeats and
+  test launches must not produce normal-user reports. Validate with
+  `HarcHangMonitorTests` and an Xcode Harc build. See
+  `docs/operations/local-hang-diagnostics.md`.
+
 - VAD compaction retains original gaps up to 100 ms to avoid cutting speech at
   maximum-duration segment splits. Preserve those samples and their original
   timestamp mapping; do not insert synthetic silence. Keep longer silence

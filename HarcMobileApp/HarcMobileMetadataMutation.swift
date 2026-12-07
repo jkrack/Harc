@@ -108,6 +108,25 @@ struct HarcMobileSignedMetadataMutation: Sendable {
         )
     }
 
+    /// Route only an authenticated, exact retained command to its original
+    /// Library and Host authority. No payload or operation identity is renewed.
+    static func matchesDestination(_ queued: OfflineMetadataMutation, libraryID: LibraryID,
+                                   hostAuthorityID: HostAuthorityID,
+                                   devicePublicKey: P256X963PublicKey) throws -> Bool {
+        let signed = try HarcSignedObjectV1.decode(queued.exactPayload)
+        guard case .metadataMutation(let exact) = try signed.authenticateRegisteredPayload(
+            using: devicePublicKey, purpose: .historicalEvidence).payload,
+              try exact.message.operationID.domainValue() == queued.operationID,
+              try exact.message.libraryID.domainValue() == queued.libraryID,
+              try exact.message.canonicalRecordingID.domainValue() == queued.canonicalRecordingID,
+              try exact.message.requestingDeviceID.domainValue() == devicePublicKey.deviceID,
+              exact.message.expectedRevision == queued.expectedRevision.rawValue else {
+            throw HarcMobileLibraryError.malformedResponse
+        }
+        return try exact.message.libraryID.domainValue() == libraryID
+            && exact.message.hostAuthorityID.domainValue() == hostAuthorityID
+    }
+
     static func request(
         for queued: OfflineMetadataMutation
     ) -> Harc_V1_ApplyMetadataMutationRequestV1 {

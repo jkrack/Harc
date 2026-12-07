@@ -53,7 +53,7 @@ public enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable
         case .modes: return "Manage writing modes, app rules, and vocabulary."
         case .ai: return "Manage models and automatic summaries on this Mac."
         case .agents: return "Connect tools to your Harc Library with local MCP access."
-        case .about: return "Version, updates, storage, and permissions."
+        case .about: return "Version, updates, storage, and troubleshooting."
         }
     }
 }
@@ -194,6 +194,8 @@ enum SettingsSearchIndex {
                          "read-only", "transcript", "permissions"]),
 
         // About
+        .init(pane: .about, label: "Save local hang reports",
+              keywords: ["hang", "freeze", "beachball", "slow", "diagnostics", "stack", "sample", "troubleshooting"]),
         .init(pane: .about, label: "Check for updates",
               keywords: ["sparkle", "version", "upgrade", "release"]),
         .init(pane: .about, label: "Storage",

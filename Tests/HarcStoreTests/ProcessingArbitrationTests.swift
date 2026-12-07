@@ -7,6 +7,25 @@ import Testing
 
 @Suite("Host and edge processing arbitration")
 struct ProcessingArbitrationTests {
+    @Test("automatic titles publish with the winner while custom titles remain authoritative")
+    func automaticTitleKeepsManualTitleAndWinningProjection() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try await RecordingStore.inMemory()
+        let stored = try await store.upsert(Recording(wavPath: root.appendingPathComponent("synthetic-topic.wav").path,
+            startedAt: Date(), title: "My manual title"))
+        let id = try #require(stored.id)
+        try await store.applyAcceptedEdgeTranscript(recordingID: id,
+            text: "The discussion focused on next quarter budget planning.", modelID: "synthetic-edge")
+        let ready = try #require(try await store.fetch(id: id))
+        #expect(ready.title == "My manual title")
+        #expect(ready.displayTitle == "My manual title")
+        #expect(ready.suggestedTitle == "Next quarter budget planning")
+        #expect(try await !store.publishHostProcessedProjectionIfNotReady(recordingID: id, suggestedTitle: "Late losing suggestion"))
+        #expect(try await store.fetch(id: id)?.suggestedTitle == ready.suggestedTitle)
+    }
+
     @Test func boundedFailurePersistsAcrossReopenAndReadyWinnerRejectsLateFailure() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("processing-diagnostic-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

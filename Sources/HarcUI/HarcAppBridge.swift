@@ -195,6 +195,7 @@ public final class HarcAppBridge: ObservableObject {
     /// Trigger Sparkle's check-for-updates UI. nil in previews/tests and
     /// under UI testing, where the updater isn't started.
     public var onCheckForUpdates: (() -> Void)?
+    public var onRevealHangReports: () -> Void = {}
     /// Install a known update (re-presents Sparkle's update sheet).
     public var onInstallUpdate: (() -> Void)?
     public var onStartDictation: () -> Void = {}

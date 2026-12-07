@@ -32,6 +32,17 @@ public struct AboutSettingsView: View {
 
     private var troubleshootingSection: some View {
         Section {
+            VStack(alignment: .leading, spacing: HarcSpacing.sm) {
+                Toggle("Save local hang reports", isOn: $prefs.localHangDiagnosticsEnabled)
+                Text("If Harc stops responding, save a short stack sample on this Mac. Reports may contain local file paths and system details. They are never uploaded or synced.")
+                    .font(.harcLabel)
+                    .foregroundStyle(Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Open Hang Reports") { bridge.onRevealHangReports() }
+                    .controlSize(.small)
+            }
+            .padding(.vertical, HarcSpacing.xs)
+
             HStack(alignment: .top, spacing: HarcSpacing.md) {
                 Image(systemName: "lock.shield")
                     .foregroundStyle(Color.accentColor)
