@@ -58,7 +58,7 @@ class CurrentCandidateReadinessTests(unittest.TestCase):
                 if line.startswith('| Candidate version/build identification |')]
         self.assertEqual(len(rows), 1, 'exactly one live candidate identity row required')
         self.assertIn(f'Match source {version} ({build});', rows[0])
-        self.assertIn(f'No {version} phone artifact is selected or qualified;', rows[0])
+        self.assertIn('Artifact qualification:', rows[0])
 
     def test_live_gate_row_matches_project_configuration(self):
         root = SCRIPT.parents[1]
@@ -70,12 +70,12 @@ class CurrentCandidateReadinessTests(unittest.TestCase):
     def test_live_gate_row_rejects_drift_without_relabeling_history(self):
         row = ('| Candidate version/build identification | Identified only | '
                'Match source 0.14.13 (68); retain receipts. '
-               'No 0.14.13 phone artifact is selected or qualified; |')
+               'Artifact qualification: not selected. |')
         history = '\nSource preparation inputs were refreshed for 0.14.10 (65).'
         self.assert_live_gate_identity(row + history, '0.14.13', '68')
         for changed in (row.replace('Match source 0.14.13', 'Match source 0.14.10'),
                         row.replace('(68)', '(65)'),
-                        row.replace('No 0.14.13', 'No 0.14.10'),
+                        row.replace('Artifact qualification:', 'Unscoped artifact:'),
                         '', row + '\n' + row):
             with self.subTest(record=changed), self.assertRaises(AssertionError):
                 self.assert_live_gate_identity(changed + history, '0.14.13', '68')

@@ -852,8 +852,9 @@ evidence; do not expand this exception to other dependency changes.
 Releases auto-install via Sparkle, so the appcast must be updated with a
 signed entry for every release — in this order:
 
-1. Bump `MARKETING_VERSION` + `CURRENT_PROJECT_VERSION` in `project.yml`,
-   run `xcodegen generate`, build with `./scripts/build-release.sh`
+1. Bump `MARKETING_VERSION` + `CURRENT_PROJECT_VERSION` in `project.yml` and
+   the fallback version in `Sources/HarcCore/Version.swift`. Run `VersionTests`,
+   then `xcodegen generate` and build with `./scripts/build-release.sh`
    (Developer ID + hardened runtime + secure timestamps). Do NOT ship
    `build-local.sh` output — it is ad-hoc signed and not notarizable.
 2. Notarize and staple, in that order:
