@@ -43,6 +43,7 @@ public final class HarcPreferences: ObservableObject {
         static let dictationSoundsEnabled = "harc.dictationSoundsEnabled"
         static let persistentDictationHUD = "harc.persistentDictationHUD"
         static let updateChecksEnabled = "harc.updateChecksEnabled"
+        static let localHangDiagnosticsEnabled = "harc.localHangDiagnosticsEnabled"
         static let preRollEnabled = "harc.preRollEnabled"
         static let systemAudioEnabled = "harc.systemAudioEnabled"
         static let microphoneSelection = "harc.microphoneSelection"
@@ -447,6 +448,11 @@ public final class HarcPreferences: ObservableObject {
         didSet { UserDefaults.standard.set(updateChecksEnabled, forKey: Key.updateChecksEnabled) }
     }
 
+    /// Automatic diagnostics stay on this Mac and never join Host sync.
+    @Published public var localHangDiagnosticsEnabled: Bool {
+        didSet { UserDefaults.standard.set(localHangDiagnosticsEnabled, forKey: Key.localHangDiagnosticsEnabled) }
+    }
+
     public static let shared = HarcPreferences()
 
     public init() {
@@ -522,6 +528,7 @@ public final class HarcPreferences: ObservableObject {
         self.dictationSoundsEnabled = defaults.object(forKey: Key.dictationSoundsEnabled) as? Bool ?? true
         self.persistentDictationHUD = defaults.object(forKey: Key.persistentDictationHUD) as? Bool ?? false
         self.updateChecksEnabled = defaults.object(forKey: Key.updateChecksEnabled) as? Bool ?? true
+        self.localHangDiagnosticsEnabled = defaults.object(forKey: Key.localHangDiagnosticsEnabled) as? Bool ?? true
         let rawAppearance = defaults.string(forKey: Key.appearance) ?? Appearance.system.rawValue
         self.appearance = Appearance(rawValue: rawAppearance) ?? .system
         let rawRuntimeRole = defaults.string(forKey: Key.runtimeRole)

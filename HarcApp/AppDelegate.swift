@@ -92,6 +92,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
     private let launcher = DaemonLauncher()
     let state = RecordingState()
     let prefs = HarcPreferences.shared
+    private var hangMonitor: HarcHangMonitor?
+    private var hangSleepObservers: [NSObjectProtocol] = []
 
     // MARK: - Menu bar bridge
     let bridge: HarcAppBridge
@@ -713,6 +715,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         refreshActivationPolicy()
+        configureHangDiagnostics()
         if !isUITesting {
             Task.detached(priority: .utility) {
                 let defaults = UserDefaults.standard
@@ -998,6 +1001,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
         }
     }
 
+    private func configureHangDiagnostics() {
+        // App-hosted/UI fixtures must never write normal-user diagnostics or
+        // sample the test runner. Core tests use explicit disposable roots.
+        guard !isUITesting,
+              ProcessInfo.processInfo.environment["HARC_UI_TESTING"] != "1",
+              ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
+              ProcessInfo.processInfo.environment["XCTestBundlePath"] == nil else { return }
+        let monitor = HarcHangMonitor { [weak self] in
+            guard let self else { return HarcHangContext() }
+            let capture: HarcHangContext.Capture = (state.isStopping || bridge.recordingStopInFlight)
+                ? .stopping : (state.isPreparing ? .preparing : (state.isRecording ? .recording : .idle))
+            return HarcHangContext(
+                role: HarcHangContext.Role(rawValue: prefs.runtimeRole.rawValue) ?? .unknown,
+                capture: capture,
+                recordingElapsedSeconds: state.recordingStartedAt.map {
+                    max(0, Int((state.stopRequestedAt ?? Date()).timeIntervalSince($0)))
+                },
+                dictationActive: dictationState.isActive,
+                applicationActive: NSApp.isActive
+            )
+        }
+        hangMonitor = monitor
+        prefs.$localHangDiagnosticsEnabled
+            .sink { enabled in enabled ? monitor.start() : monitor.stop() }
+            .store(in: &cancellables)
+        bridge.onRevealHangReports = { [weak self, monitor] in
+            monitor.prepareReportsDirectory { [weak self] result in
+                switch result {
+                case .success(let url): NSWorkspace.shared.open(url)
+                case .failure(let error): self?.presentError(error)
+                }
+            }
+        }
+        for (name, suspended) in [
+            (NSWorkspace.willSleepNotification, true),
+            (NSWorkspace.didWakeNotification, false),
+        ] {
+            hangSleepObservers.append(NSWorkspace.shared.notificationCenter.addObserver(
+                forName: name, object: nil, queue: nil
+            ) { [monitor] _ in monitor.setSuspended(suspended) })
+        }
+    }
+
     func applicationShouldTerminate(
         _ sender: NSApplication
     ) -> NSApplication.TerminateReply {
@@ -1043,6 +1089,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        hangMonitor?.stop()
+        for token in hangSleepObservers { NSWorkspace.shared.notificationCenter.removeObserver(token) }
+        hangSleepObservers.removeAll()
         if let token = terminateToken {
             SystemWorkspace.shared.removeObserver(token)
             terminateToken = nil
