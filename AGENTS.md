@@ -1,12 +1,18 @@
 # AGENTS.md
 
-Guidance for Codex when working in this repository.
+Guidance for coding agents (Codex, Claude Code) working in this repository.
+`CLAUDE.md` is the short orientation (products, layout, build commands);
+this file is the canonical rulebook.
 
 ## Project
 
-**Harc** is a local-first macOS speech-to-text app. It lives in the menu bar,
-captures long meetings, transcribes on Apple Silicon, stores recordings and
-transcripts in a searchable library, and prepares context for LLM paste workflows.
+**Harc** is a local-first macOS speech-to-text app (currently 0.14.26, build 83
+— see `project.yml`). It is a Dock app with a menu-bar status item and compact
+panel; it captures long meetings, transcribes on Apple Silicon, stores
+recordings and transcripts in a searchable library, and prepares context for
+LLM paste workflows. A Mac can act as the Host for adopted clients: the
+`HarcMobile` iPhone app (with its `HarcMobileWidgets` Live Activity) and
+secondary Macs, optionally reached through the `CloudflareRelay/` blind relay.
 
 The repo is no longer greenfield. Treat the current SwiftPM/Xcode project as
 authoritative.
@@ -40,7 +46,16 @@ Flag the user before violating these product decisions.
 - `Sources/HarcCore/` defines shared IPC, version, runtime log, and vocabulary
   types.
 - `Sources/HarcSTT/` is the `harc-stt` executable daemon. It receives IPC
-  requests and uses FluidAudio for transcription, VAD, diarization, and stitching.
+  requests on `~/.harc/stt.sock`. Transcription defaults to Apple's on-device
+  SpeechTranscriber (`apple-speech-transcriber`); FluidAudio provides VAD and
+  diarization, and the legacy Parakeet engines (`v2`, `unified`) are explicit
+  diagnostic overrides only (`HarcVersion.sttModelID`,
+  `docs/plans/2026-11-16-apple-speech-migration.md`).
+- `Sources/HarcMCP/` is the bundled `harc-mcp` stdio MCP server;
+  `Sources/HarcCLI/` is the `harcctl` pairing/upload diagnostic client
+  (`docs/operations/host-pairing-cli.md`), not shipped in the app.
+- `HarcMobileApp/` is the iPhone client (see its `README.md`);
+  `CloudflareRelay/` is the opt-in Harc Remote blind relay Worker.
 - `Sources/HarcClient/` launches and talks to the daemon, chunks WAV files,
   assembles transcript output, writes sibling transcript files, and handles
   vocabulary replacement.
@@ -625,9 +640,11 @@ only the source revision may vary within a restore prefix. Reuse source
 modification times only after a content checksum matches. Keep runtime fixtures,
 credentials and validation evidence outside caches. See
 `docs/operations/ci-build-caching.md` for cache paths and validation.
-PRs and pushes to main also run the bounded, credential-free relay lane:
-`node --test scripts/check-production-privacy.regression.mjs` and `npm run check`
-from `CloudflareRelay/` (source policy, types, local tests and dry bundles only).
+PRs and pushes to main also run the bounded, credential-free relay lane: after
+`npm ci`, both `node --test scripts/check-production-privacy.regression.mjs`
+and `npm run check` run with `CloudflareRelay/` as the working directory (the
+script path is relative to it; source policy, types, local tests and dry
+bundles only).
 Pushes to main run `bash scripts/test-post-merge-smoke.sh` for package manifest
 validation, protocol contracts, tooling regressions and Xcode project generation. This smoke check does not compile or launch the app and cannot
 replace pre-merge CI or release qualification.
@@ -759,7 +776,13 @@ it always remains unqualified and cannot substitute for artifact/device gates.
 The shared `Harc` scheme in `project.yml` includes `HarcAppTests` and
 `HarcAppUITests`. Run it with `xcodebuild -project Harc.xcodeproj
 -scheme Harc -destination 'platform=macOS,arch=arm64'
--parallel-testing-enabled NO test` for app-hosted and UI validation. CI also
+-parallel-testing-enabled NO test` for app-hosted and UI validation. The
+`HarcMobile` scheme (app + embedded widget, `HarcMobileAppTests`,
+`HarcMobileUITests`) compiles without signing via `xcodebuild -project
+Harc.xcodeproj -scheme HarcMobile -destination 'generic/platform=iOS Simulator'
+build-for-testing CODE_SIGNING_ALLOWED=NO`. Pass `-derivedDataPath` on the SSD
+(`/Volumes/MacMiniSDD/HarcBuilds/derived/<name>`) for every local
+`xcodebuild`; the internal disk is small. CI also
 selects the Simulator-safe mobile UI cases explicitly; those do not qualify
 physical microphone, storage protection, or endurance behavior.
 
