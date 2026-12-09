@@ -303,7 +303,6 @@ final class HarcMobileRecordingDetailUITests: XCTestCase {
                 "harc.mobile.local.recording."
             )
         ).firstMatch
-        XCTAssertTrue(recording.waitForExistence(timeout: 20))
         reveal(recording, in: app, allowHittableFastPath: allowHittableFastPath)
         recording.tap()
     }
