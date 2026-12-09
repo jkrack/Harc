@@ -341,7 +341,6 @@ struct HarcMobileHostPillPresentation: Equatable {
         }
     }
 }
-
 struct HarcMobileCaptureHeroView: View {
     let state: HarcMobileCaptureCoordinator.State
     let audioLevel: () -> Double
@@ -367,9 +366,7 @@ struct HarcMobileCaptureHeroView: View {
                     .multilineTextAlignment(.center)
                 }
             case .recording:
-                VStack(spacing: 24) {
-                    HarcMobileLiveEnergyView(audioLevel: audioLevel)
-                        .frame(height: HarcTideStyle.recordingPlotHeight)
+                VStack(spacing: 20) {
                     control
                     VStack(spacing: 6) {
                         Text("Stop and save")
@@ -419,7 +416,7 @@ struct HarcMobileCaptureHeroView: View {
             } label: {
                 HarcPresenceBlob(
                     state: state.harcPresenceState,
-                    size: .tideRecording,
+                    size: .hero,
                     motion: .classic,
                     audioLevel: audioLevel
                 )
@@ -486,7 +483,6 @@ struct HarcMobileCaptureHeroView: View {
         }
     }
 }
-
 private struct HarcMobileBlobButtonStyle: ButtonStyle {
     let fluid: Bool
 
@@ -598,95 +594,57 @@ struct HarcMobileHostPill: View {
     }
 }
 
-enum HarcMobileTransferSummaryKind: Equatable {
-    case pending
-    case caughtUp
-}
-
-struct HarcMobileTransferSummaryView: View {
-    let kind: HarcMobileTransferSummaryKind
-    let presentation: HarcMobileCaptureStatusPresentation
+struct HarcMobileHomeSyncPill: View {
+    let presentation: HarcMobileHomeSyncPresentation
     let action: () -> Void
 
     var body: some View {
-        switch kind {
-        case .pending:
-            pendingCard
-        case .caughtUp:
-            caughtUpLine
-        }
-    }
-
-    private var pendingCard: some View {
         Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: presentation.systemImage)
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(iconColor)
-                    .frame(width: 34, height: 34)
-                    .background(iconColor.opacity(0.11), in: Circle())
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(presentation.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(presentation.detail)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 8) {
                 if presentation.tone == .checking {
-                    ProgressView().controlSize(.small)
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Image(systemName: presentation.systemImage)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(iconColor)
                 }
+                Text(presentation.title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                 Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 15)
-            .padding(.vertical, 14)
-            .background(cardBackground, in: RoundedRectangle(cornerRadius: 14))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .frame(minHeight: 44)
+            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 22))
             .overlay {
-                RoundedRectangle(cornerRadius: 14)
-                    .stroke(cardBorder, lineWidth: 1)
+                RoundedRectangle(cornerRadius: 22)
+                    .stroke(.primary.opacity(0.08), lineWidth: 1)
             }
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier(HarcMobileAccessibilityID.localRecordings)
-        .transition(.move(edge: .bottom).combined(with: .opacity))
-    }
-
-    private var caughtUpLine: some View {
-        HStack(spacing: 13) {
-            Image(systemName: "checkmark")
-                .font(.caption.weight(.bold))
-                .foregroundStyle(HarcMobilePalette.success)
-            Text(presentation.title)
-                .font(.caption)
-                .foregroundStyle(.primary)
-                .multilineTextAlignment(.center)
-        }
-        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Sync status")
+        .accessibilityValue(presentation.title)
+        .accessibilityHint("Opens sending details.")
+        .accessibilityIdentifier("harc.mobile.home.sync")
     }
 
     private var iconColor: Color {
-        presentation.tone == .critical
-            ? HarcMobilePalette.amber
-            : Color.secondary
-    }
-
-    private var cardBackground: AnyShapeStyle {
-        if presentation.tone == .critical {
-            return AnyShapeStyle(HarcMobilePalette.amber.opacity(0.08))
+        switch presentation.tone {
+        case .healthy:
+            HarcMobilePalette.success
+        case .attention:
+            HarcMobilePalette.amber
+        case .checking:
+            HarcMobilePalette.action
+        case .neutral:
+            Color.secondary
         }
-        return AnyShapeStyle(.thinMaterial)
-    }
-
-    private var cardBorder: Color {
-        if presentation.tone == .critical {
-            return HarcMobilePalette.amber.opacity(0.28)
-        }
-        return Color.primary.opacity(0.08)
     }
 }
 
@@ -861,39 +819,6 @@ private extension HarcMobileCaptureCoordinator.State {
         case .saved: 5
         case .storageExhausted: 6
         case .failed: 7
-        }
-    }
-}
-
-/// Samples the existing atomic meter only while visible. This trace is recent
-/// foreground activity, not a claim about the full recording or durable audio.
-private struct HarcMobileLiveEnergyView: View {
-    let audioLevel: () -> Double
-    @State private var samples: [Float] = []
-    @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        VStack(spacing: 4) {
-            HarcTideEnergyTrace(samples: samples, isLive: true)
-                .background(HarcTideStyle.plotFill, in: RoundedRectangle(cornerRadius: HarcTideStyle.plotRadius))
-            HStack {
-                Text("Recent microphone activity")
-                Spacer()
-                Text("now")
-            }
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-        }
-        .task(id: scenePhase) {
-            guard scenePhase == .active else { return }
-            while !Task.isCancelled {
-                let value = audioLevel()
-                samples.append(Float(value.isFinite ? min(1, max(0, value)) : 0))
-                if samples.count > 600 { samples.removeFirst(samples.count - 600) }
-                do { try await Task.sleep(for: .milliseconds(reduceMotion ? 250 : 33)) }
-                catch { return }
-            }
         }
     }
 }

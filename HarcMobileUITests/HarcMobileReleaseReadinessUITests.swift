@@ -42,7 +42,7 @@ final class HarcMobileReleaseReadinessUITests: XCTestCase {
         waitForExpectations(timeout: 10)
     }
 
-    func testFirstCaptureGuideIsOptionalAndReopensFromSetup() {
+    func testRecordingGuideLivesInSetupWithoutCrowdingRecordHome() {
         for category in ["UICTContentSizeCategoryL", "UICTContentSizeCategoryAccessibilityXXXL"] {
             let app = makeApp(rootID: UUID().uuidString, additionalArguments: [
                 "-UIPreferredContentSizeCategoryName", category,
@@ -50,28 +50,22 @@ final class HarcMobileReleaseReadinessUITests: XCTestCase {
             app.launch()
             let start = app.buttons["harc.mobile.record.start"]
             XCTAssertTrue(start.waitForExistence(timeout: 20))
-            let guide = app.buttons["harc.mobile.firstCapture.open"]
-            XCTAssertTrue(guide.waitForExistence(timeout: 10))
-            for _ in 0..<6 where !guide.isHittable { app.swipeUp() }
-            XCTAssertTrue(guide.isHittable)
-            guide.tap()
-            XCTAssertTrue(app.navigationBars["Recording guide"].waitForExistence(timeout: 10))
-            let shot = XCTAttachment(screenshot: app.screenshot())
-            shot.name = "iPhone-first-capture-guide-\(category)"
-            shot.lifetime = .keepAlways
-            add(shot)
-            app.buttons["harc.mobile.firstCapture.done"].tap()
-            XCTAssertTrue(app.navigationBars["Recording guide"].waitForNonExistence(timeout: 10))
+            XCTAssertFalse(app.buttons["harc.mobile.firstCapture.open"].exists)
             XCTAssertTrue(start.isEnabled)
             XCTAssertFalse(app.buttons["harc.mobile.record.stop"].exists)
-            for _ in 0..<6 where !app.buttons["harc.mobile.host.health"].isHittable { app.swipeDown() }
             openSetupAndSync(in: app)
             let reopen = app.buttons["harc.mobile.firstCapture.setupLink"]
             for _ in 0..<6 where !reopen.isHittable { app.swipeUp() }
             XCTAssertTrue(reopen.isHittable)
             reopen.tap()
             XCTAssertTrue(app.navigationBars["Recording guide"].waitForExistence(timeout: 10))
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.name = "iPhone-recording-guide-in-setup-\(category)"
+            shot.lifetime = .keepAlways
+            add(shot)
             XCTAssertFalse(app.buttons["harc.mobile.record.stop"].exists)
+            app.navigationBars["Recording guide"].buttons["Setup & Sync"].tap()
+            XCTAssertTrue(app.navigationBars["Setup & Sync"].waitForExistence(timeout: 10))
             app.terminate()
             XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))
         }
@@ -149,100 +143,46 @@ final class HarcMobileReleaseReadinessUITests: XCTestCase {
         keepTideScreenshot("Tide-Record")
     }
 
-    func testRecordEmptyTodayRemainsNavigableAtLargestText() {
-        let timelineID = "harc.mobile.record.today.timeline"
-        let populated = makeApp(
+    func testRecordHomeRemainsFocusedAtLargestTextAndLibraryOwnsTimeline() {
+        let app = makeApp(
             rootID: TestRoot.recordingEntry,
             additionalArguments: [
-                "--harc-ui-test-today-timeline",
-                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+                "--harc-ui-test-local-recording",
+                "-UIPreferredContentSizeCategoryName",
+                "UICTContentSizeCategoryAccessibilityXXXL",
             ]
         )
-        populated.launch()
-        XCTAssertTrue(populated.buttons["harc.mobile.record.start"].waitForExistence(timeout: 15))
-        let populatedToday = populated.buttons["harc.mobile.record.today"]
-        XCTAssertTrue(populatedToday.waitForExistence(timeout: 10), "Today must retain its navigable button role")
-        for _ in 0..<5 where !populatedToday.isHittable { populated.swipeUp() }
-        // Query the informational Canvas role explicitly and reject duplicate nodes.
-        let populatedTimelines = populated.otherElements.matching(identifier: timelineID)
-        let populatedTimeline = populatedTimelines.element
-        XCTAssertTrue(populatedTimeline.waitForExistence(timeout: 10))
-        XCTAssertEqual(populatedTimeline.label, "Recordings across the day")
-        let timelineValue = populatedTimeline.value as? String ?? ""
-        XCTAssertTrue(timelineValue.contains("1 recording:"), "Timeline must expose actual interval data: \(timelineValue)")
-        let dayBounds = Calendar.current.dateInterval(of: .day, for: .now)!
-        let fixtureStart = dayBounds.start.addingTimeInterval(dayBounds.duration / 2)
-        let time = DateFormatter()
-        time.timeStyle = .short
-        time.dateStyle = .none
-        XCTAssertTrue(timelineValue.contains("\(time.string(from: fixtureStart)) to \(time.string(from: fixtureStart.addingTimeInterval(300)))"))
-        XCTAssertEqual(populatedToday.label, "View recordings on this iPhone")
-        let tree = XCTAttachment(string: populated.debugDescription)
-        tree.name = "Timeline-accessibility-tree"
-        tree.lifetime = .keepAlways
-        add(tree)
-        XCTAssertEqual(populatedTimelines.count, 1)
-        XCTAssertEqual(populated.descendants(matching: .any).matching(identifier: timelineID).count, 1)
-        // The Canvas is informational, not an action. Check its rendered frame
-        // against the unobscured viewport; hittability belongs to the Today button.
-        func timelineViewport() -> CGRect {
-            let scroll = populated.scrollViews.firstMatch.frame.intersection(populated.frame)
-            let tabBar = populated.tabBars.firstMatch
-            let bottom = tabBar.exists ? min(scroll.maxY, tabBar.frame.minY) : scroll.maxY
-            return CGRect(x: scroll.minX, y: scroll.minY, width: scroll.width,
-                          height: max(0, bottom - scroll.minY))
-        }
-        for _ in 0..<5 where !timelineViewport().contains(populatedTimeline.frame) {
-            populated.swipeUp()
-        }
-        let fixtureAttachment = XCTAttachment(screenshot: populated.screenshot())
-        fixtureAttachment.name = "Record-populated-timeline-presentation-fixture-largest-text"
-        fixtureAttachment.lifetime = .keepAlways
-        add(fixtureAttachment)
-        XCTAssertTrue(populatedToday.isHittable)
-        XCTAssertFalse(populatedTimeline.frame.isEmpty)
-        XCTAssertTrue(
-            timelineViewport().contains(populatedTimeline.frame),
-            "Timeline frame \(populatedTimeline.frame) must fit viewport \(timelineViewport())"
-        )
-        XCTAssertTrue(populated.staticTexts["1 recording · 5 min"].exists)
-        XCTAssertEqual(populated.buttons.matching(identifier: "harc.mobile.record.today").count, 1)
-        populatedToday.tap()
-        let populatedRecordings = populated.navigationBars["On This iPhone"]
-        XCTAssertTrue(populatedRecordings.waitForExistence(timeout: 10))
-        XCTAssertFalse(populated.buttons["harc.mobile.record.stop"].exists)
-        populated.buttons["Done"].tap()
-        XCTAssertTrue(populatedRecordings.waitForNonExistence(timeout: 10))
-        XCTAssertTrue(populatedToday.waitForExistence(timeout: 10))
-        XCTAssertTrue(populatedTimeline.waitForExistence(timeout: 10))
-        XCTAssertTrue(populatedToday.isHittable)
-        populated.terminate()
-        XCTAssertTrue(populated.wait(for: .notRunning, timeout: 10))
-
-        let app = makeApp(rootID: TestRoot.recordingEntry)
-        app.launchArguments += [
-            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
-        ]
         app.launch()
+
         let start = app.buttons["harc.mobile.record.start"]
-        XCTAssertTrue(start.waitForExistence(timeout: 15))
-        let connection = app.buttons["harc.mobile.host.health"]
-        XCTAssertEqual(connection.label, "Mac connection")
-        XCTAssertEqual(connection.value as? String, "No Mac paired")
-        let today = app.buttons["harc.mobile.record.today"]
-        XCTAssertTrue(today.waitForExistence(timeout: 10), "Empty Today must retain its navigable button role")
-        for _ in 0..<5 where !today.isHittable { app.swipeUp() }
-        XCTAssertTrue(today.isHittable)
-        XCTAssertTrue(app.staticTexts["No recordings yet"].exists)
-        XCTAssertEqual(app.buttons.matching(identifier: "harc.mobile.record.today").count, 1)
-        XCTAssertEqual(app.otherElements.matching(identifier: timelineID).count, 0)
-        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: timelineID).count, 0)
-        let attachment = XCTAttachment(screenshot: app.screenshot())
-        attachment.name = "Record-empty-largest-text"
-        attachment.lifetime = .keepAlways
-        add(attachment)
-        today.tap()
-        XCTAssertTrue(app.navigationBars["On This iPhone"].waitForExistence(timeout: 10))
+        XCTAssertTrue(start.waitForExistence(timeout: 20))
+        XCTAssertTrue(start.isHittable)
+        XCTAssertTrue(app.buttons["harc.mobile.home.sync"].exists)
+        XCTAssertTrue(app.buttons["harc.mobile.host.health"].exists)
+        XCTAssertEqual(app.buttons["harc.mobile.host.health"].label, "Settings")
+        XCTAssertFalse(app.buttons["harc.mobile.record.recent"].exists)
+        XCTAssertFalse(app.buttons["harc.mobile.record.today"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)[
+            "harc.mobile.library.day.timeline"
+        ].exists)
+        let home = XCTAttachment(screenshot: app.screenshot())
+        home.name = "Record-focused-largest-text"
+        home.lifetime = .keepAlways
+        add(home)
+
+        app.tabBars.buttons["Library"].tap()
+        XCTAssertTrue(app.navigationBars["Library"].waitForExistence(timeout: 10))
+        let timeline = app.descendants(matching: .any)[
+            "harc.mobile.library.day.timeline"
+        ]
+        XCTAssertTrue(timeline.waitForExistence(timeout: 10))
+        let row = app.buttons.matching(
+            NSPredicate(
+                format: "identifier BEGINSWITH %@",
+                "harc.mobile.local.recording."
+            )
+        ).firstMatch
+        XCTAssertTrue(scrollUntilExists(row, in: app))
         XCTAssertFalse(app.buttons["harc.mobile.record.stop"].exists)
     }
 
@@ -375,18 +315,11 @@ final class HarcMobileReleaseReadinessUITests: XCTestCase {
         let app = makeApp(rootID: TestRoot.offlineReview)
         app.launch()
 
-        let hostPill = app.buttons["harc.mobile.host.health"]
-        XCTAssertTrue(hostPill.waitForExistence(timeout: 10))
-        hostPill.tap()
-        XCTAssertTrue(
-            app.descendants(matching: .any)[
-                "harc.mobile.setup-and-sync"
-            ].waitForExistence(timeout: 10)
-        )
-
+        let homeSync = app.buttons["harc.mobile.home.sync"]
+        XCTAssertTrue(homeSync.waitForExistence(timeout: 10))
+        homeSync.tap()
+        XCTAssertTrue(app.navigationBars["Sending to Mac"].waitForExistence(timeout: 10))
         let status = app.buttons["harc.mobile.host.sync-status"]
-        XCTAssertTrue(status.waitForExistence(timeout: 10))
-        status.tap()
         let transferStatus = app.descendants(matching: .any)["harc.mobile.sync.transfer-status"]
         XCTAssertTrue(transferStatus.waitForExistence(timeout: 10))
         let unpairedStatus = NSPredicate(
@@ -406,19 +339,15 @@ final class HarcMobileReleaseReadinessUITests: XCTestCase {
         expectation(for: unpairedLibrary, evaluatedWith: libraryStatus)
         waitForExpectations(timeout: 10)
         XCTAssertTrue(app.buttons["harc.mobile.library.refresh-action"].isEnabled)
-        for _ in 0..<2 {
-            let recovery = try XCTUnwrap(
-                scrollToHittableButton("harc.mobile.library.refresh-action", in: app),
-                recoveryDiagnostics(in: app)
-            )
-            recovery.tap()
-            XCTAssertTrue(app.navigationBars["Sending to Mac"].waitForNonExistence(timeout: 5))
-            XCTAssertTrue(app.navigationBars["Setup & Sync"].waitForExistence(timeout: 10))
-            status.tap()
-            XCTAssertTrue(app.navigationBars["Sending to Mac"].waitForExistence(timeout: 10))
-            XCTAssertTrue(scrollUntilExists(libraryStatus, in: app))
-            XCTAssertTrue(unpairedLibrary.evaluate(with: libraryStatus))
-        }
+        let recovery = try XCTUnwrap(
+            scrollToHittableButton("harc.mobile.library.refresh-action", in: app),
+            recoveryDiagnostics(in: app)
+        )
+        recovery.tap()
+        XCTAssertTrue(app.navigationBars["Setup & Sync"].waitForExistence(timeout: 10))
+        XCTAssertTrue(status.waitForExistence(timeout: 10))
+        status.tap()
+        XCTAssertTrue(app.navigationBars["Sending to Mac"].waitForExistence(timeout: 10))
 
         let setupBack = app.navigationBars["Sending to Mac"]
             .buttons["Setup & Sync"]
@@ -434,8 +363,11 @@ final class HarcMobileReleaseReadinessUITests: XCTestCase {
         local.tap()
         XCTAssertTrue(app.navigationBars["On This iPhone"].waitForExistence(timeout: 10))
         app.navigationBars["On This iPhone"].buttons["Setup & Sync"].tap()
-        app.buttons["Done"].tap()
+        app.navigationBars["Setup & Sync"].buttons["Done"].tap()
         XCTAssertTrue(app.navigationBars["Setup & Sync"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Sending to Mac"].waitForExistence(timeout: 10))
+        app.navigationBars["Sending to Mac"].buttons["Done"].tap()
+        XCTAssertTrue(app.navigationBars["Sending to Mac"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.tabBars.buttons["Record"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.tabBars.buttons["Record"].isSelected)
     }
@@ -738,12 +670,7 @@ final class HarcMobileReleaseReadinessUITests: XCTestCase {
             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryL",
         ])
         app.launch()
-        XCTAssertTrue(app.buttons["harc.mobile.record.recent"].waitForExistence(timeout: 20))
-        guard let today = scrollToHittableButton("harc.mobile.record.today", in: app) else {
-            XCTFail("The seeded recording must be reachable")
-            return
-        }
-        today.tap()
+        selectTab("Library", in: app)
         let rows = app.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH %@", "harc.mobile.local.recording."
         ))
@@ -795,6 +722,10 @@ final class HarcMobileReleaseReadinessUITests: XCTestCase {
         keepTideScreenshot("Recording-handoff-new-capture")
         app.buttons["harc.mobile.detail.done"].tap()
         app.tabBars.buttons["Library"].tap()
+        let libraryBack = app.navigationBars.buttons["Library"].firstMatch
+        XCTAssertTrue(libraryBack.waitForExistence(timeout: 10))
+        libraryBack.tap()
+        XCTAssertTrue(saved.waitForNonExistence(timeout: 10))
         expectation(for: NSPredicate(format: "count == 2"), evaluatedWith: rows)
         waitForExpectations(timeout: 10)
         let identifiers = rows.allElementsBoundByIndex.map(\.identifier)
@@ -1126,8 +1057,15 @@ final class HarcMobileReleaseReadinessUITests: XCTestCase {
                 }
                 let host = app.buttons["harc.mobile.host.health"]
                 XCTAssertTrue(host.waitForExistence(timeout: 10))
-                XCTAssertEqual(host.label, "Mac connection")
-                XCTAssertEqual(host.value as? String, "\(name), unavailable")
+                if tab == "Record" {
+                    XCTAssertEqual(host.label, "Settings")
+                    let sync = app.buttons["harc.mobile.home.sync"]
+                    XCTAssertTrue(sync.waitForExistence(timeout: 10))
+                    XCTAssertEqual(sync.label, "Sync status")
+                } else {
+                    XCTAssertEqual(host.label, "Mac connection")
+                    XCTAssertEqual(host.value as? String, "\(name), unavailable")
+                }
                 let shot = XCTAttachment(screenshot: app.screenshot())
                 shot.name = "Long-host-\(tab)-\(category)"
                 shot.lifetime = .keepAlways
@@ -1137,7 +1075,7 @@ final class HarcMobileReleaseReadinessUITests: XCTestCase {
                 if !app.frame.contains(host.frame) {
                     layoutFailures.append("\(tab) \(category): host frame outside viewport \(host.frame)")
                 }
-                if tab != "Record", host.frame.height > 60 {
+                if host.frame.height > 60 {
                     layoutFailures.append("\(tab) \(category): oversized toolbar host \(host.frame)")
                 }
                 host.tap()

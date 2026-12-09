@@ -66,16 +66,20 @@ final class HarcMobileRecordingDetailUITests: XCTestCase {
         XCTAssertTrue(app.buttons["harc.mobile.detail.newRecording"].isEnabled)
         keepScreenshot(app, named: "Local-recording-detail-pending")
 
-        app.buttons["harc.mobile.detail.done"].tap()
-        XCTAssertTrue(app.buttons["harc.mobile.detail.done"].waitForNonExistence(timeout: 10),
-                      "The detail must close before driving controls behind it")
-        XCTAssertTrue(app.buttons["harc.mobile.record.recent"].waitForExistence(timeout: 10))
+        closeDetail(in: app)
+        XCTAssertTrue(
+            app.buttons.matching(
+                NSPredicate(
+                    format: "identifier BEGINSWITH %@",
+                    "harc.mobile.local.recording."
+                )
+            ).firstMatch.waitForExistence(timeout: 10)
+        )
         openRecent(in: app)
         assertSavedDetail(in: app)
         XCTAssertEqual(app.staticTexts["harc.mobile.detail.title"].label, title)
         XCTAssertEqual(app.buttons["harc.mobile.detail.play"].label, "Play")
-        app.buttons["harc.mobile.detail.done"].tap()
-        XCTAssertTrue(app.buttons["harc.mobile.detail.done"].waitForNonExistence(timeout: 10))
+        closeDetail(in: app)
 
         app.tabBars.buttons["Library"].tap()
         let libraryRow = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
@@ -102,7 +106,7 @@ final class HarcMobileRecordingDetailUITests: XCTestCase {
         keepScreenshot(app, named: "Notes-autosaved-keyboard", verifying: editor)
         XCTAssertFalse(app.buttons["Save notes"].exists)
         app.toolbars.buttons["Done"].firstMatch.tap()
-        app.buttons["harc.mobile.detail.done"].tap()
+        closeDetail(in: app)
         app.tabBars.buttons["Library"].tap()
         let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "harc.mobile.local.recording.")).firstMatch
         reveal(row, in: app)
@@ -193,25 +197,31 @@ final class HarcMobileRecordingDetailUITests: XCTestCase {
             section.tap()
         }
         keepScreenshot(app, named: "Local-recording-detail-largest-text")
-        let done = app.buttons["harc.mobile.detail.done"]
-        let doneHittable = done.isHittable
+        let close = detailCloseControl(in: app)
+        let closeHittable = close.isHittable
         // Synthetic-only failure metadata: booleans, no labels, frames, paths,
         // screenshots or hierarchy. Preserve the initial failed observation.
-        var doneDiagnostic = ""
-        if !doneHittable {
-            doneDiagnostic = "synthetic-done-state"
-                + " exists=\(done.exists)"
-                + " enabled=\(done.exists && done.isEnabled)"
-                + " inViewport=\(done.exists && app.frame.contains(done.frame))"
+        var closeDiagnostic = ""
+        if !closeHittable {
+            closeDiagnostic = "synthetic-close-state"
+                + " exists=\(close.exists)"
+                + " enabled=\(close.exists && close.isEnabled)"
+                + " inViewport=\(close.exists && app.frame.contains(close.frame))"
                 + " summarySelected=\(sections.exists && sections.label == "View Summary")"
                 + " transcriptChoiceHittable=\(app.buttons["Transcript"].exists && app.buttons["Transcript"].isHittable)"
                 + " notesChoiceHittable=\(app.buttons["Notes"].exists && app.buttons["Notes"].isHittable)"
                 + " alertPresent=\(app.alerts.firstMatch.exists)"
         }
-        XCTAssertTrue(doneHittable, doneDiagnostic)
-        done.tap()
-        XCTAssertTrue(done.waitForNonExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["harc.mobile.record.recent"].waitForExistence(timeout: 10))
+        XCTAssertTrue(closeHittable, closeDiagnostic)
+        closeDetail(in: app)
+        XCTAssertTrue(
+            app.buttons.matching(
+                NSPredicate(
+                    format: "identifier BEGINSWITH %@",
+                    "harc.mobile.local.recording."
+                )
+            ).firstMatch.waitForExistence(timeout: 10)
+        )
         XCTAssertFalse(app.buttons["harc.mobile.record.stop"].exists)
     }
 
@@ -220,14 +230,11 @@ final class HarcMobileRecordingDetailUITests: XCTestCase {
         openRecent(in: app)
         assertStorageWarning(in: app)
         let title = app.staticTexts["harc.mobile.detail.title"].label
-        app.buttons["harc.mobile.detail.done"].tap()
-        XCTAssertTrue(app.buttons["harc.mobile.detail.done"].waitForNonExistence(timeout: 10),
-                      "Wait for dismissal before scrolling for Recent recording")
+        closeDetail(in: app)
         openRecent(in: app)
         assertStorageWarning(in: app)
         XCTAssertEqual(app.staticTexts["harc.mobile.detail.title"].label, title)
-        app.buttons["harc.mobile.detail.done"].tap()
-        XCTAssertTrue(app.buttons["harc.mobile.detail.done"].waitForNonExistence(timeout: 10))
+        closeDetail(in: app)
         app.tabBars.buttons["Library"].tap()
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
         reveal(row, in: app)
@@ -286,10 +293,37 @@ final class HarcMobileRecordingDetailUITests: XCTestCase {
     }
 
     private func openRecent(in app: XCUIApplication, allowHittableFastPath: Bool = false) {
-        let recent = app.buttons["harc.mobile.record.recent"]
-        XCTAssertTrue(recent.waitForExistence(timeout: 20))
-        reveal(recent, in: app, allowHittableFastPath: allowHittableFastPath)
-        recent.tap()
+        let library = app.tabBars.buttons["Library"]
+        XCTAssertTrue(library.waitForExistence(timeout: 20))
+        library.tap()
+        XCTAssertTrue(app.navigationBars["Library"].waitForExistence(timeout: 10))
+        let recording = app.buttons.matching(
+            NSPredicate(
+                format: "identifier BEGINSWITH %@",
+                "harc.mobile.local.recording."
+            )
+        ).firstMatch
+        XCTAssertTrue(recording.waitForExistence(timeout: 20))
+        reveal(recording, in: app, allowHittableFastPath: allowHittableFastPath)
+        recording.tap()
+    }
+
+    private func detailCloseControl(in app: XCUIApplication) -> XCUIElement {
+        let done = app.buttons["harc.mobile.detail.done"]
+        if done.exists { return done }
+        return app.navigationBars.buttons["Library"].firstMatch
+    }
+
+    private func closeDetail(in app: XCUIApplication) {
+        let close = detailCloseControl(in: app)
+        XCTAssertTrue(close.waitForExistence(timeout: 10))
+        XCTAssertTrue(close.isHittable)
+        close.tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "harc.mobile.detail")
+                .firstMatch.waitForNonExistence(timeout: 10),
+            "The detail must close before driving Library controls behind it"
+        )
     }
 
     private func assertSavedDetail(in app: XCUIApplication) {
