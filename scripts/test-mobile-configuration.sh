@@ -31,7 +31,7 @@ TEST_OPTIONS=("${XCODE_OPTIONS[@]}" \
   -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
   -only-testing:HarcMobileAppTests/HarcMobileConfigurationTests \
   -only-testing:HarcMobileAppTests/HarcMobileCaptureExperienceTests \
-  -only-testing:HarcMobileUITests/HarcMobileReleaseReadinessUITests/testFirstCaptureGuideIsOptionalAndReopensFromSetup \
+  -only-testing:HarcMobileUITests/HarcMobileReleaseReadinessUITests/testRecordingGuideLivesInSetupWithoutCrowdingRecordHome \
   -only-testing:HarcMobileAppTests/HarcMobileCapturePipelineTests \
   -only-testing:HarcMobileAppTests/HarcMobileSyncStatusPresentationTests \
   -only-testing:HarcMobileAppTests/HarcMobileLocalLibraryTests \
@@ -52,7 +52,7 @@ TEST_OPTIONS=("${XCODE_OPTIONS[@]}" \
   -only-testing:HarcMobileUITests/HarcMobileReleaseReadinessUITests/testSendingStatusOpensFromSetupAndSync \
   -only-testing:HarcMobileUITests/HarcMobileReleaseReadinessUITests/testEmptyLocalRecordingsOpenFromSetupAndSync \
   -only-testing:HarcMobileUITests/HarcMobileReleaseReadinessUITests/testRepeatedSetupAndSyncPresentationPreservesSelectedTab \
-  -only-testing:HarcMobileUITests/HarcMobileReleaseReadinessUITests/testRecordEmptyTodayRemainsNavigableAtLargestText \
+  -only-testing:HarcMobileUITests/HarcMobileReleaseReadinessUITests/testRecordHomeRemainsFocusedAtLargestTextAndLibraryOwnsTimeline \
   -only-testing:HarcMobileUITests/HarcMobileReleaseReadinessUITests/testLibraryDaySummaryRemainsReadableAtLargestText \
   -only-testing:HarcMobileUITests/HarcMobileReleaseReadinessUITests/testLibraryTextActionsHaveAccessibleContrast \
   -only-testing:HarcMobileUITests/HarcMobileReleaseReadinessUITests/testLongHostNameKeepsRecordAndToolbarsUsable \
@@ -114,11 +114,11 @@ python3 scripts/check-xcode-test-results.py \
   --require-test HarcMobileAppTests/HarcMobileProtectedLibraryCacheTests/lockBeforeCacheCreation \
   --require-test HarcMobileAppTests/HarcMobileAudioEnvelopeTests/testCanonicalPlaybackPreservesRPCStatusWithoutTransportCause \
   --require-bundle HarcMobileAppTests \
-  --require-test HarcMobileAppTests/HarcMobileCaptureExperienceTests/testFirstCaptureGuideDoesNotMislabelExistingOrUnrecoverableAudioAsEmpty \
-  --require-test HarcMobileUITests/HarcMobileReleaseReadinessUITests/testFirstCaptureGuideIsOptionalAndReopensFromSetup \
+  --require-test HarcMobileAppTests/HarcMobileCaptureExperienceTests/testHomeSyncPresentationCollapsesRoutineStatesWithoutLosingReceiptMeaning \
+  --require-test HarcMobileUITests/HarcMobileReleaseReadinessUITests/testRecordingGuideLivesInSetupWithoutCrowdingRecordHome \
   --require-bundle HarcMobileUITests \
   --require-test HarcMobileUITests/HarcMobileReleaseReadinessUITests/testRefreshStatusProbePreservesPredicateAndRedactsLabels \
-  --require-test HarcMobileUITests/HarcMobileReleaseReadinessUITests/testRecordEmptyTodayRemainsNavigableAtLargestText \
+  --require-test HarcMobileUITests/HarcMobileReleaseReadinessUITests/testRecordHomeRemainsFocusedAtLargestTextAndLibraryOwnsTimeline \
   --require-test HarcMobileUITests/HarcMobileReleaseReadinessUITests/testLibraryDaySummaryRemainsReadableAtLargestText \
   --require-test HarcMobileAppTests/HarcMobileCapturePipelineTests/testDequeuedReconfigurationCheckpointFailureReleasesEveryCaller \
   --require-test HarcMobileAppTests/HarcMobileCapturePipelineTests/testCancelledReconfigurationCheckpointFailureReleasesEveryCaller \

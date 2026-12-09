@@ -1,11 +1,17 @@
 # HarcMobile current-candidate readiness
 
-**Updated:** 2026-12-06
-**Candidate configuration:** HarcMobile 0.14.26 (83), iOS 26+, iPhone only
-**Decision:** Private internal TestFlight 0.14.26 (83) is Testing; NO-GO for public App Store submission.
-**Sealed phone release source:** `1f5d3b25734d532141fd11d6767c09f5582c8a00`; full [CI run 706](https://github.com/jkrack/Harc/actions/runs/47739381206) passed on an identical clean source tree.
+**Updated:** 2026-12-08
+**Candidate configuration:** HarcMobile 0.14.27 (84), iOS 26+, iPhone only
+**Decision:** Preparing private internal TestFlight 0.14.27 (84) for **James Only - Experimental**; not yet uploaded or available. NO-GO for public App Store submission.
+**Candidate source:** To be sealed from the clean pushed merge commit after exact-source CI passes; no prior build evidence transfers to this candidate.
 
-This candidate integrates the build-82 protected-cache lock correction, iPhone
+This candidate simplifies the iPhone Record home around the shared responsive
+`HarcPresenceBlob`, moves recording history and guidance into Library and Setup,
+and collapses routine synchronization state into a compact fail-closed status.
+Its simulator and source checks do not qualify physical microphone capture,
+lock/background behavior, Host transfer, or the distribution-signed artifact.
+
+The prior 0.14.26 (83) candidate integrates the build-82 protected-cache lock correction, iPhone
 recording titles, protected Notes autosave and Library actions, current Mac UI,
 Library row performance work and local-only Mac hang diagnostics. Prior TestFlight
 0.14.24 (82) and Mac Sparkle 0.14.25 (82) retain their original source identities.
@@ -390,20 +396,20 @@ logs, result bundles, hardware/OS identity, and artifact digests together.
 
 | Gate | Current status | Required closure |
 | --- | --- | --- |
-| Candidate version/build identification | Sealed source and distribution artifact | Match source 0.14.26 (83); source `1f5d3b2`, signed archive and exported uploaded IPA retained. Artifact qualification: archive/export software checks passed and private TestFlight is Testing; physical qualification remains open. |
-| Repository input preflight | Passed on sealed source and artifacts, 2026-12-06 | Source/public-URL and archive preflight exited 0; separate exported-distribution preflight exited 0. These checks do not close the external gates below. |
-| Packaged iPhone configuration/privacy assertions | Current exact-tree CI passed | CI run 706 passed the mobile app/configuration/UI lane on the clean tree identical to release source `1f5d3b2`. Archive/export preflight verified packaged privacy declarations, source identity and iPhone-only arm64 configuration. Physical capture and installed-upgrade remain open. |
-| Package, Mac app, embedded helpers | Current exact-tree CI and Mac artifact checks passed | CI run 706 passed package/protocol, relay, Mac app/UI, embedded helpers and mobile lanes. The 0.14.26 (83) Mac package passed Developer ID signing, notarization, stapling, Gatekeeper and exact-source release verification. Keep Mac distribution on Sparkle. |
+| Candidate version/build identification | Version/build identified; source seal and archive pending | Match source 0.14.27 (84); source is not sealed and no archive or upload exists yet. Artifact qualification: archive/export checks, Apple processing, private group availability and physical qualification remain open. |
+| Repository input preflight | Source inputs passed locally, 2026-12-08; archive pending | Source preflight exited 0 for 0.14.27 (84). Re-run from the clean pushed merge commit and against the exact archive; no current distribution export exists. These checks do not close the external gates below. |
+| Packaged iPhone configuration/privacy assertions | Focused local checks passed; exact-tree CI and archive checks pending | The focused mobile presentation tests passed 19/19 and version/readiness/CI-selection checks passed 40/40. Full pushed-source CI and archive/export preflight remain required. Physical capture and installed-upgrade remain open. |
+| Package, Mac app, embedded helpers | Exact-tree CI pending; Mac release unchanged | Run package/protocol, relay, Mac app/UI, embedded helpers and mobile lanes on the pushed candidate. The prior 0.14.26 (83) Mac package retains its signing/notarization evidence; this phone-only TestFlight release does not replace the Sparkle release. |
 | Physical codec and product-path qualification | UNRUN for this candidate | Run the focused physical bit-exact codec tests, then complete one real phone → Host transfer with a verified durable receipt, matching canonical hash, and no cleanup before receipt. Simulator or earlier-build evidence does not substitute. |
 | C/T/P/H capture and transfer matrix | UNRUN for this candidate | Perform the specified repetitions, durable-prefix/receipt/recovery checks, and actual phone-to-Mac-to-Library round trip. |
-| Physical UI/accessibility/protection/upgrade | UNRUN for this candidate; earlier Omega results remain historical | Execute first launch, migrations, UI/playback/export, VoiceOver/largest text, lock/reboot, interruption, storage and upgrade acceptance on an eligible physical phone. Earlier physical app passes and UI runner startup failures do not qualify build 83. |
+| Physical UI/accessibility/protection/upgrade | UNRUN for this candidate; earlier Omega results remain historical | Execute first launch, migrations, UI/playback/export, VoiceOver/largest text, lock/reboot, interruption, storage and upgrade acceptance on an eligible physical phone. Earlier physical app passes and UI runner startup failures do not qualify build 84. |
 | Physical two-network/direct-route/revocation | UNRUN for this candidate | Verify authenticated direct/relay lifecycle and visible revocation on actual devices/networks. |
 | Deployed privacy and prior-record expiry | Not refreshed | Re-read deployed no-retention state and close expiry/export concerns; August observations remain historical. |
 | Exact-build App Privacy and export answers | OPEN, Account Holder | Complete the existing privacy assessment and App Store Connect declarations for the exact candidate; a required-reason manifest pass is insufficient. |
-| Signed archive and distribution export | Passed, 2026-12-06 | Clean source `1f5d3b2` archive and actual uploaded IPA retained. Xcode Organizer validated and distribution-signed app/widget 0.14.26 (83), arm64, team `63TNU5M7P4`, debugger disabled, existing Store profiles and Cloud Managed Apple Distribution. No new signing certificate was created. |
+| Signed archive and distribution export | OPEN for 0.14.27 (84) | Create and preflight an exact-source archive, retain its executable digest/CDHash/profile identity, and use internal-only distribution without automatic version/build changes. The prior 0.14.26 (83) archive remains historical evidence only. |
 | Exact-build screenshots/reviewer path | UNRUN for this candidate | Produce all five truthful native screenshots and verify the offline reviewer path on the exact artifact. |
 | Agreements, commerce, review/account metadata | OPEN, Account Holder | Complete owner-only choices and agreements; do not infer them from repository metadata. |
-| Upload, processing, App Store review/manual release | Private internal TestFlight uploaded, processed and Testing; public release OPEN | Apple build `bd593b49-52cb-4cd2-8f73-aaf4ef9927cc` is Testing in James Only - Experimental, one existing tester. Internal-only export was enabled and automatic version/build changes disabled. External beta and App Store submission remain unauthorized and unqualified. |
+| Upload, processing, App Store review/manual release | OPEN for 0.14.27 (84); public release remains unauthorized | Upload only to the existing James Only - Experimental internal group, verify Apple processing and group availability separately, and retain exact build identity. Prior Apple build `bd593b49-52cb-4cd2-8f73-aaf4ef9927cc` remains the 0.14.26 (83) historical build. External beta and App Store submission remain unauthorized and unqualified. |
 
 The [release runbook](../operations/app-store-release-readiness.md),
 [physical qualification runbook](../operations/mobile-physical-qualification.md),
@@ -416,7 +422,8 @@ bound to its original version, source, hardware, and artifact.
 The October 19 diagnostic executed 71 logical mobile tests: 57 XCTest app cases,
 12 Swift Testing cases and two UI cases. That is a historical count. Current CI
 uses the inventory and result gates in `scripts/test-mobile-configuration.sh`;
-run 706 passed the current lane. Use an explicit available iPhone destination,
+run 706 passed the prior 0.14.26 (83) lane, while exact-tree CI for 0.14.27 (84)
+is pending. Use an explicit available iPhone destination,
 two build workers, one test simulator, exact-source `HARC_BUILD_SHA`, a timeout,
 and retained `.xcresult`/logs.
 Run the lane independently alongside package and Mac validation: each job has

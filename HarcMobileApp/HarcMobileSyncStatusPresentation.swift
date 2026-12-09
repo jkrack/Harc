@@ -86,6 +86,73 @@ struct HarcMobileSyncStatusPresentation: Equatable {
     }
 }
 
+/// A deliberately small home-screen summary. The detailed status remains the
+/// source of truth for actions and never grants transfer authority.
+struct HarcMobileHomeSyncPresentation: Equatable {
+    enum Tone: Equatable {
+        case neutral, checking, healthy, attention
+    }
+
+    let title: String
+    let systemImage: String
+    let tone: Tone
+
+    static func make(
+        status: HarcMobileSyncStatusPresentation,
+        localPendingCount: Int?
+    ) -> Self {
+        guard let localPendingCount,
+              status.pendingCount <= localPendingCount else {
+            return Self(
+                title: "Sync needs attention",
+                systemImage: "exclamationmark.triangle.fill",
+                tone: .attention
+            )
+        }
+        switch status.reason {
+        case .preparing, .checking:
+            return Self(
+                title: "Checking sync",
+                systemImage: "arrow.triangle.2.circlepath",
+                tone: .checking
+            )
+        case .working:
+            return Self(
+                title: "Sending to Mac",
+                systemImage: "arrow.up.circle.fill",
+                tone: .checking
+            )
+        case .receiptVerified:
+            return Self(
+                title: "Verified on Mac",
+                systemImage: "checkmark.shield.fill",
+                tone: .healthy
+            )
+        case .nothingPending:
+            return Self(
+                title: "Nothing waiting",
+                systemImage: "checkmark.circle.fill",
+                tone: .healthy
+            )
+        case .securityBlocked, .retryNeeded:
+            return Self(
+                title: "Sync needs attention",
+                systemImage: "exclamationmark.triangle.fill",
+                tone: .attention
+            )
+        case .qualificationRequired, .unpaired, .offline, .waiting:
+            let count = localPendingCount
+            return Self(
+                title: count > 0
+                    ? "\(count) safe on iPhone"
+                    : "Sync setup",
+                systemImage: count > 0 ? "iphone" : "macmini",
+                tone: .neutral
+            )
+        }
+    }
+}
+
 struct HarcMobileSyncLibraryEvidence: Equatable {
     enum State: Equatable {
         case preparing, unpaired, accessNotGranted, refreshing

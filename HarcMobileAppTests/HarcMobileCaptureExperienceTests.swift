@@ -8,22 +8,6 @@ import UIKit
 
 @MainActor
 final class HarcMobileCaptureExperienceTests: XCTestCase {
-    func testFirstCaptureGuideDoesNotMislabelExistingOrUnrecoverableAudioAsEmpty() {
-        func offer(idle: Bool = true, count: Int = 0, recovered: Int = 0,
-                   listingError: Bool = false, rejectedMetadata: Bool = false) -> Bool {
-            HarcMobileRecordingGuideView.shouldOffer(
-                isIdle: idle, localRecordingCount: count, recoveredCount: recovered,
-                hasListingError: listingError, hasRejectedMetadata: rejectedMetadata
-            )
-        }
-        XCTAssertTrue(offer()) // No pairing, network or speech-model prerequisite.
-        XCTAssertFalse(offer(idle: false))
-        XCTAssertFalse(offer(count: 1))
-        XCTAssertFalse(offer(recovered: 1))
-        XCTAssertFalse(offer(listingError: true))
-        XCTAssertFalse(offer(rejectedMetadata: true))
-    }
-
     func testCaptureFeedbackWaitsForDurableTerminalState() {
         let id = UUID()
         let active: [HarcMobileCaptureCoordinator.State] = [
@@ -294,6 +278,110 @@ final class HarcMobileCaptureExperienceTests: XCTestCase {
         )
         XCTAssertEqual(presentation.tone, .neutral)
         XCTAssertFalse(presentation.detail.contains("codec"))
+    }
+
+    func testHomeSyncPresentationCollapsesRoutineStatesWithoutLosingReceiptMeaning() {
+        let nothingWaiting = HarcMobileHomeSyncPresentation.make(
+            status: .make(
+                host: .connected,
+                transfer: .idle,
+                codecQualified: true,
+                pendingCount: 0
+            ),
+            localPendingCount: 0
+        )
+        XCTAssertEqual(nothingWaiting.title, "Nothing waiting")
+        XCTAssertEqual(nothingWaiting.tone, .healthy)
+
+        let verified = HarcMobileHomeSyncPresentation.make(
+            status: .make(
+                host: .connected,
+                transfer: .receiptVerified,
+                codecQualified: true,
+                pendingCount: 0
+            ),
+            localPendingCount: 0
+        )
+        XCTAssertEqual(verified.title, "Verified on Mac")
+        XCTAssertEqual(verified.tone, .healthy)
+
+        let sending = HarcMobileHomeSyncPresentation.make(
+            status: .make(
+                host: .connected,
+                transfer: .working,
+                codecQualified: true,
+                pendingCount: 2
+            ),
+            localPendingCount: 2
+        )
+        XCTAssertEqual(sending.title, "Sending to Mac")
+        XCTAssertEqual(sending.tone, .checking)
+    }
+
+    func testHomeSyncPresentationKeepsLocalSafetyAndAttentionDistinct() {
+        let localOnly = HarcMobileHomeSyncPresentation.make(
+            status: .make(
+                host: .unpaired,
+                transfer: .waitingForPairing,
+                codecQualified: true,
+                pendingCount: 2
+            ),
+            localPendingCount: 2
+        )
+        XCTAssertEqual(localOnly.title, "2 safe on iPhone")
+        XCTAssertEqual(localOnly.tone, .neutral)
+
+        let setup = HarcMobileHomeSyncPresentation.make(
+            status: .make(
+                host: .unpaired,
+                transfer: .qualificationRequired,
+                codecQualified: false,
+                pendingCount: 0
+            ),
+            localPendingCount: 0
+        )
+        XCTAssertEqual(setup.title, "Sync setup")
+        XCTAssertEqual(setup.tone, .neutral)
+
+        let unreliableInventory = HarcMobileHomeSyncPresentation.make(
+            status: .make(
+                host: .connected,
+                transfer: .idle,
+                codecQualified: true,
+                pendingCount: 2
+            ),
+            localPendingCount: nil
+        )
+        XCTAssertEqual(unreliableInventory.title, "Sync needs attention")
+        XCTAssertEqual(unreliableInventory.tone, .attention)
+
+        let missingMaster = HarcMobileHomeSyncPresentation.make(
+            status: .make(
+                host: .unpaired,
+                transfer: .waitingForPairing,
+                codecQualified: true,
+                pendingCount: 1
+            ),
+            localPendingCount: 0
+        )
+        XCTAssertEqual(missingMaster.title, "Sync needs attention")
+        XCTAssertEqual(missingMaster.tone, .attention)
+
+        for transfer: HarcMobileSyncStatusPresentation.Transfer in [
+            .retryNeeded, .securityBlocked,
+        ] {
+            let attention = HarcMobileHomeSyncPresentation.make(
+                status: .make(
+                    host: .connected,
+                    transfer: transfer,
+                    codecQualified: true,
+                    pendingCount: 1
+                ),
+                localPendingCount: 1
+            )
+            XCTAssertEqual(attention.title, "Sync needs attention")
+            XCTAssertEqual(attention.tone, .attention)
+        }
     }
 
     func testHostPillMapsHealthWithoutDashboardCopy() {

@@ -72,7 +72,7 @@ class ExecutionGateTests(unittest.TestCase):
 
 class MobilePolishSelectionTests(unittest.TestCase):
     case = ('HarcMobileUITests/HarcMobileReleaseReadinessUITests/'
-            'testRecordEmptyTodayRemainsNavigableAtLargestText')
+            'testRecordHomeRemainsFocusedAtLargestTextAndLibraryOwnsTimeline')
 
     def test_polish_regression_is_selected_and_required(self):
         root = Path(__file__).resolve().parents[2]

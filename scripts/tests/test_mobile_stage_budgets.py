@@ -276,12 +276,12 @@ print(Path('summary.json' if sys.argv[4] == 'summary' else 'tree.json').read_tex
         detail_suites.append(transcription_suite)
         detail_cases.extend(transcription_cases)
         first_capture_ui = ('HarcMobileUITests/HarcMobileReleaseReadinessUITests/'
-                            'testFirstCaptureGuideIsOptionalAndReopensFromSetup')
-        first_capture_policy = ('HarcMobileAppTests/HarcMobileCaptureExperienceTests/'
-                                'testFirstCaptureGuideDoesNotMislabelExistingOrUnrecoverableAudioAsEmpty')
+                            'testRecordingGuideLivesInSetupWithoutCrowdingRecordHome')
+        home_sync_policy = ('HarcMobileAppTests/HarcMobileCaptureExperienceTests/'
+                            'testHomeSyncPresentationCollapsesRoutineStatesWithoutLosingReceiptMeaning')
         for pattern, expected, additions in [
-            (r'-only-testing:([^\s\\]+)', '9bb29efc63fb2e4adf17668094d78a870910c5f30861127c7f7048593cb75536', detail_suites + [first_capture_ui]),
-            (r'--require-test ([^\s\\]+)', '2cbd496ce3a41e5dd790c52320aee39ebb22ae4b8c9ede201080b71836ffb24c', detail_cases + list(SETUP_SYNC_CASES) + [first_capture_ui, first_capture_policy]),
+            (r'-only-testing:([^\s\\]+)', '48ef1af92dc02b59bcc98f8c3667545cc01fc80be41f4e43100aa40e130d27a7', detail_suites + [first_capture_ui]),
+            (r'--require-test ([^\s\\]+)', '7ba65537039e397daa9bc5abfeb2c833dc156f59b5e872b9e6095a70502f4714', detail_cases + list(SETUP_SYNC_CASES) + [first_capture_ui, home_sync_policy]),
         ]:
             selected = re.findall(pattern, source)
             reviewed_additions = [diagnostic] + additions

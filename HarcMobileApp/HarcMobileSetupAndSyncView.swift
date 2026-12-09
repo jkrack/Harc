@@ -381,7 +381,19 @@ struct HarcMobileSendingToMacView: View {
                 .id(SectionTarget.status)
 
                 Section {
-                    if pendingRecordings.isEmpty {
+                    if localInventoryNeedsAttention {
+                        Label(
+                            "Couldn’t verify recordings on this iPhone",
+                            systemImage: "exclamationmark.triangle.fill"
+                        )
+                        .foregroundStyle(.orange)
+                        Text(localInventoryConcernDetail)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Button("Try again") {
+                            model.transferCoordinator?.refreshLocalRecordings()
+                        }
+                    } else if pendingRecordings.isEmpty {
                         Text("No recordings waiting")
                             .foregroundStyle(.secondary)
                     } else {
@@ -465,18 +477,25 @@ struct HarcMobileSendingToMacView: View {
     }
 
     private var presentationTitle: String {
+        if localInventoryNeedsAttention {
+            return "Recording queue unavailable"
+        }
         let count = presentation.pendingCount
         if count == 0 { return "No recordings waiting to send" }
         return "\(count) recording\(count == 1 ? "" : "s") waiting"
     }
 
     private var explanation: String {
+        if localInventoryNeedsAttention {
+            return "Harc couldn’t verify recordings stored on this iPhone. Try again before relying on this queue."
+        }
         return presentation.detail
             .replacingOccurrences(of: "Host", with: "Mac")
     }
 
     private var chipTitle: String {
-        switch presentation.reason {
+        if localInventoryNeedsAttention { return "Needs attention" }
+        return switch presentation.reason {
         case .working:
             "Sending"
         case .nothingPending, .receiptVerified:
@@ -489,7 +508,8 @@ struct HarcMobileSendingToMacView: View {
     }
 
     private var chipSymbol: String {
-        switch presentation.reason {
+        if localInventoryNeedsAttention { return "exclamationmark.triangle.fill" }
+        return switch presentation.reason {
         case .working:
             "arrow.up.circle.fill"
         case .nothingPending, .receiptVerified:
@@ -502,7 +522,8 @@ struct HarcMobileSendingToMacView: View {
     }
 
     private var chipColor: Color {
-        switch presentation.reason {
+        if localInventoryNeedsAttention { return .orange }
+        return switch presentation.reason {
         case .working:
             .blue
         case .nothingPending, .receiptVerified:
@@ -520,8 +541,21 @@ struct HarcMobileSendingToMacView: View {
         } ?? []
     }
 
+    private var localInventoryNeedsAttention: Bool {
+        model.transferCoordinator?.localRecordingsError != nil
+            || presentation.pendingCount > pendingRecordings.count
+    }
+
+    private var localInventoryConcernDetail: String {
+        if let error = model.transferCoordinator?.localRecordingsError {
+            return error
+        }
+        return "A queued recording is not available in protected local storage."
+    }
+
     private var isTransferGated: Bool {
         presentation.action != .retryTransfers
+            || localInventoryNeedsAttention
             || (model.captureCoordinator?.isRecording ?? false)
     }
 }

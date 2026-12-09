@@ -15,16 +15,13 @@ struct HarcMobileRootView: View {
     @Environment(HarcMobileAppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var selectedTab: RootTab = .record
-    @State private var showsLocalRecordings = false
+    @State private var showsSyncStatus = false
     @State private var showsSetupAndSync = false
-    @State private var showsRecordingGuide = false
     @State private var captureAccessoryStartedAt: Date?
     @State private var libraryQuery = ""
     @State private var libraryDay: Date?
     @State private var presentedRecording: HarcMobileLocalRecording?
     @State private var presentedRecordingWasPartial = false
-    @ScaledMetric(relativeTo: .body) private var daySummaryTextSize: CGFloat = 14
-    @ScaledMetric(relativeTo: .body) private var dayAxisTextSize: CGFloat = 14
 
     var body: some View {
         TabView(selection: $selectedTab) {
@@ -153,13 +150,12 @@ struct HarcMobileRootView: View {
         .sheet(isPresented: $showsSetupAndSync) {
             HarcMobileSetupAndSyncView()
         }
-        .sheet(isPresented: $showsRecordingGuide) {
+        .sheet(isPresented: $showsSyncStatus) {
             NavigationStack {
-                HarcMobileRecordingGuideView()
+                HarcMobileSendingToMacView(setupDestination: .sheet)
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") { showsRecordingGuide = false }
-                                .accessibilityIdentifier("harc.mobile.firstCapture.done")
+                            Button("Done") { showsSyncStatus = false }
                         }
                     }
             }
@@ -170,7 +166,7 @@ struct HarcMobileRootView: View {
         guard let capture = model.captureCoordinator,
               HarcMobilePostRecordingDecision.canStartNewRecording(state: capture.state) else { return }
         presentedRecording = nil
-        showsLocalRecordings = false
+        showsSyncStatus = false
         showsSetupAndSync = false
         selectedTab = .record
         capture.resetTerminalState()
@@ -391,6 +387,7 @@ struct HarcMobileRootView: View {
                                  duration: libraryDuration($0))
                 }, day: day)
                 .frame(height: 64)
+                .accessibilityIdentifier("harc.mobile.library.day.timeline")
             }
         }
         .padding(14)
@@ -642,23 +639,23 @@ struct HarcMobileRootView: View {
             GeometryReader { geometry in
                 ScrollView {
                     VStack(spacing: 0) {
-                        if !coordinator.isRecording {
-                            recordHeader(captureState: coordinator.state)
-                        }
-                        recordingConditions
-                            .padding(.top, 14)
+                        recordHeader(captureState: coordinator.state)
 
                         if case .recording(let startedAt) = coordinator.state {
-                            // token-exempt: Tide's recording stack uses the shared 8/24pt rhythm;
-                            // HarcSpacing lives in the Mac-only HarcUI module.
-                            VStack(spacing: 8) {
-                                HarcMobileElapsedTime(startedAt: startedAt, presentation: .hero)
-                                recordHeader(captureState: coordinator.state)
-                            }
+                            HarcMobileElapsedTime(
+                                startedAt: startedAt,
+                                presentation: .hero
+                            )
                             .padding(.top, 24)
+                        } else if !coordinator.isRecording {
+                            HarcMobileHomeSyncPill(
+                                presentation: homeSyncPresentation,
+                                action: { showsSyncStatus = true }
+                            )
+                            .padding(.top, 16)
                         }
 
-                        Spacer(minLength: 24)
+                        Spacer(minLength: 32)
 
                         HarcMobileCaptureHeroView(
                             state: coordinator.state,
@@ -668,28 +665,9 @@ struct HarcMobileRootView: View {
                             reset: { coordinator.resetTerminalState() }
                         )
 
-                        if let transfer = model.transferCoordinator,
-                           HarcMobileRecordingGuideView.shouldOffer(
-                            isIdle: coordinator.state == .idle,
-                            localRecordingCount: transfer.localRecordings.count,
-                            recoveredCount: recovered,
-                            hasListingError: transfer.localRecordingsError != nil,
-                            hasRejectedMetadata: !model.rejectedCaptureMetadataFiles.isEmpty
-                           ) {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("Your first recording").font(.headline)
-                                Text("Record a few sentences, stop, then play back the saved audio. You can record without pairing a Mac.")
-                                    .font(.subheadline).foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                Button("Recording guide", systemImage: "questionmark.circle") {
-                                    showsRecordingGuide = true
-                                }
-                                .accessibilityIdentifier("harc.mobile.firstCapture.open")
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(16)
-                            .background(HarcTideStyle.cardFill, in: RoundedRectangle(cornerRadius: 18))
-                            .padding(.top, 20)
+                        if coordinator.isRecording {
+                            recordingDurability(coordinator)
+                                .padding(.top, 18)
                         }
 
                         if recovered > 0 {
@@ -702,59 +680,7 @@ struct HarcMobileRootView: View {
                             .padding(.top, 12)
                         }
 
-                        if coordinator.state == .idle,
-                           let transfer = model.transferCoordinator {
-                            let presentation =
-                                HarcMobileCaptureStatusPresentation.transfer(
-                                    state: transfer.state,
-                                    pendingCount: transfer.pendingCount,
-                                    localRecordings: transfer.localRecordings,
-                                    hostName: adoptedHostName
-                                )
-                            if transferSummaryKind(transfer) == .caughtUp, !transfer.localRecordings.isEmpty {
-                                HarcMobileTransferSummaryView(
-                                    kind: .caughtUp,
-                                    presentation: presentation,
-                                    action: {}
-                                )
-                                .padding(.top, 14)
-                            }
-
-                            if let recent = transfer.localRecordings.first {
-                                Button {
-                                    presentedRecordingWasPartial = false
-                                    presentedRecording = recent
-                                } label: {
-                                    HStack(spacing: 12) {
-                                        Image(systemName: "waveform").font(.title2)
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Text("Recent recording").font(.caption).foregroundStyle(.secondary)
-                                            Text(HarcMobileUnifiedLibrary.localTitle(recent)).font(.headline)
-                                            Text(HarcMobileRecordingFormatting.duration(recent.duration)).font(.caption)
-                                        }
-                                        Spacer()
-                                        Image(systemName: "chevron.right").font(.caption)
-                                    }
-                                    .padding(16).background(HarcTideStyle.cardFill, in: RoundedRectangle(cornerRadius: 18))
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("harc.mobile.record.recent")
-                                .padding(.top, 20)
-                            }
-                            Spacer(minLength: 24)
-                            todayRecordingsCard(transfer)
-                                .padding(.bottom, 12)
-
-                            if transferSummaryKind(transfer) == .pending {
-                                HarcMobileTransferSummaryView(
-                                    kind: .pending,
-                                    presentation: presentation,
-                                    action: { showsLocalRecordings = true }
-                                )
-                            }
-                        } else {
-                            Spacer(minLength: 24)
-                        }
+                        Spacer(minLength: 32)
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 10)
@@ -772,26 +698,6 @@ struct HarcMobileRootView: View {
                 model.libraryCoordinator?.refresh()
                 await model.hostHealthCoordinator?.refresh()
             }
-            .sheet(isPresented: $showsLocalRecordings) {
-                NavigationStack {
-                    ScrollView {
-                        if let transfer = model.transferCoordinator {
-                            localRecordingsSection(
-                                transfer,
-                                captureIsActive: coordinator.isRecording
-                            )
-                            .padding()
-                        }
-                    }
-                    .navigationTitle("On This iPhone")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") { showsLocalRecordings = false }
-                        }
-                    }
-                }
-            }
         } else {
             ProgressView("Preparing recorder…")
         }
@@ -805,146 +711,69 @@ struct HarcMobileRootView: View {
             HarcMobileRecordingIndicator()
                 .frame(maxWidth: .infinity)
                 .padding(.top, 8)
+        } else if captureState == .stopping {
+            Label("Saving recording", systemImage: "lock.shield")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 8)
         } else {
-            let layout = dynamicTypeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
-                : AnyLayout(HStackLayout(spacing: 16))
-            layout {
+            HStack(spacing: 16) {
                 Text("Record")
                     .font(.system(.title, design: .rounded, weight: .bold))
-                if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 8) }
-                HarcMobileHostPill(
-                    presentation: hostPillPresentation
-                ) {
+                Spacer(minLength: 8)
+                Button {
                     showsSetupAndSync = true
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.body.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                        .background(
+                            .thinMaterial,
+                            in: RoundedRectangle(cornerRadius: 16)
+                        )
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 16)
+                                .stroke(.primary.opacity(0.08), lineWidth: 1)
+                        }
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Settings")
+                .accessibilityHint("Opens Setup and Sync.")
+                .accessibilityIdentifier(HarcMobileAccessibilityID.hostHealth)
             }
         }
     }
 
-    private func todayRecordingsCard(_ transfer: HarcMobileTransferCoordinator) -> some View {
-        let today = transfer.localRecordings.filter {
-            Calendar.current.isDateInToday($0.startedAt)
+    private var homeSyncPresentation: HarcMobileHomeSyncPresentation {
+        guard let transfer = model.transferCoordinator else {
+            return .make(status: syncStatus, localPendingCount: 0)
         }
-        var intervals = today.map {
-            DateInterval(start: $0.startedAt, duration: max(0, $0.duration))
+        let localPendingCount = transfer.localRecordings.count {
+            $0.transferState != .committed
         }
-#if DEBUG
-        // Presentation-only fixture: no audio, capture, adoption or transfer state.
-        // Require a freshly reset scoped UI-test root, as with cached Library fixtures.
-        let arguments = ProcessInfo.processInfo.arguments
-        if arguments.contains("--harc-ui-test-today-timeline"),
-           let rootID = try? HarcMobileUITestConfiguration.rootID(arguments: arguments),
-           (try? HarcMobileUITestConfiguration.shouldResetRoot(
-               arguments: arguments, rootID: rootID
-           )) == true,
-           let day = Calendar.current.dateInterval(of: .day, for: .now) {
-            // Mid-day stays in the local day across midnight and DST changes.
-            // This is synthetic presentation data, never a production recording.
-            intervals = [DateInterval(
-                start: day.start.addingTimeInterval(day.duration / 2), duration: 300
-            )]
-        }
-#endif
-        let duration = intervals.reduce(0) { $0 + $1.duration }
-        return VStack(alignment: .leading, spacing: 8) {
-            let layout = dynamicTypeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-                : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
-            layout {
-                Text("Today")
-                    .font(.system(.headline, design: .rounded))
-                if !dynamicTypeSize.isAccessibilitySize { Spacer() }
-                Text(intervals.isEmpty ? "No recordings yet" : "\(intervals.count) recording\(intervals.count == 1 ? "" : "s") · \(Int(duration / 60)) min")
-                    .font(.system(size: daySummaryTextSize))
-                    .foregroundStyle(.primary)
-            }
-            if !intervals.isEmpty {
-                HarcTideDayTimeline(intervals: intervals)
-                    .frame(height: 48)
-                    .accessibilityIdentifier("harc.mobile.record.today.timeline")
-                let axisLayout = dynamicTypeSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-                    : AnyLayout(HStackLayout())
-                axisLayout {
-                    Text("12 AM")
-                    if !dynamicTypeSize.isAccessibilitySize { Spacer() }
-                    Text("On this iPhone")
-                    if !dynamicTypeSize.isAccessibilitySize { Spacer() }
-                    Text("Midnight")
-                }
-                .font(.system(size: dayAxisTextSize, weight: .semibold))
-                .foregroundStyle(.primary)
-                .accessibilityHidden(true)
-            }
-            Button { showsLocalRecordings = true } label: {
-                HStack {
-                    Text("View recordings on this iPhone")
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 8)
-                    Image(systemName: "chevron.right")
-                        .accessibilityHidden(true)
-                }
-                .font(.subheadline)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("harc.mobile.record.today")
-            .accessibilityHint("Opens recordings on this iPhone")
-        }
-        .padding(14)
-        .background(HarcTideStyle.cardFill, in: RoundedRectangle(cornerRadius: HarcTideStyle.plotRadius))
-        .overlay {
-            RoundedRectangle(cornerRadius: HarcTideStyle.plotRadius)
-                .stroke(HarcTideStyle.cardBorder, lineWidth: 1)
-        }
+        return .make(
+            status: syncStatus,
+            localPendingCount:
+                transfer.localRecordingsError == nil ? localPendingCount : nil
+        )
     }
 
-    private var recordingConditions: some View {
-        HarcTideConditions {
-            Label("iPhone mic", systemImage: "mic")
-                .fontWeight(.bold)
-            if let transfer = model.transferCoordinator {
-                let pending = HarcMobileCaptureStatusPresentation.effectivePendingCount(
-                    pendingCount: transfer.pendingCount,
-                    localRecordings: transfer.localRecordings
-                )
-                if pending > 0 { Text("\(pending) to send") }
-            }
-            if let capture = model.captureCoordinator, capture.isRecording {
-                TimelineView(.periodic(from: .now, by: 1)) { _ in
-                    let seconds = Int(capture.durableAudioSeconds)
-                    Label(seconds > 0
-                          ? "\(seconds / 60):\(String(format: "%02d", seconds % 60)) saved"
-                          : "Preparing first save", systemImage: "lock.shield")
-                }
-            } else {
-                Label("On this iPhone", systemImage: "lock.shield")
-            }
+    private func recordingDurability(
+        _ coordinator: HarcMobileCaptureCoordinator
+    ) -> some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            let seconds = Int(coordinator.durableAudioSeconds)
+            Label(
+                seconds > 0
+                    ? "\(seconds / 60):\(String(format: "%02d", seconds % 60)) saved on this iPhone"
+                    : "Preparing first save",
+                systemImage: "lock.shield"
+            )
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(.secondary)
         }
         .accessibilityElement(children: .combine)
-    }
-
-    private func transferSummaryKind(
-        _ coordinator: HarcMobileTransferCoordinator
-    ) -> HarcMobileTransferSummaryKind {
-        let pending = HarcMobileCaptureStatusPresentation
-            .effectivePendingCount(
-                pendingCount: coordinator.pendingCount,
-                localRecordings: coordinator.localRecordings
-            )
-        if pending > 0 || coordinator.localRecordingsError != nil {
-            return .pending
-        }
-        switch coordinator.state {
-        case .idle, .uploaded:
-            return .caughtUp
-        case .encoding, .waitingForPairing, .connecting, .uploading,
-             .backgroundScheduled, .codecQualificationRequired,
-             .retryNeeded, .securityBlocked:
-            return .pending
-        }
     }
 
     private var adoptedHostName: String? {
@@ -958,76 +787,6 @@ struct HarcMobileRootView: View {
             return HarcMobilePalette.coral
         }
         return HarcMobilePalette.action
-    }
-
-    private var localRecordingsDestination: some View {
-        ScrollView {
-            Group {
-                if let transfer = model.transferCoordinator {
-                    if transfer.localRecordings.isEmpty,
-                       transfer.localRecordingsError == nil {
-                        ContentUnavailableView(
-                            "No recordings yet",
-                            systemImage: "iphone",
-                            description: Text(
-                                "Recordings saved on this iPhone appear here, even without a Host."
-                            )
-                        )
-                        .accessibilityIdentifier("harc.mobile.local-recordings.empty")
-                    } else {
-                        localRecordingsSection(
-                            transfer,
-                            captureIsActive: model.captureCoordinator?.isRecording ?? false
-                        )
-                    }
-                } else {
-                    ContentUnavailableView(
-                        "Local recordings unavailable",
-                        systemImage: "lock",
-                        description: Text("Unlock iPhone to open protected local recordings.")
-                    )
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding()
-        }
-        .frame(maxWidth: .infinity)
-        .navigationTitle("On This iPhone")
-        .accessibilityIdentifier("harc.mobile.local-recordings")
-    }
-
-    @ViewBuilder
-    private func localRecordingsSection(
-        _ coordinator: HarcMobileTransferCoordinator,
-        captureIsActive: Bool
-    ) -> some View {
-        if !coordinator.localRecordings.isEmpty
-            || coordinator.localRecordingsError != nil {
-            VStack(alignment: .leading, spacing: 12) {
-                Divider()
-                Text("On This iPhone")
-                    .font(.title3.weight(.semibold))
-                Text(
-                    "Protected masters remain available here while Host transfer is unavailable."
-                )
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                if let error = coordinator.localRecordingsError {
-                    Label(error, systemImage: "exclamationmark.triangle")
-                        .font(.footnote)
-                        .foregroundStyle(.orange)
-                }
-                ForEach(coordinator.localRecordings) { recording in
-                    HarcMobileLocalRecordingRow(
-                        recording: recording,
-                        captureIsActive: captureIsActive,
-                        retryTransfer: coordinator.retry(recordingUUID:),
-                        transferRetryIsAvailable: coordinator.isCodecQualifiedForTransfers
-                    )
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
     }
 
 }
