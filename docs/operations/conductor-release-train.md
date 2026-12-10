@@ -41,6 +41,12 @@ or assign a TestFlight group. Build output and the resumable manifest live under
 `/Volumes/MacMiniSDD/HarcBuilds/conductor-releases/` and are bound to the exact
 version, build, and source SHA. Swift and Xcode builds are capped at two workers.
 
+Two workers is the current conservative release ceiling, not a proven optimum.
+A future controlled review should compare one, two, and three workers while
+measuring elapsed time, peak memory, thermal pressure, internal and external
+free-space floors, and foreground Harc UI and recording responsiveness. Do not
+raise the ceiling based on compile speed alone.
+
 Hosted CI also limits this repository to one macOS 26 ARM job at a time. Package,
 Mac app/UI and mobile configuration validation remain independent builds, but
 request their scarce runner in that order. This trades best-case parallel latency
