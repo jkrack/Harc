@@ -17,7 +17,7 @@ IDENTITY="Developer ID Application: JAMES ELLIS LANE (63TNU5M7P4)"
 TEAM_ID="63TNU5M7P4"
 SCHEME="Harc"
 CONFIG="Release"
-DERIVED="build/release-derived"
+DERIVED="${HARC_RELEASE_DERIVED:-build/release-derived}"
 DIST="${HARC_RELEASE_DIST:-build/release-dist}"
 APP_NAME="Harc.app"
 source scripts/build-concurrency.sh
@@ -42,13 +42,40 @@ if [[ "$KEEP_STAGING" == "1" ]]; then
   echo "==> Preserving release staging at $STAGING"
 fi
 
-case "$DIST" in
-  build/release-dist|/private/tmp/*) ;;
-  *)
-    echo "error: HARC_RELEASE_DIST must be build/release-dist or below /private/tmp" >&2
-    exit 1
-    ;;
-esac
+validate_release_output() {
+  local value="$1"
+  local default_value="$2"
+  local variable_name="$3"
+  local resolved
+
+  if [[ "$value" == "$default_value" ]]; then
+    printf '%s\n' "$value"
+    return
+  fi
+  if [[ "$value" != /* ]]; then
+    echo "error: $variable_name must be $default_value or an approved absolute path" >&2
+    return 1
+  fi
+  resolved="$(/usr/bin/python3 - "$value" <<'PY'
+import pathlib
+import sys
+
+print(pathlib.Path(sys.argv[1]).resolve(strict=False))
+PY
+)"
+  case "$resolved" in
+    /private/tmp/*|/Volumes/MacMiniSDD/HarcBuilds/*)
+      printf '%s\n' "$resolved"
+      ;;
+    *)
+      echo "error: $variable_name must resolve below /private/tmp or /Volumes/MacMiniSDD/HarcBuilds" >&2
+      return 1
+      ;;
+  esac
+}
+
+DERIVED="$(validate_release_output "$DERIVED" build/release-derived HARC_RELEASE_DERIVED)"
+DIST="$(validate_release_output "$DIST" build/release-dist HARC_RELEASE_DIST)"
 
 VERSION="$(sed -n 's/^ *MARKETING_VERSION: "\(.*\)"/\1/p' project.yml)"
 if [[ -z "$VERSION" ]]; then
