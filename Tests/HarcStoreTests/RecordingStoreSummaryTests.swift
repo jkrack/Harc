@@ -245,4 +245,100 @@ struct RecordingStoreSummaryTests {
         // Newest two.
         #expect(rows.map { $0.wavPath } == ["/tmp/4.wav", "/tmp/3.wav"])
     }
+
+    @Test("durable automatic summary jobs claim once and retry only after backoff")
+    func durableSummaryJobBackoff() async throws {
+        let store = try await RecordingStore.inMemory()
+        let recording = try await store.upsert(Recording(
+            wavPath: "/tmp/durable-summary.wav",
+            startedAt: Date(timeIntervalSince1970: 1_800_000_000),
+            transcriptText: "a transcript ready for summary generation"
+        ))
+        let id = try #require(recording.id)
+        let requestedAt = Date(timeIntervalSince1970: 1_800_000_100)
+        try await store.requestSummaryJob(
+            recordingID: id,
+            modelID: "summary-model",
+            reason: .automatic,
+            now: requestedAt
+        )
+
+        let claimed = try #require(try await store.claimNextAutomaticSummaryJob(
+            now: requestedAt
+        ))
+        #expect(claimed.recordingID == id)
+        #expect(claimed.state == .running)
+        #expect(claimed.attemptCount == 1)
+
+        try await store.failSummaryJob(
+            recordingID: id,
+            message: "temporary failure",
+            now: requestedAt
+        )
+        #expect(try await store.claimNextAutomaticSummaryJob(
+            now: requestedAt.addingTimeInterval(14 * 60)
+        ) == nil)
+
+        let retried = try #require(try await store.claimNextAutomaticSummaryJob(
+            now: requestedAt.addingTimeInterval(16 * 60)
+        ))
+        #expect(retried.attemptCount == 2)
+        try await store.completeSummaryJob(recordingID: id)
+        #expect(try await store.summaryJob(recordingID: id) == nil)
+    }
+
+    @Test("interrupted summary claim returns to pending after reopen recovery")
+    func interruptedSummaryJobRecovery() async throws {
+        let store = try await RecordingStore.inMemory()
+        let recording = try await store.upsert(Recording(
+            wavPath: "/tmp/interrupted-summary.wav",
+            startedAt: Date(timeIntervalSince1970: 1_800_001_000),
+            transcriptText: "another transcript ready for summary generation"
+        ))
+        let id = try #require(recording.id)
+        let now = Date(timeIntervalSince1970: 1_800_001_100)
+        try await store.requestSummaryJob(
+            recordingID: id,
+            modelID: "summary-model",
+            reason: .automatic,
+            now: now
+        )
+        _ = try #require(try await store.claimNextAutomaticSummaryJob(now: now))
+
+        try await store.recoverInterruptedSummaryJobs(now: now.addingTimeInterval(30))
+        let recovered = try #require(try await store.summaryJob(recordingID: id))
+        #expect(recovered.state == .pending)
+        #expect(recovered.attemptCount == 1)
+        #expect(try await store.claimNextAutomaticSummaryJob(
+            now: now.addingTimeInterval(30)
+        )?.recordingID == id)
+    }
+
+    @Test("legacy summary backlog is seeded once and cancelled work stays cancelled")
+    func legacyBacklogSeedsOnce() async throws {
+        let store = try await RecordingStore.inMemory()
+        let first = try await store.upsert(Recording(
+            wavPath: "/tmp/legacy-summary-a.wav",
+            startedAt: Date(timeIntervalSince1970: 1_800_002_000),
+            transcriptText: "first legacy transcript"
+        ))
+        _ = try await store.upsert(Recording(
+            wavPath: "/tmp/legacy-summary-b.wav",
+            startedAt: Date(timeIntervalSince1970: 1_800_002_100),
+            transcriptText: "second legacy transcript"
+        ))
+        let firstID = try #require(first.id)
+        let now = Date(timeIntervalSince1970: 1_800_002_200)
+
+        #expect(try await store.seedLegacySummaryBacklogOnce(
+            modelID: "summary-model",
+            now: now
+        ) == 2)
+        try await store.cancelSummaryJob(recordingID: firstID)
+        #expect(try await store.seedLegacySummaryBacklogOnce(
+            modelID: "summary-model",
+            now: now.addingTimeInterval(60)
+        ) == 0)
+        #expect(try await store.summaryJob(recordingID: firstID) == nil)
+    }
 }

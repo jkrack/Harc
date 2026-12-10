@@ -428,12 +428,33 @@ public struct SummaryCardView: View {
 
     private func enqueueSelf() {
         guard let id = recording.id else { return }
-        Task { await queueStore.queue.enqueue(id) }
+        Task {
+            do {
+                if let store {
+                    try await store.requestSummaryJob(
+                        recordingID: id,
+                        modelID: activeSummarizerID,
+                        reason: .manual
+                    )
+                    try await store.clearSummaryStatus(id: id)
+                }
+                await queueStore.queue.enqueue(id)
+            } catch {
+                try? await store?.updateSummaryStatus(
+                    id: id,
+                    kind: .failed,
+                    message: error.localizedDescription
+                )
+            }
+        }
     }
 
     private func cancelSelf() {
         guard let id = recording.id else { return }
-        Task { await queueStore.queue.cancel(id) }
+        Task {
+            try? await store?.cancelSummaryJob(recordingID: id)
+            await queueStore.queue.cancel(id)
+        }
     }
 
     private func dismissFailureOnSelf() {

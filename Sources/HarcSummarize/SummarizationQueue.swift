@@ -21,9 +21,9 @@ public enum SummarizationQueueEvent: Sendable {
 /// worker task here AND by the shared `BackgroundWorkCoordinator`).
 ///
 /// Thread model: actor. Events are published through a replay-free
-/// `AsyncStream` per subscriber. No disk persistence — app quit drops
-/// pending IDs; `AppDelegate` re-seeds on launch via
-/// `RecordingStore.unsummarizedRecordings`.
+/// `AsyncStream` per subscriber. This actor is intentionally memory-only;
+/// `AppDelegate` persists recording-level intent in `HarcStore` before an ID
+/// is enqueued, then recovers interrupted work on launch.
 public actor SummarizationQueue {
     public typealias Perform = @Sendable (Int64) async throws -> Void
 
