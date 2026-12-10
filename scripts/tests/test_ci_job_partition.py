@@ -67,10 +67,11 @@ class CIJobPartitionTests(unittest.TestCase):
         self.assertIn("Verify embedded helpers", self.macos_job)
         self.assertIn(".build/mobile-configuration/build-diagnostics", self.mobile_job)
 
-    def test_hosted_macos_demand_is_capped_without_reusing_artifacts(self):
-        for job in [self.package_job, self.macos_job]:
-            self.assertNotIn("needs:", job)
+    def test_hosted_macos_demand_is_serialized_without_reusing_artifacts(self):
+        self.assertNotIn("needs:", self.package_job)
+        self.assertIn("needs: build", self.macos_job)
         self.assertIn("needs: macos", self.mobile_job)
+        self.assertIn("Serialize the scarce hosted runner", self.macos_job)
         self.assertIn("no macOS artifact", self.mobile_job)
 
     def test_diagnostics_wait_only_for_their_mobile_artifact(self):

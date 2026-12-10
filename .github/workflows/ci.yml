@@ -243,6 +243,9 @@ jobs:
   macos:
     # Main validation seeds default-branch caches only after every gate passes.
     if: github.event_name == 'pull_request' || github.event_name == 'push'
+    # GitHub repeatedly cancels queued macOS 26 ARM jobs under fleet pressure.
+    # Serialize the scarce hosted runner while keeping every lane independent.
+    needs: build
     runs-on: macos-26
     # Cold app/test compilation took ~55m in run 42870561962. Reserve a
     # separate execution budget and time for gates, provenance and artifacts.
@@ -441,7 +444,7 @@ jobs:
   mobile-configuration:
     # Main validation seeds default-branch caches only after every gate passes.
     if: github.event_name == 'pull_request' || github.event_name == 'push'
-    # Keep at most two scarce macOS 26 ARM runners in flight for this workflow.
+    # Keep exactly one scarce macOS 26 ARM runner in flight for this workflow.
     # The mobile lane remains a fresh source build and consumes no macOS artifact;
     # this dependency only delays runner acquisition until macos releases one.
     needs: macos
