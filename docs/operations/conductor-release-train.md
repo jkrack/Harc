@@ -48,6 +48,15 @@ for fewer GitHub capacity cancellations and more reliable unattended completion.
 A job cancelled before acquiring a runner does not create a misleading
 missing-artifact diagnostic failure.
 
+GitHub can still fail to supply even one hosted Mac during fleet pressure. The
+`Retry CI capacity` workflow retries only when GitHub explicitly reports that a
+`macos-26` job was never acquired: the job must have no runner, no executed steps,
+and the hosted-runner capacity annotation. It reruns failed jobs for the same
+source SHA, stops after four total attempts (the initial run plus at most three
+capacity-only retries), and never retries a test failure or a job cancelled after
+execution began. Its privileged listener always checks out reviewed default-branch
+code rather than pull-request code.
+
 ## Publish gate
 
 Do not publish either platform until both candidates exist and their local gates
