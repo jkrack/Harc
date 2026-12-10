@@ -80,12 +80,18 @@ struct NotesStoreTests {
         let (entered, signal) = AsyncStream<Void>.makeStream()
         let release = DispatchSemaphore(value: 0)
         defer { release.signal() }
-        let holder = Task.detached {
-            defer { signal.finish() }
-            return try OKFMarkdown.coordinateRecordingWrite(at: url) {
-                signal.yield(())
-                // Bound a failing test even when B is stuck behind A.
-                return release.wait(timeout: .now() + 5) == .success
+        let holder = Task {
+            try await withCheckedThrowingContinuation { (done: CheckedContinuation<Bool, Error>) in
+                // Model an independent file owner without occupying a Swift worker.
+                DispatchQueue(label: "HarcStoreTests.markdown-holder").async {
+                    defer { signal.finish() }
+                    done.resume(with: Result {
+                        try OKFMarkdown.coordinateRecordingWrite(at: url) {
+                            signal.yield(())
+                            return release.wait(timeout: .now() + 5) == .success
+                        }
+                    })
+                }
             }
         }
         var events = entered.makeAsyncIterator()
