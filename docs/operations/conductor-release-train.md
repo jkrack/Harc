@@ -41,6 +41,13 @@ or assign a TestFlight group. Build output and the resumable manifest live under
 `/Volumes/MacMiniSDD/HarcBuilds/conductor-releases/` and are bound to the exact
 version, build, and source SHA. Swift and Xcode builds are capped at two workers.
 
+Hosted CI also limits this repository to two simultaneous macOS 26 ARM jobs.
+The package and Mac app lanes remain parallel; the independently built mobile
+configuration lane requests its runner after the Mac app lane completes. This
+trades some best-case latency for fewer GitHub capacity cancellations. A job
+cancelled before acquiring a runner does not create a misleading missing-artifact
+diagnostic failure.
+
 ## Publish gate
 
 Do not publish either platform until both candidates exist and their local gates

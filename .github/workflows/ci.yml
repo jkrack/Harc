@@ -441,7 +441,10 @@ jobs:
   mobile-configuration:
     # Main validation seeds default-branch caches only after every gate passes.
     if: github.event_name == 'pull_request' || github.event_name == 'push'
-    # Independent runner and source build: no artifacts from the other jobs are needed.
+    # Keep at most two scarce macOS 26 ARM runners in flight for this workflow.
+    # The mobile lane remains a fresh source build and consumes no macOS artifact;
+    # this dependency only delays runner acquisition until macos releases one.
+    needs: macos
     runs-on: macos-26
     # 30m build + 25m execution, plus bounded cleanup and evidence upload.
     timeout-minutes: 65
@@ -562,7 +565,12 @@ jobs:
           key: ${{ steps.mobile_cache_key.outputs.key }}
 
   mobile-diagnostics:
-    if: always() && github.event_name == 'pull_request'
+    # A capacity cancellation or upstream skip cannot have produced an artifact.
+    # Preserve real test failures while avoiding a noisy secondary failure.
+    if: >-
+      always() && github.event_name == 'pull_request' &&
+      (needs.mobile-configuration.result == 'success' ||
+       needs.mobile-configuration.result == 'failure')
     # Actual artifact dependency: keep diagnostics readable without the large build log.
     needs: mobile-configuration
     runs-on: ubuntu-latest
