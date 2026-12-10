@@ -9,6 +9,37 @@ import Testing
 struct HostWriterLeaseTests {
     private let startedAt = Date(timeIntervalSince1970: 2_000_000_000)
 
+    @Test("Contended Library readers leave a worker free to release the writer lock")
+    func contendedLibraryAccessMakesProgress() async throws {
+        let fixture = try await makeFixture()
+        defer { fixture.cleanup() }
+
+        let lock = try AdvisoryFileLock.acquireExclusive(
+            at: URL(fileURLWithPath: fixture.databaseURL.path + ".writer.lock"), wait: false
+        )
+        // Bound a regression even if all cooperative workers block in flock.
+        let watchdog = DispatchWorkItem { lock.release() }
+        DispatchQueue(label: "HarcStoreTests.lease-watchdog")
+            .asyncAfter(deadline: .now() + 5, execute: watchdog)
+        defer {
+            watchdog.cancel()
+            lock.release()
+        }
+
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for _ in 0..<32 {
+                group.addTask {
+                    let metadata = try await fixture.store.libraryMetadata()
+                    #expect(metadata.libraryID == fixture.libraryID)
+                }
+            }
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(lock.isHeld, "The cooperative executor must resume before the watchdog releases the lock")
+            lock.release()
+            try await group.waitForAll()
+        }
+    }
+
     @Test("Host mode owns one lifetime lock and disables under the same lease")
     func enableContentionDisable() async throws {
         let fixture = try await makeFixture()
