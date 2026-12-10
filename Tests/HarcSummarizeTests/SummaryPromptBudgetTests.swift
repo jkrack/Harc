@@ -4,24 +4,21 @@ import XCTest
 final class SummaryPromptBudgetTests: XCTestCase {
 
     func test_budgetWords_forGemma4E2B_returnsPositiveWordCount() {
-        // Spec §6.2 formula against Gemma 4 E2B's 32k context:
-        //   budgetTokens = min(32000, 32000) - 1200 - 1024  = 29776
-        //   budgetWords  = 29776 / 1.3                      = 22904
+        // Bound operational prefill below the model's advertised 32k context:
+        //   budgetTokens = min(32000, 8192) - 1200 - 1024  = 5968
+        //   budgetWords  = 5968 / 1.3                      = 4590
         let budget = SummaryPrompt.budgetWords(contextTokens: 32_000)
-        XCTAssertGreaterThan(budget, 20_000,
-            "32k context should leave well over 20k words after overhead.")
-        XCTAssertLessThan(budget, 25_000,
-            "The overhead reservations should cap the budget well under raw tokens/1.3.")
+        XCTAssertEqual(budget, 4_590,
+            "The operating cap must keep a single Gemma prefill within the 8k window.")
     }
 
-    func test_budgetWords_clamps32kCap() {
-        // If a model reports >32k context (e.g. 128k), we still cap at
-        // 32k for the prompt budget — beyond that the prompt becomes
-        // unwieldy and summarization quality degrades in practice.
+    func test_budgetWords_clampsOperational8kCap() {
+        // Larger advertised contexts must not increase Harc's single-pass
+        // memory exposure. Longer transcripts use bounded full-coverage passes.
         let budget32k = SummaryPrompt.budgetWords(contextTokens: 32_000)
         let budget128k = SummaryPrompt.budgetWords(contextTokens: 128_000)
         XCTAssertEqual(budget32k, budget128k,
-            "Models with larger context are still clamped at the 32k prompt cap.")
+            "Models with larger context are still clamped at the 8k operating cap.")
     }
 
     func test_budgetWords_forTinyContext_returnsNonNegative() {

@@ -673,6 +673,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
     private var previewTask: Task<Void, Never>?
     private var prefsObserver: AnyCancellable?
     private var modelPerformanceObserver: AnyCancellable?
+    /// macOS-owned admission window for deferrable automatic summaries. The
+    /// durable database job survives app restarts; this object only decides
+    /// when one recording may run.
+    private var summaryBackgroundActivity: NSBackgroundActivityScheduler?
+    /// Main-actor admission token spanning the database claim and in-memory
+    /// queue. Foreground work clears it before cancelling so a claim cannot
+    /// race into the queue after recording or Client recovery starts.
+    private var automaticSummaryClaimedRecordingID: Int64?
     private var pendingSkipPaste = false
     /// Set when Stop arrives while startRecording is still awaiting daemon
     /// launch / engine spin-up; honored the moment the session is fully up.
@@ -756,16 +764,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
             await self?.bootstrapStore()
         }
 
-        // Pre-launch the daemon in the background so ⌘R doesn't have to wait for
-        // model load. Failure is logged and retried lazily on next recording start.
+        // First-run assets still prepare eagerly. Once the selected engine has
+        // been verified, leave the multi-GB helper cold unless the user opted
+        // into dictation keep-warm; recording itself never waits for warmup.
         if !isUITesting {
-            Task { [launcher] in
-                do {
-                    _ = try await launcher.ensureRunning()
-                } catch {
-                    FileHandle.standardError.write(Data(
-                        "harc: background daemon launch failed: \(error.localizedDescription)\n".utf8
-                    ))
+            let verified = UserDefaults.standard.bool(forKey: Self.sttModelVerifiedKey)
+            if STTReadiness.shouldPrelaunch(
+                modelVerifiedBefore: verified,
+                keepWarmEnabled: prefs.keepDictationWarm
+            ) {
+                Task { [launcher] in
+                    do {
+                        _ = try await launcher.ensureRunning()
+                    } catch {
+                        FileHandle.standardError.write(Data(
+                            "harc: background daemon launch failed: \(error.localizedDescription)\n".utf8
+                        ))
+                    }
                 }
             }
             startSTTReadinessPolling()
@@ -1089,6 +1104,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        summaryBackgroundActivity?.invalidate()
+        summaryBackgroundActivity = nil
         hangMonitor?.stop()
         for token in hangSleepObservers { NSWorkspace.shared.notificationCenter.removeObserver(token) }
         hangSleepObservers.removeAll()
@@ -1415,7 +1432,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
                     for: self.prefs.microphoneSelection
                 )
             },
-            ensureDaemonReady: { [launcher] onColdStart in
+            ensureDaemonReady: { [weak self, launcher] onColdStart in
+                await self?.preemptAutomaticSummaryForForegroundWork()
                 // Cold daemon → let the UI show "Loading speech model…".
                 var warm = false
                 if FileManager.default.fileExists(atPath: HarcSTTClient.defaultSocketPath) {
@@ -1451,7 +1469,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
                 }
                 return (try? await HarcSTTClient().status()) != nil
             },
-            ping: { _ = try? await HarcSTTClient().status() }
+            ping: { _ = try? await HarcSTTClient().keepAlive() }
         )
         keepWarm.setEnabled(prefs.keepDictationWarm)
         prefs.$keepDictationWarm
@@ -2122,7 +2140,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
 
         do {
             let warmupBeganAt = Date()
-            recordingWarmup.start(operation: { [launcher] in
+            recordingWarmup.start(operation: { [weak self, launcher] in
+                await self?.preemptAutomaticSummaryForForegroundWork()
                 _ = try await launcher.ensureRunning()
             }, onReady: {
                 // Status responsiveness does not guarantee modelLoaded.
@@ -4428,6 +4447,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
                 }
             }
             guard let runtime else { return }
+            await preemptAutomaticSummaryForForegroundWork()
             do {
                 let report = try await runtime.recoverAndSync(
                     localStore: store,
@@ -4952,25 +4972,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
             // Failure surfaces now live on `summarizationQueueStore.lastFailures`
             // (Stage 4) — consumed by `SummaryCardView.failed` state.
 
-            // On-launch catch-up: enqueue the N newest un-summarized rows
-            // so a fresh install (or a crash recovery) picks up where it
-            // left off. Gated by the same prefs + install checks the
-            // stopRecording trigger uses.
-            //
-            // Explicitly await modelManager.bootstrap() first so the
-            // install-state gate below reads a seeded value. Without it,
-            // the fire-and-forget bootstrap Task kicked off in
-            // applicationDidFinishLaunching races with this check —
-            // first-launch after a clean install could see `.absent`
-            // for an already-installed model and silently skip. Second
-            // call is idempotent (re-reads disk markers).
+            // Summary work is durable and system-admitted. A launch never
+            // turns every missing summary into an immediate in-memory queue.
+            // Interrupted exact jobs return to pending, and the historical
+            // backlog is seeded once so macOS can admit it one recording at a
+            // time over future background windows.
             await modelManager.bootstrap()
-            if prefs.autoSummarizeEnabled,
-               shouldSummarizeGivenPower(),
-               await modelManager.state(of: prefs.activeSummarizerID).isInstalled {
-                let rows = (try? await store.unsummarizedRecordings(limit: 20)) ?? []
-                for rec in rows { if let id = rec.id { await queue.enqueue(id) } }
+            try? await store.recoverInterruptedSummaryJobs()
+            if prefs.autoSummarizeEnabled {
+                _ = try? await store.seedLegacySummaryBacklogOnce(
+                    modelID: prefs.activeSummarizerID
+                )
             }
+            startSummaryBackgroundScheduling()
 
             observeDestinationChanges()
             if shouldOpenLibraryForUITest {
@@ -5017,6 +5031,151 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
 
     // MARK: - Summarization
 
+    private func startSummaryBackgroundScheduling() {
+        summaryBackgroundActivity?.invalidate()
+        summaryBackgroundActivity = nil
+        guard !isUITesting else { return }
+
+        let activity = NSBackgroundActivityScheduler(
+            identifier: "com.harc.Harc.automatic-summaries"
+        )
+        activity.repeats = true
+        activity.interval = 10 * 60
+        activity.tolerance = 5 * 60
+        activity.qualityOfService = .background
+        activity.schedule { [weak self] completion in
+            Task { @MainActor [weak self] in
+                guard let self,
+                      let activity = self.summaryBackgroundActivity else {
+                    completion(.finished)
+                    return
+                }
+                guard !activity.shouldDefer else {
+                    completion(.deferred)
+                    return
+                }
+                _ = await self.runOneBackgroundSummary()
+                completion(.finished)
+            }
+        }
+        summaryBackgroundActivity = activity
+    }
+
+    /// Automatic summaries are discretionary. Recording, dictation, Client
+    /// repair/STT, archive reprocessing, elevated thermals, battery policy, or
+    /// an already-resident speech helper all win without prompting the user.
+    private func automaticSummaryAdmissionAllowsWork() async -> Bool {
+        guard prefs.autoSummarizeEnabled,
+              shouldSummarizeGivenPower(),
+              ProcessInfo.processInfo.thermalState == .nominal,
+              !ProcessInfo.processInfo.isLowPowerModeEnabled,
+              !state.isActiveOrPreparing,
+              !dictationState.isActive,
+              clientRecoverSyncTask == nil,
+              localLibraryReprocessTask == nil,
+              modelStore.state(of: prefs.activeSummarizerID).isInstalled,
+              let queue = summarizationQueue,
+              await queue.current == nil,
+              await queue.pending.isEmpty else {
+            return false
+        }
+        // A healthy socket means the multi-GB ASR/diarizer stack may still be
+        // resident during its bounded idle lifetime. Wait rather than recreate
+        // the observed 12 GB + 5 GB overlap.
+        return !(await launcher.isRunningAndResponsive())
+    }
+
+    /// Recording, dictation, and Client recovery take priority after an idle
+    /// summary was admitted. Wait for an automatic job's cancellation path to
+    /// unload its model before those flows launch `harc-stt`. Manual summary
+    /// requests remain user-directed and are not silently cancelled here.
+    private func preemptAutomaticSummaryForForegroundWork() async {
+        guard let recordingID = automaticSummaryClaimedRecordingID,
+              let store,
+              let queue = summarizationQueue else { return }
+
+        automaticSummaryClaimedRecordingID = nil
+        let events = await queue.events()
+        let wasRunning = await queue.current == recordingID
+        await queue.cancel(recordingID)
+        try? await store.deferSummaryJob(
+            recordingID: recordingID,
+            until: Date().addingTimeInterval(15 * 60)
+        )
+        guard wasRunning else { return }
+        for await event in events {
+            switch event {
+            case .finished(let id, _) where id == recordingID:
+                return
+            case .queueDrained:
+                return
+            default:
+                continue
+            }
+        }
+    }
+
+    /// Claims and completes exactly one durable job in this macOS admission
+    /// window. Long recordings may perform several internal LongSummary passes,
+    /// so one recording is the meaningful atomic micro-batch.
+    private func runOneBackgroundSummary() async -> Bool {
+        guard await automaticSummaryAdmissionAllowsWork(),
+              let store,
+              let queue = summarizationQueue else { return false }
+        let job: RecordingSummaryJob
+        do {
+            guard let claimed = try await store.claimNextAutomaticSummaryJob() else {
+                return false
+            }
+            job = claimed
+        } catch {
+            return false
+        }
+        automaticSummaryClaimedRecordingID = job.recordingID
+
+        // Foreground work can begin while the database claim suspends. Recheck
+        // every admission signal before putting the claimed ID in memory.
+        guard await automaticSummaryAdmissionAllowsWork(),
+              automaticSummaryClaimedRecordingID == job.recordingID else {
+            try? await store.deferSummaryJob(
+                recordingID: job.recordingID,
+                until: Date().addingTimeInterval(15 * 60)
+            )
+            if automaticSummaryClaimedRecordingID == job.recordingID {
+                automaticSummaryClaimedRecordingID = nil
+            }
+            return false
+        }
+        do {
+            try await store.clearSummaryStatus(id: job.recordingID)
+        } catch {
+            try? await store.deferSummaryJob(
+                recordingID: job.recordingID,
+                until: Date().addingTimeInterval(15 * 60)
+            )
+            automaticSummaryClaimedRecordingID = nil
+            return false
+        }
+
+        let events = await queue.events()
+        guard automaticSummaryClaimedRecordingID == job.recordingID else {
+            return false
+        }
+        await queue.enqueue(job.recordingID)
+        for await event in events {
+            if case .finished(let id, _) = event, id == job.recordingID {
+                if automaticSummaryClaimedRecordingID == job.recordingID {
+                    automaticSummaryClaimedRecordingID = nil
+                }
+                return true
+            }
+        }
+        if automaticSummaryClaimedRecordingID == job.recordingID {
+            automaticSummaryClaimedRecordingID = nil
+        }
+        return false
+    }
+
     private func enqueueAutoSummaryAfterStop(recordingID: Int64?) async {
         guard let id = recordingID else { return }
         guard let store else { return }
@@ -5029,21 +5188,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
             await skip("Auto-summarize is turned off in Settings.")
             return
         }
-        guard shouldSummarizeGivenPower() else {
-            await skip("Auto-summarize is paused while this Mac is on battery power.")
-            return
-        }
-        guard modelStore.state(of: prefs.activeSummarizerID).isInstalled else {
-            await skip("The active summarizer is not installed.")
-            return
-        }
-        guard let queue = self.summarizationQueue else {
-            await skip("The summarization queue is not available yet.")
+        do {
+            try await store.requestSummaryJob(
+                recordingID: id,
+                modelID: prefs.activeSummarizerID,
+                reason: .automatic
+            )
+            try await store.clearSummaryStatus(id: id)
+        } catch {
+            try? await store.updateSummaryStatus(
+                id: id,
+                kind: .failed,
+                message: "Automatic summarization could not be scheduled: \(error.localizedDescription)"
+            )
             return
         }
 
-        try? await store.clearSummaryStatus(id: id)
-        await queue.enqueue(id)
+        // The exact durable job remains pending for a macOS-managed background
+        // window; no stop path or user decision starts a large model directly.
     }
 
     /// The `SummarizationQueue` perform closure. Pulls the recording and
@@ -5059,26 +5221,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
                 kind: .failed,
                 message: "The summarization service is not available."
             )
+            try? await store.failSummaryJob(
+                recordingID: id,
+                message: "The summarization service is not available."
+            )
             return
         }
+        let durableJob = try await store.claimSummaryJob(recordingID: id)
+        let releaseAfterWork = durableJob.map { $0.reason != .manual } ?? false
         do {
-            try await performSummarizationBody(id: id, store: store, service: service)
+            try await performSummarizationBody(
+                id: id,
+                store: store,
+                service: service,
+                modelID: durableJob?.modelID ?? prefs.activeSummarizerID
+            )
+            try? await store.completeSummaryJob(recordingID: id)
         } catch {
-            if !(error is CancellationError) {
+            if error is CancellationError {
+                // An explicit UI cancellation deletes the job before
+                // cancelling the task, so this update becomes a no-op. Other
+                // cancellation sources retain the exact job for a later pass.
+                try? await store.deferSummaryJob(
+                    recordingID: id,
+                    until: Date().addingTimeInterval(15 * 60)
+                )
+            } else {
                 try? await store.updateSummaryStatus(
                     id: id,
                     kind: .failed,
                     message: error.localizedDescription
                 )
+                try? await store.failSummaryJob(
+                    recordingID: id,
+                    message: error.localizedDescription
+                )
+            }
+            if releaseAfterWork {
+                await service.unload(reason: "automatic-summary-window")
             }
             throw error
+        }
+        if releaseAfterWork {
+            await service.unload(reason: "automatic-summary-window")
         }
     }
 
     private func performSummarizationBody(
         id: Int64,
         store: RecordingStore,
-        service: SummarizerService
+        service: SummarizerService,
+        modelID: String
     ) async throws {
         guard let rec = try await store.fetch(id: id),
               let jsonPath = rec.jsonPath else {
@@ -5126,7 +5319,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
             manualEditAt: session.manualEditAt
         )
 
-        let modelID = prefs.activeSummarizerID
         guard let descriptor = await modelManager.descriptor(for: modelID) else {
             try? await store.updateSummaryStatus(
                 id: id,

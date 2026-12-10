@@ -4,13 +4,12 @@ import Darwin
 import HarcCore
 @testable import HarcSTT
 
-/// Keep-warm groundwork: a plain `status` request must reset the daemon's
-/// idle clock so a client-side ping can keep the daemon resident without
-/// transcribing anything.
+/// Health polling must not accidentally keep the multi-GB speech helper alive.
+/// Only work and the explicit keep-alive request refresh the idle clock.
 @Suite("Daemon idle clock")
 struct DaemonIdleClockTests {
-    @Test("a status request resets lastActivity")
-    func statusResetsIdleClock() async throws {
+    @Test("status polling does not reset lastActivity")
+    func statusDoesNotResetIdleClock() async throws {
         let socketPath = "/tmp/harc-idle-\(UUID().uuidString.prefix(8)).sock"
 
         let daemon = Daemon(
@@ -33,7 +32,7 @@ struct DaemonIdleClockTests {
         // Let real time pass so a reset is distinguishable from init time.
         try await Task.sleep(nanoseconds: 200_000_000)
 
-        // Plain status ping — no transcription, no model requirement.
+        // Plain status health check — no transcription, no keep-alive intent.
         let response = try await roundTrip(.status, socketPath: socketPath)
         guard case .status = response else {
             Issue.record("expected status response, got \(response)")
@@ -41,11 +40,12 @@ struct DaemonIdleClockTests {
         }
 
         let after = await daemon.lastActivityForTesting
-        #expect(
-            after > before,
-            "status request must advance lastActivity (before \(before), after \(after))"
-        )
-        #expect(after.timeIntervalSince(before) >= 0.2)
+        #expect(after == before, "readiness polling must not extend model residency")
+
+        _ = try await roundTrip(.keepAlive, socketPath: socketPath)
+        let afterKeepAlive = await daemon.lastActivityForTesting
+        #expect(afterKeepAlive > before, "explicit keep-alive must advance lastActivity")
+        #expect(afterKeepAlive.timeIntervalSince(before) >= 0.2)
 
         // Shut the daemon down cleanly.
         _ = try? await roundTrip(.shutdown, socketPath: socketPath)

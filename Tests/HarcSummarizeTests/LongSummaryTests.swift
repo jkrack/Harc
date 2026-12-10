@@ -4,6 +4,23 @@ import Testing
 
 @Suite("Full transcript summary coverage")
 struct LongSummaryTests {
+    @Test func mediumTranscriptUsesBoundedFullCoveragePath() async throws {
+        let probe = BoundedPromptProbe()
+        let service = SummarizerService(loader: { _ in probe })
+        let words = Array(repeating: "context", count: 5_000).joined(separator: " ")
+
+        _ = try await service.summarize(
+            transcript: .init(utterances: [.init(speaker: "Ada", text: words)]),
+            modelID: "m",
+            modelDirectory: .temporaryDirectory,
+            budgetWords: SummaryPrompt.budgetWords(contextTokens: 32_000)
+        )
+
+        let prompts = await probe.prompts
+        #expect(prompts.count > 2, "A 5,000-word meeting must not use one monolithic prefill plus facts pass")
+        #expect(prompts.dropLast().allSatisfy { SummaryPrompt.wordCount(of: $0) < 2_200 })
+    }
+
     @Test func oversizedUtteranceRetainsEveryWordWithinBudget() throws {
         let words = (0..<450).map { "word\($0)" }
         let sections = try LongSummary.sections(.init(utterances: [.init(speaker: "Ada", text: words.joined(separator: " "))]), budget: 128)
@@ -80,6 +97,16 @@ struct LongSummaryTests {
         .init(utterances: ["opening", "middle", "closing"].map { marker in
             .init(speaker: "Ada", text: marker + " " + Array(repeating: "context", count: 90).joined(separator: " "))
         })
+    }
+}
+
+private actor BoundedPromptProbe: ContainerLike {
+    var prompts: [String] = []
+
+    func generate(promptBody: String, systemPrompt: String?, maxTokens: Int,
+                  onStats: (@Sendable (GenerationStats) -> Void)?) async throws -> String {
+        prompts.append(promptBody)
+        return "## Summary\nBounded notes.\n## Action Items\n_None identified._"
     }
 }
 

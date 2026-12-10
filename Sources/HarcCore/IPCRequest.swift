@@ -4,10 +4,11 @@ public enum IPCRequest: Codable, Equatable, Sendable {
     case transcribe(TranscribeRequest)
     case diarize(DiarizeRequest)
     case status
+    case keepAlive
     case shutdown
 
     private enum CodingKeys: String, CodingKey { case type, payload }
-    private enum Kind: String, Codable { case transcribe, diarize, status, shutdown }
+    private enum Kind: String, Codable { case transcribe, diarize, status, keepAlive, shutdown }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -18,6 +19,8 @@ public enum IPCRequest: Codable, Equatable, Sendable {
             self = .diarize(try c.decode(DiarizeRequest.self, forKey: .payload))
         case .status:
             self = .status
+        case .keepAlive:
+            self = .keepAlive
         case .shutdown:
             self = .shutdown
         }
@@ -34,6 +37,8 @@ public enum IPCRequest: Codable, Equatable, Sendable {
             try c.encode(r, forKey: .payload)
         case .status:
             try c.encode(Kind.status, forKey: .type)
+        case .keepAlive:
+            try c.encode(Kind.keepAlive, forKey: .type)
         case .shutdown:
             try c.encode(Kind.shutdown, forKey: .type)
         }

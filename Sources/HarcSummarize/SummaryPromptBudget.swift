@@ -12,10 +12,11 @@ extension SummaryPrompt {
     /// 6-sentence summary + 10 action items fits comfortably.
     static let maxOutputTokens = 1_024
 
-    /// Hard ceiling on how much of the model's context we'll actually
-    /// use for the prompt body. Beyond 32k the summary quality tends
-    /// to degrade regardless of how much context the model supports.
-    static let maxPromptTokens = 32_000
+    /// Hard ceiling for one model prefill. The default Gemma model can accept
+    /// 32k tokens, but a near-limit prompt drove Harc above 12 GB on a 16 GB
+    /// Mac. Longer transcripts use `LongSummary`'s chronological bounded
+    /// section and reconciliation path, which preserves full input coverage.
+    static let maxPromptTokens = 8_192
 
     /// Approximate tokens-per-word for English. Conservative — real
     /// English averages ~1.3–1.5, so using 1.3 leans toward slightly

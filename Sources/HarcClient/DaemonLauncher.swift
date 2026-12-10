@@ -77,6 +77,17 @@ public actor DaemonLauncher {
         throw ClientError.daemonLaunchFailed("timed out waiting for socket \(socketPath)")
     }
 
+    /// Read-only liveness probe for discretionary work admission. It never
+    /// launches the helper, and `status()` deliberately does not refresh the
+    /// daemon idle clock, so a background summary cannot accidentally pin the
+    /// speech models while checking whether they are still resident.
+    public func isRunningAndResponsive() async -> Bool {
+        guard FileManager.default.fileExists(atPath: socketPath) else {
+            return false
+        }
+        return (try? await HarcSTTClient(socketPath: socketPath).status()) != nil
+    }
+
     /// A surviving pre-upgrade daemon must not produce transcripts stamped as
     /// the new engine. Do not kill unknown active work to hide the mismatch.
     static func validateEngine(_ status: DaemonStatus, requested: String?) throws {

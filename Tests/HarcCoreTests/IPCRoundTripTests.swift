@@ -26,6 +26,13 @@ struct IPCRoundTripTests {
         #expect(decoded == .status)
     }
 
+    @Test("Keep-alive request round-trip")
+    func keepAliveRequestRoundTrip() throws {
+        let data = try JSONEncoder().encode(IPCRequest.keepAlive)
+        let decoded = try JSONDecoder().decode(IPCRequest.self, from: data)
+        #expect(decoded == .keepAlive)
+    }
+
     @Test("Shutdown request round-trip")
     func shutdownRequestRoundTrip() throws {
         let data = try JSONEncoder().encode(IPCRequest.shutdown)

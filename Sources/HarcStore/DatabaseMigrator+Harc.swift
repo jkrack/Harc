@@ -856,6 +856,32 @@ extension DatabaseMigrator {
                 """)
         }
         registerProjectRefinementMigration(&migrator)
+        migrator.registerMigration("v36_recording_summary_jobs") { db in
+            try db.execute(sql: """
+                CREATE TABLE recording_summary_jobs (
+                    recording_id INTEGER PRIMARY KEY
+                        REFERENCES recordings(id) ON DELETE CASCADE,
+                    model_id TEXT NOT NULL,
+                    reason TEXT NOT NULL CHECK(reason IN ('automatic', 'manual', 'legacy-backfill')),
+                    state TEXT NOT NULL CHECK(state IN ('pending', 'running', 'failed')),
+                    requested_at REAL NOT NULL,
+                    started_at REAL,
+                    attempt_count INTEGER NOT NULL DEFAULT 0
+                        CHECK(attempt_count BETWEEN 0 AND 8),
+                    next_eligible_at REAL NOT NULL,
+                    last_error TEXT
+                );
+                CREATE INDEX recording_summary_jobs_due
+                    ON recording_summary_jobs(state, next_eligible_at, requested_at);
+                CREATE TABLE recording_summary_scheduler_metadata (
+                    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+                    legacy_backfill_seeded INTEGER NOT NULL DEFAULT 0
+                        CHECK(legacy_backfill_seeded IN (0, 1))
+                );
+                INSERT INTO recording_summary_scheduler_metadata(singleton)
+                    VALUES (1);
+                """)
+        }
         return migrator
     }
 }

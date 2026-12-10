@@ -519,7 +519,7 @@ public final class HarcPreferences: ObservableObject {
         self.dictationTriggerStyle = DictationTriggerStyle(rawValue: rawDictationTriggerStyle) ?? .pushToTalk
         self.dictationInlineCommandsEnabled = defaults.object(forKey: Key.dictationInlineCommandsEnabled) as? Bool ?? true
         self.activeDictationModeID = defaults.string(forKey: Key.activeDictationModeID) ?? DictationMode.rawID
-        self.keepDictationWarm = defaults.object(forKey: Key.keepDictationWarm) as? Bool ?? true
+        self.keepDictationWarm = defaults.object(forKey: Key.keepDictationWarm) as? Bool ?? false
         let rawKeepWarmWindow = defaults.string(forKey: Key.keepDictationWarmWindow) ?? DictationKeepWarmWindow.always.rawValue
         self.keepDictationWarmWindow = DictationKeepWarmWindow(rawValue: rawKeepWarmWindow) ?? .always
         self.dictationHistoryEnabled = defaults.object(forKey: Key.dictationHistoryEnabled) as? Bool ?? true

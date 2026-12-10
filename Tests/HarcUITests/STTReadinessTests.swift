@@ -5,6 +5,13 @@ import HarcClient
 import HarcCore
 
 struct STTReadinessTests {
+    @Test("verified speech engine prelaunch is opt-in")
+    func verifiedEnginePrelaunchPolicy() {
+        #expect(STTReadiness.shouldPrelaunch(modelVerifiedBefore: false, keepWarmEnabled: false))
+        #expect(STTReadiness.shouldPrelaunch(modelVerifiedBefore: true, keepWarmEnabled: true))
+        #expect(!STTReadiness.shouldPrelaunch(modelVerifiedBefore: true, keepWarmEnabled: false))
+    }
+
     @Test("model loaded → ready, regardless of prior verification")
     func loadedIsReady() {
         for verified in [true, false] {

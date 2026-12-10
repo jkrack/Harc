@@ -5,6 +5,13 @@ import HarcCore
 /// readiness shown in the menu-bar panel and onboarding. Pure function — the
 /// poller in AppDelegate stays a thin loop around it.
 public enum STTReadiness: Equatable, Sendable {
+    /// Launch eagerly only when first-run assets still need verification or
+    /// the user explicitly asked to keep dictation warm. A previously verified
+    /// helper otherwise starts on demand and does not consume idle memory.
+    public static func shouldPrelaunch(modelVerifiedBefore: Bool, keepWarmEnabled: Bool) -> Bool {
+        !modelVerifiedBefore || keepWarmEnabled
+    }
+
     /// The daemon answered `status()` and the ASR model is resident.
     case ready
     /// The daemon reports an active model download (first run). Progress is

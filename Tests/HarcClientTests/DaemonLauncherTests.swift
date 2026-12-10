@@ -104,6 +104,18 @@ struct DaemonLauncherTests {
         await launcher.stop()
     }
 
+    @Test("liveness probe never launches the helper")
+    func livenessProbeDoesNotLaunch() async throws {
+        let (root, launcher) = try fixture(script: "echo launched\nexit 0\n")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        #expect(!(await launcher.isRunningAndResponsive()))
+        #expect(!FileManager.default.fileExists(
+            atPath: root.appendingPathComponent("launch.log").path
+        ))
+        await launcher.stop()
+    }
+
     @Test("early child exit fails promptly and a later request can retry")
     func earlyExit() async throws {
         try await withFixture(script: "echo launched\nexit 7\n") { root, launcher in

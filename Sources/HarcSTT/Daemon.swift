@@ -83,12 +83,10 @@ public actor Daemon {
         )
 
         for await clientFd in server.clients {
-            recordActivity()
             Task.detached { [handler, self] in
                 let conn = ClientConnection(fd: clientFd)
                 let wasShutdown = await conn.serve { request in
-                    await self.recordActivity()
-                    return await handler.handle(request)
+                    await self.handle(request, using: handler)
                 }
                 if wasShutdown {
                     await self.requestShutdown()
@@ -106,8 +104,18 @@ public actor Daemon {
         lastActivity = Date()
     }
 
-    /// Test hook: the last time the daemon saw client activity (connection
-    /// accept or any request, including `status`). Drives the idle timeout.
+    private func handle(_ request: IPCRequest, using handler: RequestHandler) async -> IPCResponse {
+        switch request {
+        case .transcribe, .diarize, .keepAlive:
+            recordActivity()
+        case .status, .shutdown:
+            break
+        }
+        return await handler.handle(request)
+    }
+
+    /// Test hook: the last time the daemon saw model work or an explicit
+    /// keep-alive request. Non-refreshing status checks do not change it.
     var lastActivityForTesting: Date { lastActivity }
 
     private func requestShutdown() {

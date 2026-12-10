@@ -56,7 +56,11 @@ struct MigrationUpgradeTest {
             let applied = try await db.read { database in
                 try DatabaseMigrator().appliedIdentifiers(database)
             }
-            #expect(applied.subtracting(legacyIDs) == ["v34_project_refinement", "v35_project_review_queue_index"])
+            #expect(applied.subtracting(legacyIDs) == [
+                "v34_project_refinement",
+                "v35_project_review_queue_index",
+                "v36_recording_summary_jobs",
+            ])
         }
         do {
             let legacy = try RecordingStore.onDiskForTesting(url: url, migrator: legacyMigrator)

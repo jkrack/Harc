@@ -57,7 +57,7 @@ public struct RequestHandler: Sendable {
 
     public func handle(_ request: IPCRequest) async -> IPCResponse {
         switch request {
-        case .status, .shutdown:
+        case .status, .keepAlive, .shutdown:
             let fields = await transcriber.modelState.statusFields
             return .status(DaemonStatus(
                 version: version,
