@@ -2,8 +2,8 @@ import Foundation
 
 /// Keeps the STT daemon's speech model resident so the first dictation after
 /// a break isn't slowed by a cold load. The daemon idle-stops 30 minutes
-/// after its last request; any request resets that clock, so a periodic
-/// `status` ping is enough to hold it warm.
+/// after its last work request; an explicit keep-alive renews that clock.
+/// Ordinary status polling deliberately does not retain the models.
 ///
 /// Deliberately never launches the daemon — it only pings when the daemon is
 /// already up (`isDaemonRunning`). If the daemon isn't running there's

@@ -50,6 +50,10 @@ let package = Package(
             .upToNextMajor(from: "3.31.3")
         ),
         .package(
+            url: "https://github.com/ml-explore/mlx-swift.git",
+            .upToNextMinor(from: "0.31.3")
+        ),
+        .package(
             url: "https://github.com/huggingface/swift-huggingface.git",
             from: "0.9.0"
         ),
@@ -322,6 +326,7 @@ let package = Package(
             dependencies: [
                 "HarcCore",
                 "HarcModels",
+                .product(name: "MLX", package: "mlx-swift"),
                 .product(name: "MLXLLM", package: "mlx-swift-lm"),
                 .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
                 .product(name: "MLXHuggingFace", package: "mlx-swift-lm"),

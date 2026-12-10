@@ -205,6 +205,17 @@ struct HarcPreferencesTests {
         defaults.removeObject(forKey: "harc.modelPerformanceMode")
     }
 
+    @Test("dictation keep-warm defaults off and preserves an explicit opt-in")
+    func dictationKeepWarmIsOptIn() {
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: "harc.keepDictationWarm")
+        #expect(HarcPreferences().keepDictationWarm == false)
+
+        defaults.set(true, forKey: "harc.keepDictationWarm")
+        #expect(HarcPreferences().keepDictationWarm == true)
+        defaults.removeObject(forKey: "harc.keepDictationWarm")
+    }
+
     @Test("runtime role defaults to Standalone and persists explicit Host selection")
     func runtimeRolePersists() {
         let defaults = UserDefaults.standard

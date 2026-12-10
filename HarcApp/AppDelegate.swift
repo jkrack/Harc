@@ -756,16 +756,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
             await self?.bootstrapStore()
         }
 
-        // Pre-launch the daemon in the background so ⌘R doesn't have to wait for
-        // model load. Failure is logged and retried lazily on next recording start.
+        // First-run assets still prepare eagerly. Once the selected engine has
+        // been verified, leave the multi-GB helper cold unless the user opted
+        // into dictation keep-warm; recording itself never waits for warmup.
         if !isUITesting {
-            Task { [launcher] in
-                do {
-                    _ = try await launcher.ensureRunning()
-                } catch {
-                    FileHandle.standardError.write(Data(
-                        "harc: background daemon launch failed: \(error.localizedDescription)\n".utf8
-                    ))
+            let verified = UserDefaults.standard.bool(forKey: Self.sttModelVerifiedKey)
+            if STTReadiness.shouldPrelaunch(
+                modelVerifiedBefore: verified,
+                keepWarmEnabled: prefs.keepDictationWarm
+            ) {
+                Task { [launcher] in
+                    do {
+                        _ = try await launcher.ensureRunning()
+                    } catch {
+                        FileHandle.standardError.write(Data(
+                            "harc: background daemon launch failed: \(error.localizedDescription)\n".utf8
+                        ))
+                    }
                 }
             }
             startSTTReadinessPolling()
@@ -1451,7 +1458,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
                 }
                 return (try? await HarcSTTClient().status()) != nil
             },
-            ping: { _ = try? await HarcSTTClient().status() }
+            ping: { _ = try? await HarcSTTClient().keepAlive() }
         )
         keepWarm.setEnabled(prefs.keepDictationWarm)
         prefs.$keepDictationWarm

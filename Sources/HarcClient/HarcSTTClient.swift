@@ -43,6 +43,19 @@ public struct HarcSTTClient: Sendable {
 
     public func status() async throws -> DaemonStatus {
         let response = try await roundTripWithTimeout(.status, seconds: Self.statusTimeout)
+        return try decodeStatus(response)
+    }
+
+    /// Explicitly renew the daemon's idle lifetime. Ordinary `status()` is a
+    /// non-refreshing health check so readiness polling cannot pin the speech
+    /// models in memory. Only the opt-in dictation keep-warm controller calls
+    /// this endpoint.
+    public func keepAlive() async throws -> DaemonStatus {
+        let response = try await roundTripWithTimeout(.keepAlive, seconds: Self.statusTimeout)
+        return try decodeStatus(response)
+    }
+
+    private func decodeStatus(_ response: IPCResponse) throws -> DaemonStatus {
         switch response {
         case .status(let s): return s
         case .error(let e): throw ClientError.transcribeFailed(code: e.code, message: e.message)

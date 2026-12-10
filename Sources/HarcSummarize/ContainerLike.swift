@@ -1,4 +1,5 @@
 import Foundation
+import MLX
 import MLXLLM
 import MLXLMCommon
 import MLXHuggingFace
@@ -112,6 +113,13 @@ public struct MLXModelContainer: ContainerLike {
 
     private func generateEvidenceMessages(_ messages: [[String: String]],
                                           budget: EvidenceGenerationBudget) async throws -> String {
+        try await withMLXCacheCleanup {
+            try await generateEvidenceMessagesBody(messages, budget: budget)
+        }
+    }
+
+    private func generateEvidenceMessagesBody(_ messages: [[String: String]],
+                                               budget: EvidenceGenerationBudget) async throws -> String {
         try Task.checkCancellation()
         // BOTH roles and the template are prepared ONCE and counted together.
         let input = UserInput(messages: messages.map { $0.mapValues { $0 as any Sendable } },
@@ -152,6 +160,19 @@ public struct MLXModelContainer: ContainerLike {
 
     private func generateConfigured(promptBody: String, systemPrompt: String?, maxTokens: Int,
                                     onStats: (@Sendable (GenerationStats) -> Void)?, temperature: Float) async throws -> String {
+        try await withMLXCacheCleanup {
+            try await generateConfiguredBody(
+                promptBody: promptBody,
+                systemPrompt: systemPrompt,
+                maxTokens: maxTokens,
+                onStats: onStats,
+                temperature: temperature
+            )
+        }
+    }
+
+    private func generateConfiguredBody(promptBody: String, systemPrompt: String?, maxTokens: Int,
+                                        onStats: (@Sendable (GenerationStats) -> Void)?, temperature: Float) async throws -> String {
         // mlx-swift-lm 3.x takes raw message dicts here, not a
         // Chat.Message array. Each dict has "role" + "content".
         var messages: [[String: any Sendable]] = []
@@ -225,6 +246,24 @@ public struct MLXModelContainer: ContainerLike {
             throw SummarizerError.generationFailed("The model stream ended without completion metadata.")
         }
         return result
+    }
+
+    /// MLX recycles intermediate Metal buffers by default. That is useful for
+    /// benchmarks, but a long prefill can leave several GB charged to Harc
+    /// after its arrays and KV cache are gone. Run generation in a nested scope
+    /// so those values are released before clearing only the reusable cache;
+    /// live model weights remain resident under `SummarizerService` policy.
+    private func withMLXCacheCleanup<T>(
+        _ operation: () async throws -> T
+    ) async rethrows -> T {
+        do {
+            let result = try await operation()
+            Memory.clearCache()
+            return result
+        } catch {
+            Memory.clearCache()
+            throw error
+        }
     }
 }
 
