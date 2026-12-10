@@ -110,11 +110,40 @@ final class HarcMobileRecordingDetailUITests: XCTestCase {
         app.tabBars.buttons["Library"].tap()
         let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "harc.mobile.local.recording.")).firstMatch
         reveal(row, in: app)
+        row.swipeLeft()
+        let remove = app.buttons["Remove"]
+        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        XCTAssertTrue(remove.isEnabled)
+        remove.tap()
+        let safetyAlert = app.alerts["Recording"]
+        XCTAssertTrue(safetyAlert.waitForExistence(timeout: 5))
+        let protectedCopyMessage = safetyAlert.staticTexts.matching(
+            NSPredicate(
+                format: "label == %@",
+                "This iPhone still holds the protected recording. Send it to your Mac and wait for a verified receipt before removing the iPhone copy."
+            )
+        ).firstMatch
+        XCTAssertTrue(protectedCopyMessage.exists)
+        safetyAlert.buttons["OK"].tap()
+
         row.swipeRight()
         XCTAssertTrue(app.buttons["Pin"].waitForExistence(timeout: 5))
         app.buttons["Pin"].tap()
         XCTAssertTrue(app.images["Pinned"].waitForExistence(timeout: 5))
-        keepScreenshot(app, named: "Library-pinned-recording", verifying: row)
+        let pinnedRow = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "harc.mobile.local.recording.")).firstMatch
+        reveal(pinnedRow, in: app)
+        pinnedRow.swipeRight()
+        XCTAssertTrue(app.buttons["Unpin"].waitForExistence(timeout: 5))
+        app.buttons["Unpin"].tap()
+        XCTAssertTrue(app.images["Pinned"].waitForNonExistence(timeout: 5))
+
+        let unpinnedRow = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "harc.mobile.local.recording.")).firstMatch
+        reveal(unpinnedRow, in: app)
+        unpinnedRow.swipeRight()
+        XCTAssertTrue(app.buttons["Pin"].waitForExistence(timeout: 5))
+        app.buttons["Pin"].tap()
+        XCTAssertTrue(app.images["Pinned"].waitForExistence(timeout: 5))
+        keepScreenshot(app, named: "Library-pinned-recording", verifying: unpinnedRow)
         // The same scoped root is reopened without reset or reseeding.
         app.terminate()
         app.launchArguments = Array(app.launchArguments.prefix(2))

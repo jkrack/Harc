@@ -423,6 +423,48 @@ struct HarcMobileRootView: View {
                 }
             }
         }
+        .confirmationDialog(
+            "Remove iPhone copy?",
+            isPresented: libraryRemovalIsPresented,
+            titleVisibility: .visible
+        ) {
+            Button("Remove iPhone copy", role: .destructive) {
+                guard let recording = model.libraryActions.pendingRemoval else {
+                    return
+                }
+                model.libraryActions.pendingRemoval = nil
+                do {
+                    try model.transferCoordinator?
+                        .removeVerifiedLocalCopy(recording)
+                } catch {
+                    model.libraryActions.message = "Couldn’t remove the iPhone copy. Your Mac recording is unchanged."
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                model.libraryActions.pendingRemoval = nil
+            }
+        } message: {
+            Text("Your Mac has confirmed a verified copy. This removes local playback audio from this iPhone. Notes and the Mac recording stay in your Library.")
+        }
+        .alert("Recording", isPresented: libraryMessageIsPresented) {
+            Button("OK") { model.libraryActions.message = nil }
+        } message: {
+            Text(model.libraryActions.message ?? "")
+        }
+    }
+
+    private var libraryRemovalIsPresented: Binding<Bool> {
+        Binding(
+            get: { model.libraryActions.pendingRemoval != nil },
+            set: { if !$0 { model.libraryActions.pendingRemoval = nil } }
+        )
+    }
+
+    private var libraryMessageIsPresented: Binding<Bool> {
+        Binding(
+            get: { model.libraryActions.message != nil },
+            set: { if !$0 { model.libraryActions.message = nil } }
+        )
     }
 
     private func libraryDuration(_ item: HarcMobileUnifiedLibraryItem) -> TimeInterval {

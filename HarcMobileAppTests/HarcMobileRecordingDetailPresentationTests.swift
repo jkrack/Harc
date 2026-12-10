@@ -7,6 +7,30 @@ import XCTest
 @testable import HarcMobile
 
 final class HarcMobileRecordingDetailPresentationTests: XCTestCase {
+    @MainActor
+    func testPinMutationReportsWhetherProtectedEditsAcceptedIt() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let reference = HarcMobileRecordingReference.origin(
+            try localRecording().originID
+        )
+        let edits = HarcMobileRecordingEdits(
+            files: .init(root: root)
+        )
+
+        XCTAssertFalse(edits.setPinned(true, for: reference))
+        XCTAssertFalse(edits.isPinned(reference))
+
+        await edits.start(
+            coordinator: RecordingEditHostFixture(),
+            foreground: true
+        )
+        XCTAssertTrue(edits.setPinned(true, for: reference))
+        XCTAssertTrue(edits.isPinned(reference))
+        edits.setForeground(false)
+    }
+
     func testPromotionRetainsOriginAndLocalPlayback() throws {
         let local = try localRecording()
         let reference = HarcMobileRecordingReference.origin(local.originID)

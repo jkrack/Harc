@@ -200,12 +200,14 @@ final class HarcMobileRecordingEdits {
         persistPending(); synchronize()
     }
 
-    func setPinned(_ value: Bool, for reference: HarcMobileRecordingReference) {
-        guard isReady, !restoreError else { return }
+    @discardableResult
+    func setPinned(_ value: Bool, for reference: HarcMobileRecordingReference) -> Bool {
+        guard isReady, !restoreError else { return false }
         var entry = entries[reference] ?? .init(reference: reference)
         entry.pinned = value; entry.pinPending = true
         entries[reference] = entry; statuses[reference] = .saving
         persistPending(); synchronize()
+        return true
     }
 
     func retrySaving() { persistPending(); synchronize() }
