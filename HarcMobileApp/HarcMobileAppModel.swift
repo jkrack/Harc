@@ -139,6 +139,8 @@ enum HarcMobileCaptureQualificationConfiguration {
 @MainActor
 @Observable
 final class HarcMobileAppModel {
+    let libraryActions = HarcMobileLibraryActionPresenter()
+
     enum Readiness: Equatable {
         case starting
         case ready(deviceID: DeviceID, recoveredRecordings: Int)
@@ -444,6 +446,24 @@ final class HarcMobileAppModel {
         protectedLibraryCache.protectedDataWillBecomeUnavailable()
         libraryCoordinator?.setForeground(false)
         recordingEdits?.setForeground(false)
+    }
+
+    /// A Library swipe can arrive while protected drafts are still restoring.
+    /// Finish that restoration before accepting the pin intent so the action
+    /// never appears to succeed while silently dropping the user's change.
+    func setRecordingPinned(
+        _ value: Bool,
+        for reference: HarcMobileRecordingReference
+    ) async -> Bool {
+        guard let edits = recordingEdits,
+              let library = libraryCoordinator else { return false }
+        if !edits.isReady {
+            await edits.start(
+                coordinator: library,
+                foreground: protectedLibraryCache.isCacheAccessAvailable
+            )
+        }
+        return edits.setPinned(value, for: reference)
     }
 
     private static func rebaseRelocatedArtifactPaths(

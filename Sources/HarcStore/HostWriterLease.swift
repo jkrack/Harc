@@ -169,9 +169,7 @@ struct StoreDatabaseAccess {
     func read<T>(
         _ value: @escaping @Sendable (Database) throws -> T
     ) async throws -> T {
-        let access = try writerCoordinator.beginReadAccess(
-            waitForLock: waitForLock
-        )
+        let access = try await acquireAccess(writerCoordinator.beginReadAccess)
         return try await queue.read { database in
             try access.validate(in: database)
             return try value(database)
@@ -181,12 +179,26 @@ struct StoreDatabaseAccess {
     func write<T>(
         _ updates: @escaping @Sendable (Database) throws -> T
     ) async throws -> T {
-        let access = try writerCoordinator.beginWriteAccess(
-            waitForLock: waitForLock
-        )
+        let access = try await acquireAccess(writerCoordinator.beginWriteAccess)
         return try await queue.write { database in
             try access.validate(in: database)
             return try updates(database)
+        }
+    }
+
+    private func acquireAccess(
+        _ begin: @escaping @Sendable (Bool) throws -> StoreWriteAccess
+    ) async throws -> StoreWriteAccess {
+        do {
+            return try begin(false)
+        } catch StoreError.writerLeaseUnavailable where waitForLock {
+            // A competing operation can hold its flock across an await. Leave
+            // the cooperative executor free to finish it and release the lock.
+            return try await withCheckedThrowingContinuation { continuation in
+                writerCoordinator.lockWaitQueue.async {
+                    continuation.resume(with: Result { try begin(true) })
+                }
+            }
         }
     }
 }
@@ -195,6 +207,7 @@ final class StoreWriterCoordinator: @unchecked Sendable {
     let storeIdentifier: UUID
     let databaseURL: URL?
     let lockFileURL: URL?
+    fileprivate let lockWaitQueue = DispatchQueue(label: "HarcStore.writer-lock-wait")
 
     private let stateLock = NSLock()
     private var activeHostLease: HostWriterLease?

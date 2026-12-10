@@ -1,5 +1,34 @@
 import HarcDomain
+import Observation
 import SwiftUI
+
+/// Presentation survives the transient swipe-action row. SwiftUI may rebuild
+/// that row as the action closes, so dialogs and alerts cannot be row-owned.
+@MainActor
+@Observable
+final class HarcMobileLibraryActionPresenter {
+    var pendingRemoval: HarcMobileLocalRecording?
+    var message: String?
+
+    func requestRemoval(
+        local: HarcMobileLocalRecording?,
+        captureIsActive: Bool
+    ) {
+        guard let local else {
+            message = "This recording is stored in your Mac Library. Delete it in Harc on your Mac; remote Library deletion is not available on iPhone yet."
+            return
+        }
+        guard local.transferState == .committed else {
+            message = "This iPhone still holds the protected recording. Send it to your Mac and wait for a verified receipt before removing the iPhone copy."
+            return
+        }
+        guard !captureIsActive else {
+            message = "Finish the current recording before removing an iPhone playback copy."
+            return
+        }
+        pendingRemoval = local
+    }
+}
 
 /// The Library row owns quick actions; Notes stays focused on writing.
 struct HarcMobileLibraryRecordingActions: ViewModifier {
@@ -7,8 +36,7 @@ struct HarcMobileLibraryRecordingActions: ViewModifier {
     let reference: HarcMobileRecordingReference
     let host: LibraryRecordingSummary?
     let local: HarcMobileLocalRecording?
-    @State private var confirmsRemoval = false
-    @State private var message: String?
+    @State private var isUpdatingPin = false
 
     private var pinned: Bool { model.recordingEdits?.isPinned(reference, hostValue: host?.pinned ?? false) ?? host?.pinned ?? false }
     private var canSync: Bool {
@@ -17,46 +45,30 @@ struct HarcMobileLibraryRecordingActions: ViewModifier {
         return local.transferState != .committed && local.transferState != .transferring
             && model.transferCoordinator?.isCodecQualifiedForTransfers == true
     }
-    private var canRemove: Bool { local?.transferState == .committed && model.captureCoordinator?.isRecording != true }
-
     func body(content: Content) -> some View {
         content
             .swipeActions(edge: .leading, allowsFullSwipe: false) { pinAction }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                if local != nil { removeAction }
+                removeAction
                 if canSync { syncAction }
             }
             .contextMenu {
                 pinAction
                 if canSync { syncAction }
-                if local != nil {
-                    removeAction
-                    if !canRemove { Text("Sync to your Mac before removing the iPhone copy.") }
-                }
+                removeAction
             }
             .accessibilityAction(named: pinned ? "Unpin recording" : "Pin recording") { togglePin() }
-            .confirmationDialog("Remove iPhone copy?", isPresented: $confirmsRemoval, titleVisibility: .visible) {
-                Button("Remove iPhone copy", role: .destructive) {
-                    guard let local else { return }
-                    do { try model.transferCoordinator?.removeVerifiedLocalCopy(local) }
-                    catch { message = "Couldn’t remove the iPhone copy. Your Mac recording is unchanged." }
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("Your Mac has confirmed a verified copy. This removes local playback audio from this iPhone. Notes and the Mac recording stay in your Library.")
-            }
             .onChange(of: model.recordingEdits?.status(for: reference)) { _, status in
-                if status == .saveFailed { message = "Couldn’t save this change on iPhone. Open the recording and try saving again." }
+                if status == .saveFailed {
+                    model.libraryActions.message = "Couldn’t save this change on iPhone. Open the recording and try saving again."
+                }
             }
-            .alert("Recording", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
-                Button("OK") { message = nil }
-            } message: { Text(message ?? "") }
     }
 
     private var pinAction: some View {
         Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") { togglePin() }
             .tint(HarcMobilePalette.action)
-            .disabled(model.recordingEdits?.isReady != true)
+            .disabled(isUpdatingPin)
     }
     private var syncAction: some View {
         Button("Sync now", systemImage: "arrow.triangle.2.circlepath") {
@@ -69,8 +81,29 @@ struct HarcMobileLibraryRecordingActions: ViewModifier {
         }.tint(.blue)
     }
     private var removeAction: some View {
-        Button("Remove iPhone copy", systemImage: "trash", role: .destructive) { confirmsRemoval = true }
-            .disabled(!canRemove)
+        Button("Remove", systemImage: "trash", role: .destructive) {
+            requestRemoval()
+        }
     }
-    private func togglePin() { model.recordingEdits?.setPinned(!pinned, for: reference) }
+    private func requestRemoval() {
+        model.libraryActions.requestRemoval(
+            local: local,
+            captureIsActive: model.captureCoordinator?.isRecording == true
+        )
+    }
+    private func togglePin() {
+        guard !isUpdatingPin else { return }
+        let requestedValue = !pinned
+        isUpdatingPin = true
+        Task { @MainActor in
+            defer { isUpdatingPin = false }
+            guard await model.setRecordingPinned(
+                requestedValue,
+                for: reference
+            ) else {
+                model.libraryActions.message = "Pin changes aren’t available while protected Library data is locked. Unlock your iPhone and try again."
+                return
+            }
+        }
+    }
 }
