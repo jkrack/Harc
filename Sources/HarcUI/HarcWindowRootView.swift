@@ -129,8 +129,6 @@ public struct HarcWindowRootView: View {
     @State var titleDraft: String = ""
     @State var librarySearchFocusToken = 0
     @State var recordingDetailSection: RecordingDetailSection = .transcript
-    @State var showTideActions = false
-    @State var detailInsightsExpanded = false
     /// The one playback transport for the pane — the transcript's
     /// ⌘-click-to-seek and word highlight drive the same clock the waveform
     /// shows, instead of the second player the editor window used to own.
@@ -740,48 +738,6 @@ public struct HarcWindowRootView: View {
 
     // MARK: - Sidebar
 
-    private var tideTodayOverview: some View {
-        TimelineView(.periodic(from: .now, by: 60)) { context in
-            tideDayOverview(day: context.date)
-        }
-    }
-
-    private func tideDayOverview(day: Date) -> some View {
-        let today = libraryVM.recordings(on: day)
-        let intervals = today.compactMap { recording -> DateInterval? in
-            guard let end = recording.endedAt, end >= recording.startedAt else { return nil }
-            return DateInterval(start: recording.startedAt, end: end)
-        }
-        let seconds = intervals.reduce(0) { $0 + $1.duration }
-        return VStack(alignment: .leading, spacing: HarcSpacing.xs) {
-            HStack {
-                Text("Today").font(.harcTitle)
-                Spacer()
-                Text(Pluralize.count(today.count, "recording")
-                     + (today.isEmpty ? "" : " · " + Self.durationFact(seconds)))
-                    .font(.harcCaption)
-                    .lineLimit(1)
-                    .foregroundStyle(.secondary)
-            }
-            if !today.isEmpty {
-                HarcTideDayTimeline(intervals: intervals, day: day)
-                    .frame(height: 40)
-                HStack {
-                    Text("12 AM")
-                    Spacer()
-                    Text("12 PM")
-                    Spacer()
-                    Text("12 AM")
-                }
-                .font(.harcCaption)
-                .foregroundStyle(.secondary)
-            }
-        }
-        .padding(.horizontal, HarcSpacing.md)
-        .padding(.top, HarcSpacing.md)
-        .padding(.bottom, HarcSpacing.xs)
-    }
-
     @ViewBuilder
     var sidebar: some View {
         VStack(spacing: 0) {
@@ -793,7 +749,6 @@ public struct HarcWindowRootView: View {
                 recordingState: recordingState,
                 postProcessing: postProcessing
             )
-            tideTodayOverview
             dateScopeBar
             Group {
                 if libraryVM.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -851,6 +806,15 @@ public struct HarcWindowRootView: View {
 
     var dateScopeBar: some View {
         HStack(spacing: HarcSpacing.sm) {
+            Text("RECORDINGS")
+                .font(.harcCaption.weight(.semibold))
+                .tracking(0.6)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("Recordings")
+                .accessibilityIdentifier("harc.library.recordingsHeading")
+
+            Spacer(minLength: HarcSpacing.sm)
+
             Button {
                 // Surface the month that actually has recordings the moment
                 // the grid appears, not whatever month it last showed.
@@ -901,8 +865,6 @@ public struct HarcWindowRootView: View {
                 .buttonStyle(.plain)
                 .help("Show all dates")
             }
-
-            Spacer(minLength: 0)
         }
         .padding(.horizontal, HarcSpacing.md)
         .padding(.vertical, HarcSpacing.sm)
@@ -1475,6 +1437,10 @@ public struct HarcWindowRootView: View {
                 }
             )
 
+            if let speakers = detailDocument?.speakers, !speakers.isEmpty {
+                inspectorTalkTimeSection(speakers)
+            }
+
             if let nerdStats {
                 NerdStatsSection(stats: nerdStats, speakerLabels: resolvedSpeakerLabels)
             }
@@ -1491,11 +1457,30 @@ public struct HarcWindowRootView: View {
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
         .background(HarcLibraryStyle.sidebar)
-        .navigationTitle("Inspector")
+        .navigationTitle("Recording Details")
         .task(id: recording.id) {
             async let summaryData: Void = loadInspectorSummaryData(for: recording)
             async let stats: Void = loadNerdStats(for: recording)
             _ = await (summaryData, stats)
+        }
+    }
+
+    func inspectorTalkTimeSection(_ segments: [SpeakerSegment]) -> some View {
+        let durations = Dictionary(grouping: segments, by: \.speaker)
+            .mapValues { values in
+                values.reduce(0) { $0 + max(0, $1.endMs - $1.startMs) }
+            }
+        let total = max(1, durations.values.reduce(0, +))
+        return Section("Talk time") {
+            ForEach(durations.keys.sorted(), id: \.self) { index in
+                let name = resolvedSpeakerLabels[index] ?? "Speaker \(index + 1)"
+                let duration = durations[index, default: 0]
+                let percentage = Int((Double(duration) / Double(total) * 100).rounded())
+                LabeledContent(
+                    name,
+                    value: "\(formatTimestamp(seconds: duration / 1_000)) · \(percentage)%"
+                )
+            }
         }
     }
 

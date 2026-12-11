@@ -282,8 +282,10 @@ final class HarcAppUITests: XCTestCase {
             XCTAssertTrue(row.waitForExistence(timeout: 60), app.debugDescription)
             row.click()
             if ["complete", "integrity", "origins"].contains(state) {
-                revealRecordingInsights()
-                XCTAssertTrue(staticText(containing: "Talk time").waitForExistence(timeout: 20), app.debugDescription)
+                selectRecordingSection("Summary & Actions")
+                XCTAssertTrue(staticText(containing: "pricing risk").waitForExistence(timeout: 20), app.debugDescription)
+                XCTAssertTrue(staticText(containing: "send the renewal plan").waitForExistence(timeout: 20), app.debugDescription)
+                selectRecordingSection("Transcript")
                 XCTAssertTrue(app.descendants(matching: .any)["harc.player.waveform.ready"].waitForExistence(timeout: 60), app.debugDescription)
             }
         }
@@ -525,39 +527,19 @@ final class HarcAppUITests: XCTestCase {
             XCTAssertTrue(recording.waitForExistence(timeout: 8), app.debugDescription)
             recording.click()
             XCTAssertTrue(app.searchFields["harc.library.search"].waitForExistence(timeout: 4))
-            revealRecordingInsights()
-            XCTAssertTrue(staticText(containing: "Talk time").waitForExistence(timeout: 4), app.debugDescription)
-            XCTAssertTrue(staticText(containing: "Action items").waitForExistence(timeout: 4), app.debugDescription)
+            XCTAssertTrue(app.staticTexts["harc.library.recordingsHeading"].waitForExistence(timeout: 4))
+            XCTAssertTrue(app.staticTexts["harc.transcript.editHint"].waitForExistence(timeout: 4))
+            XCTAssertFalse(app.disclosureTriangles["harc.recording.insights"].exists)
+            selectRecordingSection("Summary & Actions")
+            XCTAssertTrue(staticText(containing: "pricing risk remains open").waitForExistence(timeout: 4), app.debugDescription)
+            XCTAssertTrue(staticText(containing: "send the renewal plan").waitForExistence(timeout: 4), app.debugDescription)
+            selectRecordingSection("Transcript")
             let screenshot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
             screenshot.name = "Tide Library – \(appearance)"
             screenshot.lifetime = .keepAlways
             add(screenshot)
             app.terminate()
         }
-    }
-
-    private func revealRecordingInsights(file: StaticString = #filePath, line: UInt = #line) {
-        // Compact layouts keep secondary content behind this user-facing
-        // disclosure. Wide layouts already show the same insight cards.
-        let disclosure = app.disclosureTriangles["harc.recording.insights"]
-        guard disclosure.waitForExistence(timeout: 4) else { return }
-        if NSPredicate(format: "value == 0").evaluate(with: disclosure) {
-            let before = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
-            before.name = "Compact insights before expansion"
-            before.lifetime = .deleteOnSuccess
-            add(before)
-            // The accessibility frame spans the entire row, including blank
-            // space and workspace padding. The captured glyph is 26 points
-            // inside that frame; press it instead of the row midpoint/margin.
-            disclosure.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
-                .withOffset(CGVector(dx: 26, dy: 0)).click()
-        }
-        let expanded = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "value == 1"), object: disclosure
-        )
-        XCTAssertEqual(XCTWaiter.wait(for: [expanded], timeout: 4), .completed,
-                       "Compact recording insights must expand before checking their content",
-                       file: file, line: line)
     }
 
     func testLibrarySearchFindsRecordingByTitleAndTranscript() throws {
@@ -816,7 +798,7 @@ final class HarcAppUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Editing…"].exists)
 
         // Leave before the debounce finishes, then return to the same editor.
-        selectRecordingSection("Summary")
+        selectRecordingSection("Summary & Actions")
         XCTAssertTrue(notes.waitForNonExistence(timeout: 5))
         XCTAssertTrue(staticText(containing: "pricing risk remains open").waitForExistence(timeout: 5))
         XCTAssertTrue(waveform.exists)
@@ -993,7 +975,7 @@ final class HarcAppUITests: XCTestCase {
         app.typeText(replacement)
         XCTAssertNotNil(waitForFile(pathExtension: "md", containing: replacement))
 
-        selectRecordingSection("Summary")
+        selectRecordingSection("Summary & Actions")
         selectRecordingSection("My Notes")
         selectRecordingSection("Transcript")
         editor.click()
