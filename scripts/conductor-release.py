@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Fail-closed local release stages used by Harc's Conductor Actions.
+"""Fail-closed release stages used by Harc's Conductor Actions.
 
-This controller deliberately stops before either external publication step.
-TestFlight upload/group assignment and Sparkle release/appcast activation remain
-explicit release-session work after both candidates have been inspected.
+Candidate construction remains local. The explicit publish-testflight stage uses
+App Store Connect API authentication to upload, wait for processing, and assign
+only the approved private internal group. Sparkle publication remains separate.
 """
 
 from __future__ import annotations
@@ -19,6 +19,15 @@ import shutil
 import subprocess
 import sys
 from typing import Any, Iterable
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from harc_app_store_connect import (  # noqa: E402
+    AppStoreConnectClient,
+    AppStoreConnectConfig,
+    AppStoreConnectError,
+    upload_archive,
+)
 
 
 DEFAULT_RELEASE_ROOT = Path("/Volumes/MacMiniSDD/HarcBuilds/conductor-releases")
@@ -204,6 +213,15 @@ class ReleaseController:
         else:
             print("Stages:    none")
         try:
+            api = AppStoreConnectClient(AppStoreConnectConfig.load())
+            connection = api.check()
+            print(
+                "Apple API:  connected to "
+                f"{connection['bundleID']} / {connection['groupName']}"
+            )
+        except AppStoreConnectError as error:
+            print(f"Apple API:  unavailable ({error})")
+        try:
             prs = captured(
                 [
                     "gh",
@@ -280,8 +298,26 @@ class ReleaseController:
             cwd=self.repo,
         )
         run(["./scripts/preflight-harcmobile-app-store.sh"], cwd=self.repo)
-        self._write_manifest("combined-preflight")
+        connection = AppStoreConnectClient(AppStoreConnectConfig.load()).check()
+        self._write_manifest(
+            "combined-preflight",
+            {
+                "appStoreConnect": {
+                    **connection,
+                    "state": "api-verified",
+                }
+            },
+        )
         print("Combined Mac/iOS release preflight passed.")
+        return 0
+
+    def app_store_api_check(self) -> int:
+        require_tool("openssl")
+        connection = AppStoreConnectClient(AppStoreConnectConfig.load()).check()
+        print("App Store Connect API authentication passed.")
+        print(f"App:       {connection['bundleID']} ({connection['appID']})")
+        print(f"Group:     {connection['groupName']} ({connection['groupID']})")
+        print(f"Key:       {connection['keyID']}")
         return 0
 
     def smoke(self) -> int:
@@ -371,17 +407,127 @@ class ReleaseController:
             cwd=self.repo,
         )
         info = archive / "Info.plist"
+        prior_state = None
+        if self.manifest.exists():
+            prior_manifest = json.loads(self.manifest.read_text())
+            prior_receipt = prior_manifest.get("artifacts", {}).get("iosArchive", {})
+            if (
+                prior_receipt.get("path") == str(archive)
+                and prior_receipt.get("infoPlistSHA256") == sha256(info)
+            ):
+                prior_state = prior_receipt.get("state")
         self._write_manifest(
             "ios-candidate-archived",
             {
                 "iosArchive": {
                     "path": str(archive),
                     "infoPlistSHA256": sha256(info),
-                    "state": "archived-not-uploaded",
+                    "state": (
+                        "uploaded-private-testing"
+                        if prior_state == "uploaded-private-testing"
+                        else "archived-not-uploaded"
+                    ),
                 }
             },
         )
-        print(f"iOS candidate archived and verified (not uploaded): {archive}")
+        if prior_state == "uploaded-private-testing":
+            print(f"iOS candidate archive reverified; TestFlight state retained: {archive}")
+        else:
+            print(f"iOS candidate archived and verified (not uploaded): {archive}")
+        return 0
+
+    def publish_testflight(self) -> int:
+        self.common_gate()
+        require_tool("openssl")
+        if not self.manifest.exists():
+            raise ReleaseError("release manifest is missing; archive the iOS candidate first")
+        manifest = json.loads(self.manifest.read_text())
+        receipt = manifest.get("artifacts", {}).get("iosArchive", {})
+        archive = self.candidate / "ios" / f"HarcMobile-{self.version}-{self.build}.xcarchive"
+        info = archive / "Info.plist"
+        if receipt.get("path") != str(archive) or not info.is_file():
+            raise ReleaseError("release manifest does not identify the expected iOS archive")
+        if receipt.get("infoPlistSHA256") != sha256(info):
+            raise ReleaseError("iOS archive identity changed after its manifest receipt")
+        run(
+            ["./scripts/preflight-harcmobile-app-store.sh", "--archive", str(archive)],
+            cwd=self.repo,
+        )
+
+        config = AppStoreConnectConfig.load()
+        api = AppStoreConnectClient(config)
+        connection = api.check()
+        resource = api.find_build(connection["appID"], self.version, self.build)
+        if resource is None:
+            prior_api_state = (
+                manifest.get("artifacts", {})
+                .get("appStoreConnect", {})
+                .get("state")
+            )
+            if prior_api_state == "upload-submitted-processing":
+                print(
+                    "A successful upload is already recorded; waiting for Apple instead "
+                    "of risking a duplicate upload."
+                )
+            else:
+                upload_archive(
+                    config,
+                    archive=archive,
+                    output_directory=self.candidate / "ios" / "upload",
+                )
+                self._write_manifest(
+                    "ios-upload-submitted",
+                    {
+                        "appStoreConnect": {
+                            **connection,
+                            "state": "upload-submitted-processing",
+                        },
+                        "iosArchive": {
+                            **receipt,
+                            "state": "upload-submitted-processing",
+                        },
+                    },
+                )
+        else:
+            state = resource.get("attributes", {}).get("processingState", "unknown")
+            print(
+                f"App Store Connect already has build {self.version} ({self.build}); "
+                f"state={state}. Upload skipped."
+            )
+
+        timeout_seconds = int(os.environ.get("HARC_ASC_PROCESSING_TIMEOUT_SECONDS", "3600"))
+        interval_seconds = int(os.environ.get("HARC_ASC_PROCESSING_INTERVAL_SECONDS", "30"))
+        if timeout_seconds <= 0 or interval_seconds <= 0:
+            raise ReleaseError("App Store Connect processing timing must be positive")
+        resource = api.wait_for_build(
+            connection["appID"],
+            self.version,
+            self.build,
+            timeout_seconds=timeout_seconds,
+            interval_seconds=interval_seconds,
+        )
+        api.add_build_to_group(resource["id"], connection["groupID"])
+        attributes = resource.get("attributes", {})
+        self._write_manifest(
+            "ios-private-testflight-available",
+            {
+                "appStoreConnect": {
+                    **connection,
+                    "buildID": resource["id"],
+                    "processingState": attributes.get("processingState"),
+                    "buildAudienceType": attributes.get("buildAudienceType"),
+                    "state": "private-group-verified",
+                },
+                "iosArchive": {
+                    **receipt,
+                    "state": "uploaded-private-testing",
+                },
+            },
+        )
+        print(
+            f"TestFlight build {self.version} ({self.build}) is available to "
+            f"{connection['groupName']}."
+        )
         return 0
 
 
@@ -389,13 +535,28 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "command",
-        choices=("status", "preflight", "smoke", "build-mac", "archive-ios"),
+        choices=(
+            "status",
+            "preflight",
+            "smoke",
+            "build-mac",
+            "archive-ios",
+            "app-store-api-check",
+            "publish-testflight",
+        ),
     )
     args = parser.parse_args()
     try:
         controller = ReleaseController()
         return getattr(controller, args.command.replace("-", "_"))()
-    except (ReleaseError, subprocess.CalledProcessError, OSError, json.JSONDecodeError) as error:
+    except (
+        AppStoreConnectError,
+        ReleaseError,
+        subprocess.CalledProcessError,
+        OSError,
+        ValueError,
+        json.JSONDecodeError,
+    ) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
 

@@ -137,6 +137,115 @@ class ConductorReleaseTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("must resolve below", result.stderr)
 
+    def prepare_ios_manifest(self, controller, *, api_state=None):
+        archive = (
+            controller.candidate
+            / "ios"
+            / f"HarcMobile-{controller.version}-{controller.build}.xcarchive"
+        )
+        archive.mkdir(parents=True)
+        info = archive / "Info.plist"
+        info.write_bytes(b"archive-identity")
+        artifacts = {
+            "iosArchive": {
+                "path": str(archive),
+                "infoPlistSHA256": MODULE.sha256(info),
+                "state": "archived-not-uploaded",
+            }
+        }
+        if api_state:
+            artifacts["appStoreConnect"] = {"state": api_state}
+        controller.manifest.write_text(
+            json.dumps(
+                {
+                    "schemaVersion": 1,
+                    "version": controller.version,
+                    "build": controller.build,
+                    "sourceSHA": controller.source_sha,
+                    "defaultBranch": "main",
+                    "candidateDirectory": str(controller.candidate),
+                    "stages": {"ios-candidate-archived": {}},
+                    "artifacts": artifacts,
+                }
+            )
+        )
+        return archive
+
+    def test_publish_testflight_records_and_verifies_private_group(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller = self.controller(Path(directory))
+            archive = self.prepare_ios_manifest(controller)
+            api = mock.Mock()
+            api.check.return_value = {
+                "appID": "app-1",
+                "bundleID": "com.harc.HarcMobile",
+                "groupID": "group-1",
+                "groupName": "James Only - Experimental",
+                "keyID": "KEY",
+            }
+            api.find_build.return_value = None
+            api.wait_for_build.return_value = {
+                "id": "build-1",
+                "attributes": {
+                    "processingState": "VALID",
+                    "buildAudienceType": "INTERNAL_ONLY",
+                },
+            }
+            with mock.patch.object(controller, "common_gate"), mock.patch.object(
+                MODULE, "require_tool"
+            ), mock.patch.object(MODULE, "run"), mock.patch.object(
+                MODULE.AppStoreConnectConfig, "load", return_value=mock.Mock()
+            ), mock.patch.object(
+                MODULE, "AppStoreConnectClient", return_value=api
+            ), mock.patch.object(MODULE, "upload_archive") as upload:
+                result = controller.publish_testflight()
+            self.assertEqual(result, 0)
+            upload.assert_called_once()
+            self.assertEqual(upload.call_args.kwargs["archive"], archive)
+            api.add_build_to_group.assert_called_once_with("build-1", "group-1")
+            manifest = json.loads(controller.manifest.read_text())
+            self.assertEqual(
+                manifest["artifacts"]["iosArchive"]["state"],
+                "uploaded-private-testing",
+            )
+            self.assertEqual(
+                manifest["artifacts"]["appStoreConnect"]["state"],
+                "private-group-verified",
+            )
+
+    def test_publish_testflight_resume_never_duplicates_recorded_upload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller = self.controller(Path(directory))
+            self.prepare_ios_manifest(
+                controller, api_state="upload-submitted-processing"
+            )
+            api = mock.Mock()
+            api.check.return_value = {
+                "appID": "app-1",
+                "bundleID": "com.harc.HarcMobile",
+                "groupID": "group-1",
+                "groupName": "James Only - Experimental",
+                "keyID": "KEY",
+            }
+            api.find_build.return_value = None
+            api.wait_for_build.return_value = {
+                "id": "build-1",
+                "attributes": {
+                    "processingState": "VALID",
+                    "buildAudienceType": "INTERNAL_ONLY",
+                },
+            }
+            with mock.patch.object(controller, "common_gate"), mock.patch.object(
+                MODULE, "require_tool"
+            ), mock.patch.object(MODULE, "run"), mock.patch.object(
+                MODULE.AppStoreConnectConfig, "load", return_value=mock.Mock()
+            ), mock.patch.object(
+                MODULE, "AppStoreConnectClient", return_value=api
+            ), mock.patch.object(MODULE, "upload_archive") as upload:
+                controller.publish_testflight()
+            upload.assert_not_called()
+            api.wait_for_build.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

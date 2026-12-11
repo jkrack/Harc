@@ -2,7 +2,8 @@
 
 Conductor coordinates the release, while checked-in scripts enforce the exact
 source and artifact boundaries. Actions are stage launchers, not the release
-record and not permission to publish externally.
+record. Only the explicitly named **Publish Private TestFlight** Action has an
+external distribution effect; starting that Action is the publication request.
 
 ## Workspace and merge gate
 
@@ -31,15 +32,59 @@ Repository settings on this Mac expose these local, nonconcurrent Actions:
 | Action | Command | External effect |
 | --- | --- | --- |
 | Release Status | `./scripts/conductor-release.py status` | Read-only inventory |
-| Release Preflight | `./scripts/conductor-release.py preflight` | Local checks and manifest |
+| App Store API Check | `./scripts/conductor-release.py app-store-api-check` | Read-only Apple API authentication and private-group check |
+| Release Preflight | `./scripts/conductor-release.py preflight` | Local checks, Apple API check, and manifest |
 | Post-merge Smoke | `./scripts/conductor-release.py smoke` | Local build/test output |
 | Build Mac Candidate | `./scripts/conductor-release.py build-mac` | Signed, unnotarized local DMG |
 | Archive iOS Candidate | `./scripts/conductor-release.py archive-ios` | Signed local Xcode archive |
+| Publish Private TestFlight | `./scripts/conductor-release.py publish-testflight` | Uploads the verified archive, waits for processing, and assigns the private internal group |
 
 The two candidate Actions never upload, publish, notarize, modify the appcast,
-or assign a TestFlight group. Build output and the resumable manifest live under
+or assign a TestFlight group. The TestFlight publish Action is idempotent: it
+skips upload when the exact version/build already exists, requires Apple's
+processed build to be `VALID` and `INTERNAL_ONLY`, assigns only
+`James Only - Experimental`, reads the relationship back, and records Apple's
+opaque build and group IDs in the release manifest. A successful upload is
+recorded before processing polling; a resumed Action waits for Apple instead of
+risking a duplicate upload. It does not use a browser session or Xcode's saved
+Apple Account.
+
+Build output and the resumable manifest live under
 `/Volumes/MacMiniSDD/HarcBuilds/conductor-releases/` and are bound to the exact
 version, build, and source SHA. Swift and Xcode builds are capped at two workers.
+
+## One-time App Store Connect API setup
+
+The Actions use a dedicated App Store Connect **team API key**. Apple requires an
+App Manager-capable credential to add a build to an internal group. Team keys
+apply across all apps in the account, so create a dedicated Harc release key,
+protect it like a password, and revoke it immediately if it is exposed. Never
+commit the `.p8` file or copy it into a workspace.
+
+1. In App Store Connect, open **Users and Access > Integrations > App Store
+   Connect API**. If API access has never been enabled, the Account Holder must
+   request it first.
+2. Generate a team key named for the Harc release train with the **App Manager**
+   role. Record the Issuer ID and Key ID, then download the `.p8` private key;
+   Apple permits that download only once.
+3. Store the key at `~/.private_keys/AuthKey_<KEY_ID>.p8` and set its permissions
+   to owner-only (`chmod 600`).
+4. Create `~/Library/Application Support/HarcRelease/app-store-connect.json`
+   with this non-secret locator metadata:
+
+```json
+{
+  "issuerID": "YOUR-ISSUER-ID",
+  "keyID": "YOUR-KEY-ID",
+  "privateKeyPath": "/Users/YOU/.private_keys/AuthKey_YOUR-KEY-ID.p8"
+}
+```
+
+The bundle ID, Apple team, and private group are intentionally fixed in the
+checked-in client. Environment overrides exist for a disposable diagnostic, but
+the client still refuses a different bundle, team, or TestFlight group. Run
+**App Store API Check** after setup. It must resolve exactly one Harc app and the
+existing internal group before release preflight can pass.
 
 Two workers is the current conservative release ceiling, not a proven optimum.
 A future controlled review should compare one, two, and three workers while
@@ -70,9 +115,9 @@ pass. In the Release Train chat, explicitly request the publication stage.
 
 1. Revalidate the manifest, exact source, version/build, archive identity, and
    local artifact hashes.
-2. Upload the iOS archive for internal TestFlight only. Keep the existing private
-   audience unless the owner explicitly expands it. Verify Apple processing and
-   group availability separately.
+2. Run **Publish Private TestFlight**. It uploads with API-key authentication,
+   restricts the build to internal TestFlight, waits for Apple processing, and
+   verifies availability in `James Only - Experimental` through the API.
 3. Submit the Mac DMG to notarization, staple the accepted ticket, and run
    `scripts/verify-release.sh` against the exact source SHA.
 4. Sparkle-sign that exact stapled DMG, create the ZIP, and upload both assets to
