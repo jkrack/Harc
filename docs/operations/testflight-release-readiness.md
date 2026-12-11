@@ -8,6 +8,12 @@ This runbook is the handoff for the first external HarcMobile TestFlight build.
 It does not turn missing physical evidence or App Store Connect metadata into a
 passing gate.
 
+For the current private internal release train, use the App Store Connect API
+workflow in [Harc Conductor Release Train](conductor-release-train.md). Browser
+sign-in is not part of upload, processing verification, or private-group
+assignment. The API credential is local machine configuration and must never be
+committed with release evidence.
+
 ## Build and hardware prerequisites
 
 - Use one clean, pushed source commit and record its version/build, archived app

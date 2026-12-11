@@ -238,7 +238,11 @@ App Store Connect gates in the evidence matrix.
 3. Export or upload for App Store distribution. If retaining a local IPA,
    validate its distribution signing and record the IPA SHA-256; otherwise
    retain the archive preflight output and exact Xcode upload/processing result.
-4. Upload with Xcode or Transporter and wait for processing to complete.
+4. For the private internal TestFlight train, run Conductor's **Publish Private
+   TestFlight** Action. It authenticates Xcode and the App Store Connect API with
+   the dedicated team key, waits for a `VALID` internal-only build, assigns the
+   approved private group, and verifies the relationship. Public App Store
+   submission remains a separate Account Holder decision.
 5. Inspect every processing warning and the thinned device variants.
 6. Select the exact build in the App Store version record.
 7. Reconcile App Privacy, export compliance, review contact, and review notes
