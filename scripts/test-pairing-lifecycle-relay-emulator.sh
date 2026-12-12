@@ -26,9 +26,10 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 minimum_free_kib=$((5 * 1024 * 1024))
-available_free_kib=$(df -Pk "$PROJECT_ROOT" | awk 'NR == 2 { print $4 }')
+mkdir -p "$PROJECT_ROOT/.build"
+available_free_kib=$(df -Pk "$PROJECT_ROOT/.build/." | awk 'NR == 2 { print $4 }')
 if [[ -z "$available_free_kib" || "$available_free_kib" -lt "$minimum_free_kib" ]]; then
-    echo "Relay pairing lifecycle stopped: Harc requires at least 5 GiB free." >&2
+    echo "Relay pairing lifecycle stopped: Harc requires at least 5 GiB free on the build volume." >&2
     exit 1
 fi
 
