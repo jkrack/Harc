@@ -3,13 +3,24 @@ import HarcCore
 
 /// Minimal protocol so RequestHandler can be unit-tested against fakes.
 public protocol TranscribeService: Sendable {
-    func transcribe(audioPath: String, vad: Bool) async throws -> TranscribeResult
+    func transcribe(
+        audioPath: String,
+        language: String,
+        wantTimestamps: Bool,
+        vad: Bool
+    ) async throws -> TranscribeResult
+    func keepWarm() async throws
+    func releaseWarmth() async
     var isLoaded: Bool { get async }
+    var isWarm: Bool { get async }
     var modelState: Transcriber.ModelState { get async }
     var sttModelID: String? { get async }
 }
 
 public extension TranscribeService {
+    func keepWarm() async throws {}
+    func releaseWarmth() async {}
+    var isWarm: Bool { false }
     var sttModelID: String? { nil }
 }
 
@@ -57,21 +68,37 @@ public struct RequestHandler: Sendable {
 
     public func handle(_ request: IPCRequest) async -> IPCResponse {
         switch request {
-        case .status, .keepAlive, .shutdown:
-            let fields = await transcriber.modelState.statusFields
-            return .status(DaemonStatus(
-                version: version,
-                modelLoaded: await transcriber.isLoaded,
-                uptimeSeconds: Int(Date().timeIntervalSince(startedAt)),
-                modelState: fields.state,
-                downloadProgress: fields.progress,
-                errorMessage: fields.error,
-                sttModelID: await transcriber.sttModelID
-            ))
+        case .status, .shutdown:
+            return await statusResponse()
+
+        case .keepAlive:
+            do {
+                try await transcriber.keepWarm()
+                return await statusResponse()
+            } catch let err as DaemonError {
+                return .error(IPCError(
+                    code: err.ipcCode,
+                    message: err.errorDescription ?? "speech model warmup failed"
+                ))
+            } catch {
+                return .error(IPCError(
+                    code: "speech_warmup_failed",
+                    message: error.localizedDescription
+                ))
+            }
+
+        case .releaseSpeechModels:
+            await transcriber.releaseWarmth()
+            return await statusResponse()
 
         case .transcribe(let req):
             do {
-                var result = try await transcriber.transcribe(audioPath: req.audioPath, vad: req.vad)
+                var result = try await transcriber.transcribe(
+                    audioPath: req.audioPath,
+                    language: req.language,
+                    wantTimestamps: req.wantTimestamps,
+                    vad: req.vad
+                )
                 result.sttModelID = await transcriber.sttModelID
                 if req.diarize, let diarizer {
                     do {
@@ -124,5 +151,19 @@ public struct RequestHandler: Sendable {
                 ))
             }
         }
+    }
+
+    private func statusResponse() async -> IPCResponse {
+        let fields = await transcriber.modelState.statusFields
+        return .status(DaemonStatus(
+            version: version,
+            modelLoaded: await transcriber.isLoaded,
+            uptimeSeconds: Int(Date().timeIntervalSince(startedAt)),
+            modelState: fields.state,
+            downloadProgress: fields.progress,
+            errorMessage: fields.error,
+            sttModelID: await transcriber.sttModelID,
+            modelWarm: await transcriber.isWarm
+        ))
     }
 }

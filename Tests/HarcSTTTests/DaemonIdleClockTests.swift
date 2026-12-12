@@ -47,6 +47,14 @@ struct DaemonIdleClockTests {
         #expect(afterKeepAlive > before, "explicit keep-alive must advance lastActivity")
         #expect(afterKeepAlive.timeIntervalSince(before) >= 0.2)
 
+        try await Task.sleep(nanoseconds: 200_000_000)
+        _ = try await roundTrip(.releaseSpeechModels, socketPath: socketPath)
+        let afterRelease = await daemon.lastActivityForTesting
+        #expect(
+            afterRelease == afterKeepAlive,
+            "releasing retained models must not extend the daemon lifetime"
+        )
+
         // Shut the daemon down cleanly.
         _ = try? await roundTrip(.shutdown, socketPath: socketPath)
         _ = try await withTimeout(seconds: 5) { try await daemonTask.value }

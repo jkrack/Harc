@@ -67,6 +67,29 @@ struct HarcSTTClientTests {
         try await fakeDaemon.wait()
     }
 
+    @Test("releaseSpeechModels() sends an explicit non-keepalive request")
+    func releaseSpeechModelsRoundTrip() async throws {
+        let (serverFd, clientFd) = try makePair()
+        defer { close(clientFd) }
+
+        let expected = DaemonStatus(
+            version: "0.1.0",
+            modelLoaded: true,
+            uptimeSeconds: 42,
+            modelWarm: false
+        )
+        let fakeDaemon = SocketTestResponder(fd: serverFd) {
+            let request: IPCRequest = try HarcSTTClientTests.readOnlyBlocking(fd: serverFd)
+            #expect(request == .releaseSpeechModels)
+            try HarcSTTClientTests.writeOnly(IPCResponse.status(expected), to: serverFd)
+        }
+
+        let client = HarcSTTClient(connectedFd: clientFd)
+        let status = try await client.releaseSpeechModels()
+        #expect(status == expected)
+        try await fakeDaemon.wait()
+    }
+
     /// Regression: the old racing-task-group "timeout" could never actually
     /// return early — a throwing task group awaits all children, and the
     /// round-trip child sat in an uncancellable blocking read(), so a silent

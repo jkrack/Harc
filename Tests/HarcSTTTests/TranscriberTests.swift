@@ -5,6 +5,28 @@ import HarcCore
 
 @Suite("Transcriber VAD policy")
 struct TranscriberVADPolicyTests {
+    @Test("Apple language policy accepts only the implemented English locale")
+    func appleLanguagePolicy() {
+        #expect(AppleSpeechEngine.supports(language: "en"))
+        #expect(AppleSpeechEngine.supports(language: "en-US"))
+        #expect(AppleSpeechEngine.supports(language: "EN_us"))
+        #expect(!AppleSpeechEngine.supports(language: "es"))
+        #expect(!AppleSpeechEngine.supports(language: ""))
+    }
+
+    @Test("unsupported language is rejected before reading audio")
+    func rejectsUnsupportedLanguage() async {
+        let transcriber = Transcriber()
+        await #expect(throws: DaemonError.self) {
+            _ = try await transcriber.transcribe(
+                audioPath: "/private/path/that-must-not-be-read.wav",
+                language: "es",
+                wantTimestamps: false,
+                vad: false
+            )
+        }
+    }
+
     @Test("VAD bypasses short clips even when requested")
     func bypassesShortClips() {
         let rate = 16_000
@@ -90,6 +112,28 @@ struct TranscriberTests {
             #expect(w.endMs <= 3_200, "endMs past fixture duration: \(w)")   // 3s + tiny padding slack
             #expect(w.endMs >= w.startMs, "endMs before startMs: \(w)")
         }
+    }
+
+    @Test(
+        "dictation transcription omits word timing work when timestamps are not requested",
+        .enabled(
+            if: ProcessInfo.processInfo.environment["HARC_INTEGRATION_TESTS"] == "1",
+            "Set HARC_INTEGRATION_TESTS=1 to run real transcription model tests."
+        )
+    )
+    func transcribeWithoutTimestamps() async throws {
+        let url = try #require(
+            Bundle.module.url(forResource: "short-speech", withExtension: "wav", subdirectory: "Fixtures")
+        )
+        let transcriber = Transcriber()
+        try await transcriber.loadModels()
+        let result = try await transcriber.transcribe(
+            audioPath: url.path,
+            wantTimestamps: false,
+            vad: false
+        )
+        #expect(!result.text.isEmpty)
+        #expect(result.words.isEmpty)
     }
 
     @Test("transcribe inside the failed-load cooldown throws .modelNotLoaded without re-attempting")

@@ -5,10 +5,13 @@ public enum IPCRequest: Codable, Equatable, Sendable {
     case diarize(DiarizeRequest)
     case status
     case keepAlive
+    case releaseSpeechModels
     case shutdown
 
     private enum CodingKeys: String, CodingKey { case type, payload }
-    private enum Kind: String, Codable { case transcribe, diarize, status, keepAlive, shutdown }
+    private enum Kind: String, Codable {
+        case transcribe, diarize, status, keepAlive, releaseSpeechModels, shutdown
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -21,6 +24,8 @@ public enum IPCRequest: Codable, Equatable, Sendable {
             self = .status
         case .keepAlive:
             self = .keepAlive
+        case .releaseSpeechModels:
+            self = .releaseSpeechModels
         case .shutdown:
             self = .shutdown
         }
@@ -39,6 +44,8 @@ public enum IPCRequest: Codable, Equatable, Sendable {
             try c.encode(Kind.status, forKey: .type)
         case .keepAlive:
             try c.encode(Kind.keepAlive, forKey: .type)
+        case .releaseSpeechModels:
+            try c.encode(Kind.releaseSpeechModels, forKey: .type)
         case .shutdown:
             try c.encode(Kind.shutdown, forKey: .type)
         }

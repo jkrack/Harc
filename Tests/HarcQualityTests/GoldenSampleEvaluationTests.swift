@@ -247,6 +247,7 @@ final class RealModelGoldenSampleTests: XCTestCase {
         struct Corpus: Decodable { let classification: String; let cases: [Entry] }
         struct Measurement: Encodable {
             let id: String
+            let iteration: Int
             let engine: String
             let reference: String
             let result: TranscribeResult
@@ -273,34 +274,48 @@ final class RealModelGoldenSampleTests: XCTestCase {
             XCTAssertEqual(digest, entry.sha256, "Fixture changed: \(entry.id)")
             guard digest == entry.sha256 else { return }
         }
-        let engineName = ProcessInfo.processInfo.environment["HARC_STT_CORPUS_ENGINE"] ?? "v2"
+        let environment = ProcessInfo.processInfo.environment
+        let engineName = environment["HARC_STT_CORPUS_ENGINE"] ?? "apple"
         let engine = try XCTUnwrap(Transcriber.ASREngine(rawValue: engineName),
             "Unknown corpus engine: \(engineName)")
+        let repetitions = Int(environment["HARC_STT_CORPUS_REPETITIONS"] ?? "1") ?? 0
+        guard (1...20).contains(repetitions) else {
+            XCTFail("HARC_STT_CORPUS_REPETITIONS must be between 1 and 20")
+            return
+        }
+        let retainModel = environment["HARC_STT_CORPUS_KEEP_WARM"] == "1"
+        let resultsURL = environment["HARC_STT_RESULTS_PATH"].map(URL.init(fileURLWithPath:))
+            ?? manifest.deletingLastPathComponent().appendingPathComponent("results.json")
         let transcriber = Transcriber(engine: engine)
         let loadStart = Date()
         try await transcriber.loadModels()
-        print("CORPUS engine=\(engineName); modelLoadSeconds=\(Date().timeIntervalSince(loadStart)); classification=\(corpus.classification)")
+        if retainModel { try await transcriber.keepWarm() }
+        print("CORPUS engine=\(engineName); modelLoadSeconds=\(Date().timeIntervalSince(loadStart)); retained=\(retainModel); repetitions=\(repetitions); classification=\(corpus.classification)")
         var measurements: [Measurement] = []
-        for entry in corpus.cases {
-            let start = Date()
-            let result = try await transcriber.transcribe(audioPath: entry.audio, vad: entry.vad)
-            let elapsed = Date().timeIntervalSince(start)
-            let wer = GoldenSampleEvaluator.wordErrorRate(candidate: result.text, reference: entry.reference)
-            measurements.append(Measurement(id: entry.id, engine: engineName, reference: entry.reference, result: result,
-                wordErrorRate: wer, maximumWER: entry.maximumWER, seconds: elapsed,
-                realtimeFactor: elapsed / entry.durationSeconds, durationSeconds: entry.durationSeconds,
-                vadRequested: entry.vad))
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            try encoder.encode(measurements).write(to: manifest.deletingLastPathComponent().appendingPathComponent("results.json"), options: .atomic)
-            print("CORPUS \(entry.id): WER=\(wer) limit=\(entry.maximumWER) seconds=\(elapsed) RTF=\(elapsed / entry.durationSeconds) text=\(result.text)")
-            XCTAssertLessThanOrEqual(wer, entry.maximumWER, entry.id)
-            XCTAssertFalse(result.words.isEmpty, "Missing timings: \(entry.id)")
-            XCTAssertTrue(result.words.allSatisfy { $0.startMs >= 0 && $0.endMs >= $0.startMs && Double($0.endMs) <= entry.durationSeconds * 1000 + 1000 }, "Invalid/out-of-range timings: \(entry.id)")
-            let suffix = entry.reference.lowercased().split { !$0.isLetter && !$0.isNumber }.suffix(4)
-            let actual = result.text.lowercased().split { !$0.isLetter && !$0.isNumber }.suffix(4)
-            XCTAssertEqual(Array(actual), Array(suffix), "Missing or incorrect final phrase: \(entry.id)")
+        for iteration in 1...repetitions {
+            for entry in corpus.cases {
+                let start = Date()
+                let result = try await transcriber.transcribe(audioPath: entry.audio, vad: entry.vad)
+                let elapsed = Date().timeIntervalSince(start)
+                let wer = GoldenSampleEvaluator.wordErrorRate(candidate: result.text, reference: entry.reference)
+                measurements.append(Measurement(id: entry.id, iteration: iteration, engine: engineName,
+                    reference: entry.reference, result: result, wordErrorRate: wer,
+                    maximumWER: entry.maximumWER, seconds: elapsed,
+                    realtimeFactor: elapsed / entry.durationSeconds, durationSeconds: entry.durationSeconds,
+                    vadRequested: entry.vad))
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                try encoder.encode(measurements).write(to: resultsURL, options: .atomic)
+                print("CORPUS iteration=\(iteration) \(entry.id): WER=\(wer) limit=\(entry.maximumWER) seconds=\(elapsed) RTF=\(elapsed / entry.durationSeconds) text=\(result.text)")
+                XCTAssertLessThanOrEqual(wer, entry.maximumWER, "iteration \(iteration): \(entry.id)")
+                XCTAssertFalse(result.words.isEmpty, "Missing timings: iteration \(iteration), \(entry.id)")
+                XCTAssertTrue(result.words.allSatisfy { $0.startMs >= 0 && $0.endMs >= $0.startMs && Double($0.endMs) <= entry.durationSeconds * 1000 + 1000 }, "Invalid/out-of-range timings: iteration \(iteration), \(entry.id)")
+                let suffix = entry.reference.lowercased().split { !$0.isLetter && !$0.isNumber }.suffix(4)
+                let actual = result.text.lowercased().split { !$0.isLetter && !$0.isNumber }.suffix(4)
+                XCTAssertEqual(Array(actual), Array(suffix), "Missing or incorrect final phrase: iteration \(iteration), \(entry.id)")
+            }
         }
+        if retainModel { await transcriber.releaseWarmth() }
     }
 
     override func setUp() async throws {

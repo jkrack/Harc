@@ -108,7 +108,7 @@ public actor Daemon {
         switch request {
         case .transcribe, .diarize, .keepAlive:
             recordActivity()
-        case .status, .shutdown:
+        case .status, .releaseSpeechModels, .shutdown:
             break
         }
         return await handler.handle(request)

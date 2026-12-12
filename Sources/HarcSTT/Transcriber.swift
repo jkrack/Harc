@@ -36,6 +36,7 @@ public actor Transcriber {
 
     public let engine: ASREngine
     private var appleReady = false
+    private var appleWarm = false
     private var asrManager: AsrManager?
     private var unifiedManager: StreamingUnifiedAsrManager?
     private let audioConverter = AudioConverter()
@@ -67,6 +68,12 @@ public actor Transcriber {
 
     public var modelState: ModelState { state }
     public var sttModelID: String? { HarcVersion.sttModelID(engine: engine.rawValue) }
+    public var isWarm: Bool {
+        switch engine {
+        case .apple: appleWarm
+        case .v2, .unified: isLoaded
+        }
+    }
 
     /// Test hook: simulate a recent failed load so the on-demand retry
     /// cooldown path can be exercised without touching the network.
@@ -82,6 +89,8 @@ public actor Transcriber {
     /// and kicking off its own ~460 MB download. Everyone awaits the one
     /// in-flight load instead.
     private var loadTask: Task<Void, Error>?
+    private var warmTask: Task<Void, Error>?
+    private var retainWarmthRequested = false
 
     public func loadModels() async throws {
         guard !isLoaded else { return }
@@ -189,17 +198,70 @@ public actor Transcriber {
         guard isLoaded else { throw DaemonError.modelNotLoaded }
     }
 
-    public func transcribe(audioPath: String, vad: Bool) async throws -> TranscribeResult {
+    public func keepWarm() async throws {
+        if engine == .apple, appleReady, !(await AppleSpeechEngine.assetsInstalled()) {
+            appleReady = false
+            appleWarm = false
+            retainWarmthRequested = false
+            state = .idle
+        }
+        try await ensureEngineLoaded()
+        guard engine == .apple else { return }
+        retainWarmthRequested = true
+        guard !appleWarm else { return }
+        if let existing = warmTask {
+            try await existing.value
+            appleWarm = retainWarmthRequested
+            return
+        }
+        let task = Task { try await AppleSpeechEngine.preheat() }
+        warmTask = task
+        defer { warmTask = nil }
+        try await task.value
+        if retainWarmthRequested {
+            appleWarm = true
+        } else {
+            await AppleSpeechEngine.releaseRetainedModels()
+            appleWarm = false
+        }
+    }
+
+    public func releaseWarmth() async {
+        guard engine == .apple else { return }
+        retainWarmthRequested = false
+        warmTask?.cancel()
+        if let warmTask { _ = await warmTask.result }
+        await AppleSpeechEngine.releaseRetainedModels()
+        appleWarm = false
+    }
+
+    public func transcribe(
+        audioPath: String,
+        language: String = "en",
+        wantTimestamps: Bool = true,
+        vad: Bool
+    ) async throws -> TranscribeResult {
+        guard AppleSpeechEngine.supports(language: language) else {
+            throw DaemonError.transcriptionFailed(
+                "This speech engine currently supports English (en-US) only"
+            )
+        }
         // OS-managed assets may have been evicted since startup. Re-enter the
         // visible preparation/retry lifecycle rather than claiming readiness.
         if engine == .apple, appleReady, !(await AppleSpeechEngine.assetsInstalled()) {
             appleReady = false
+            appleWarm = false
+            retainWarmthRequested = false
             state = .idle
         }
         try await ensureEngineLoaded()
         try Task.checkCancellation()
         if engine == .apple {
-            return try await AppleSpeechEngine.transcribe(audioPath: audioPath)
+            return try await AppleSpeechEngine.transcribe(
+                audioPath: audioPath,
+                wantTimestamps: wantTimestamps,
+                retainModel: appleWarm
+            )
         }
 
         let samples: [Float]
@@ -214,7 +276,7 @@ public actor Transcriber {
             sampleCount: samples.count,
             sampleRate: Self.sampleRate
         ) {
-            return try await runEngine(on: samples, regions: nil)
+            return try await runEngine(on: samples, regions: nil, wantTimestamps: wantTimestamps)
         }
 
         let vadStart = DispatchTime.now()
@@ -227,7 +289,7 @@ public actor Transcriber {
             FileHandle.standardError.write(Data(
                 "harc-stt: VAD failed (\(error.localizedDescription)) — falling back to full chunk transcription (\(samples.count) samples)\n".utf8
             ))
-            return try await runEngine(on: samples, regions: nil)
+            return try await runEngine(on: samples, regions: nil, wantTimestamps: wantTimestamps)
         }
         let vadMs = Int((DispatchTime.now().uptimeNanoseconds - vadStart.uptimeNanoseconds) / 1_000_000)
 
@@ -241,13 +303,18 @@ public actor Transcriber {
             sampleRate: Self.sampleRate,
             preservingGapsUpTo: 0.1
         )
-        return try await runEngine(on: stitch.compactSamples, regions: stitch.regions)
+        return try await runEngine(
+            on: stitch.compactSamples,
+            regions: stitch.regions,
+            wantTimestamps: wantTimestamps
+        )
     }
 
     /// Engine dispatch — both engines share the VAD/stitch/remap pipeline.
     private func runEngine(
         on samples: [Float],
-        regions: [VoicedRegion]?
+        regions: [VoicedRegion]?,
+        wantTimestamps: Bool
     ) async throws -> TranscribeResult {
         switch engine {
         case .apple:
@@ -255,10 +322,14 @@ public actor Transcriber {
             throw DaemonError.transcriptionFailed("Apple speech requires the original audio file")
         case .v2:
             guard let manager = asrManager else { throw DaemonError.modelNotLoaded }
-            return try await runParakeet(on: samples, with: manager, regions: regions)
+            var result = try await runParakeet(on: samples, with: manager, regions: regions)
+            if !wantTimestamps { result.words = [] }
+            return result
         case .unified:
             guard let manager = unifiedManager else { throw DaemonError.modelNotLoaded }
-            return try await runUnified(on: samples, with: manager, regions: regions)
+            var result = try await runUnified(on: samples, with: manager, regions: regions)
+            if !wantTimestamps { result.words = [] }
+            return result
         }
     }
 

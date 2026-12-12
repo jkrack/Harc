@@ -36,6 +36,9 @@ public struct HarcSTTClient: Sendable {
     public static let transcribeTimeout: Int = 60
     public static let diarizeTimeout: Int = 300   // 5 min for full-WAV diarize on long meetings
     public static let shutdownTimeout: Int = 5
+    /// Preparing an OS-managed model can take longer than a health check on a
+    /// cold machine. This runs only in the opt-in background warm controller.
+    public static let keepWarmTimeout: Int = 60
     /// Dictation clips are a few seconds; a warm daemon transcribes them in
     /// well under a second. Cap tighter than `transcribeTimeout` so a hung
     /// daemon can't leave the dictation flow spinning.
@@ -46,12 +49,24 @@ public struct HarcSTTClient: Sendable {
         return try decodeStatus(response)
     }
 
-    /// Explicitly renew the daemon's idle lifetime. Ordinary `status()` is a
-    /// non-refreshing health check so readiness polling cannot pin the speech
-    /// models in memory. Only the opt-in dictation keep-warm controller calls
-    /// this endpoint.
+    /// Explicitly prepare and retain the speech model while renewing the
+    /// daemon's idle lifetime. Ordinary `status()` is a non-refreshing health
+    /// check. Only the opt-in dictation keep-warm controller calls this.
     public func keepAlive() async throws -> DaemonStatus {
-        let response = try await roundTripWithTimeout(.keepAlive, seconds: Self.statusTimeout)
+        let response = try await roundTripWithTimeout(
+            .keepAlive,
+            seconds: Self.keepWarmTimeout
+        )
+        return try decodeStatus(response)
+    }
+
+    /// Release Apple Speech's process-retained models without extending the
+    /// daemon's idle lifetime. This never launches the daemon.
+    public func releaseSpeechModels() async throws -> DaemonStatus {
+        let response = try await roundTripWithTimeout(
+            .releaseSpeechModels,
+            seconds: Self.statusTimeout
+        )
         return try decodeStatus(response)
     }
 

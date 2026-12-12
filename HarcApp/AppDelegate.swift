@@ -1458,9 +1458,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
             return try await self.transformDictation(text: sample, mode: mode)
         }
 
-        // Keep the speech model resident so the first dictation after a
-        // break isn't slowed by the daemon's 30-min idle shutdown. Pings
-        // only an already-running daemon — never launches one.
+        // Prepare and retain the speech model so the first dictation after a
+        // break avoids a cold model load. This only contacts an already-running
+        // daemon and releases retained Apple models when the window expires.
         let keepWarm = DictationKeepWarmController(
             activeWindow: prefs.keepDictationWarmWindow.activeWindow,
             isDaemonRunning: {
@@ -1469,7 +1469,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
                 }
                 return (try? await HarcSTTClient().status()) != nil
             },
-            ping: { _ = try? await HarcSTTClient().keepAlive() }
+            ping: { _ = try? await HarcSTTClient().keepAlive() },
+            release: {
+                guard FileManager.default.fileExists(
+                    atPath: HarcSTTClient.defaultSocketPath
+                ) else { return }
+                _ = try? await HarcSTTClient().releaseSpeechModels()
+            }
         )
         keepWarm.setEnabled(prefs.keepDictationWarm)
         prefs.$keepDictationWarm
