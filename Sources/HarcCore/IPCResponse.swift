@@ -264,6 +264,9 @@ public struct DaemonStatus: Codable, Equatable, Sendable {
     public var errorMessage: String?
     /// Actual selected daemon engine. Nil means an older/unverified daemon.
     public var sttModelID: String?
+    /// Whether the daemon has explicitly prepared and retained the ASR model.
+    /// Optional so a current app can still inspect an older daemon.
+    public var modelWarm: Bool?
 
     public init(
         version: String,
@@ -272,7 +275,8 @@ public struct DaemonStatus: Codable, Equatable, Sendable {
         modelState: ModelState? = nil,
         downloadProgress: Double? = nil,
         errorMessage: String? = nil,
-        sttModelID: String? = nil
+        sttModelID: String? = nil,
+        modelWarm: Bool? = nil
     ) {
         self.version = version
         self.modelLoaded = modelLoaded
@@ -281,6 +285,7 @@ public struct DaemonStatus: Codable, Equatable, Sendable {
         self.downloadProgress = downloadProgress
         self.errorMessage = errorMessage
         self.sttModelID = sttModelID
+        self.modelWarm = modelWarm
     }
 }
 

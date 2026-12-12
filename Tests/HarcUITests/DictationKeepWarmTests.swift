@@ -93,6 +93,7 @@ struct DictationKeepWarmTests {
     @Test("stops pinging once the active window since last dictation elapses")
     func activeWindowElapses() async throws {
         let pings = Counter()
+        let releases = Counter()
         // Deterministic clock: pretend the last activity was 10 minutes ago
         // against a 1-minute window — the loop must idle, never ping.
         nonisolated(unsafe) var fakeNow = Date()
@@ -101,13 +102,20 @@ struct DictationKeepWarmTests {
             activeWindow: 60,
             isDaemonRunning: { true },
             ping: { pings.bump() },
+            release: { releases.bump() },
             now: { fakeNow }
         )
         controller.setEnabled(true)
+        let initialDeadline = ContinuousClock.now + .seconds(5)
+        while pings.count < 1, ContinuousClock.now < initialDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let pingsBeforeExpiry = pings.count
         fakeNow = fakeNow.addingTimeInterval(10 * 60)
         #expect(!controller.withinActiveWindow)
         try await Task.sleep(for: .milliseconds(120))
-        #expect(pings.count == 0)
+        #expect(pings.count == pingsBeforeExpiry)
+        #expect(releases.count == 1)
 
         // A new dictation re-opens the window and pinging resumes.
         controller.noteActivity()
@@ -118,6 +126,26 @@ struct DictationKeepWarmTests {
         }
         controller.stop()
         #expect(pings.count >= 1)
+    }
+
+    @Test("disabling releases retained model state once")
+    func disablingReleasesWarmth() async throws {
+        let releases = Counter()
+        let controller = DictationKeepWarmController(
+            interval: 60,
+            isDaemonRunning: { true },
+            ping: {},
+            release: { releases.bump() }
+        )
+        controller.setEnabled(true)
+        controller.setEnabled(false)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while releases.count < 1, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        controller.setEnabled(false)
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(releases.count == 1)
     }
 
     @Test("nil active window never expires")

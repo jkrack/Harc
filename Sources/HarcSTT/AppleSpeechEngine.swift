@@ -10,13 +10,21 @@ import Speech
 enum AppleSpeechEngine {
     static let locale = Locale(identifier: "en-US")
 
-    static func makeModule() -> SpeechTranscriber {
+    static func makeModule(wantTimestamps: Bool = true) -> SpeechTranscriber {
         SpeechTranscriber(
             locale: locale,
             transcriptionOptions: [],
             reportingOptions: [],
-            attributeOptions: [.audioTimeRange]
+            attributeOptions: wantTimestamps ? [.audioTimeRange] : []
         )
+    }
+
+    static func supports(language: String) -> Bool {
+        let normalized = language
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "_", with: "-")
+            .lowercased()
+        return normalized == "en" || normalized == "en-us"
     }
 
     static func assetsInstalled() async -> Bool {
@@ -49,7 +57,30 @@ enum AppleSpeechEngine {
         }
     }
 
-    static func transcribe(audioPath: String) async throws -> TranscribeResult {
+    /// Load Apple's compatible speech model now and retain it until the daemon
+    /// explicitly releases retained Speech models or exits.
+    static func preheat() async throws {
+        let module = makeModule(wantTimestamps: false)
+        let analyzer = SpeechAnalyzer(
+            modules: [module],
+            options: .init(priority: .userInitiated, modelRetention: .processLifetime)
+        )
+        do {
+            try await analyzer.prepareToAnalyze(in: nil)
+        } catch {
+            throw DaemonError.transcriptionFailed("Apple on-device speech could not be prepared; audio is retained for retry")
+        }
+    }
+
+    static func releaseRetainedModels() async {
+        await SpeechModels.endRetention()
+    }
+
+    static func transcribe(
+        audioPath: String,
+        wantTimestamps: Bool = true,
+        retainModel: Bool = false
+    ) async throws -> TranscribeResult {
         try Task.checkCancellation()
         let start = ContinuousClock.now
         let file: AVAudioFile
@@ -62,8 +93,14 @@ enum AppleSpeechEngine {
         guard file.length > 0 else {
             return TranscribeResult(text: "", words: [], speakers: [], processingMs: 0)
         }
-        let module = makeModule()
-        let analyzer = SpeechAnalyzer(modules: [module])
+        let module = makeModule(wantTimestamps: wantTimestamps)
+        let analyzer = SpeechAnalyzer(
+            modules: [module],
+            options: .init(
+                priority: .userInitiated,
+                modelRetention: retainModel ? .processLifetime : .whileInUse
+            )
+        )
         return try await withTaskCancellationHandler {
             let results = Task {
                 var transcript = AttributedString()
@@ -72,7 +109,10 @@ enum AppleSpeechEngine {
                     guard result.isFinal else { continue }
                     appendFinal(result.text, to: &transcript)
                 }
-                return (String(transcript.characters), try timedWords(from: transcript, durationSeconds: duration))
+                let words = wantTimestamps
+                    ? try timedWords(from: transcript, durationSeconds: duration)
+                    : []
+                return (String(transcript.characters), words)
             }
             do {
                 // The file API converts to a compatible format while retaining

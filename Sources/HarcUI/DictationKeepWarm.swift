@@ -16,30 +16,35 @@ import Foundation
 @MainActor
 public final class DictationKeepWarmController {
     /// Well under the daemon's 30-minute idle timeout.
-    public static let defaultInterval: TimeInterval = 10 * 60
+    nonisolated public static let defaultInterval: TimeInterval = 10 * 60
 
     private let interval: TimeInterval
     private let isDaemonRunning: () async -> Bool
     private let ping: () async -> Void
+    private let release: () async -> Void
     private let now: () -> Date
     private var task: Task<Void, Never>?
+    private var releaseTask: Task<Void, Never>?
     /// Seconds after `lastActivity` to keep pinging; nil = unbounded.
     private var activeWindow: TimeInterval?
     private var lastActivity: Date
     /// Total pings sent — exposed for tests.
     public private(set) var pingCount = 0
+    private var releasedForInactivity = false
 
     public init(
         interval: TimeInterval = DictationKeepWarmController.defaultInterval,
         activeWindow: TimeInterval? = nil,
         isDaemonRunning: @escaping () async -> Bool,
         ping: @escaping () async -> Void,
+        release: @escaping () async -> Void = {},
         now: @escaping () -> Date = { Date() }
     ) {
         self.interval = interval
         self.activeWindow = activeWindow
         self.isDaemonRunning = isDaemonRunning
         self.ping = ping
+        self.release = release
         self.now = now
         self.lastActivity = now()
     }
@@ -48,17 +53,31 @@ public final class DictationKeepWarmController {
 
     /// Start or stop the ping loop to match the preference.
     public func setEnabled(_ enabled: Bool) {
-        enabled ? start() : stop()
+        if enabled {
+            start()
+        } else {
+            stop()
+            releaseIfNeeded()
+        }
     }
 
     /// Update how long after the last dictation pings continue.
     public func setActiveWindow(_ window: TimeInterval?) {
         activeWindow = window
+        if isRunning, !withinActiveWindow { releaseIfNeeded() }
     }
 
     /// Record a dictation — re-opens the active window.
     public func noteActivity() {
+        releaseTask?.cancel()
+        releaseTask = nil
         lastActivity = now()
+        releasedForInactivity = false
+        if isRunning {
+            task?.cancel()
+            task = nil
+            start()
+        }
     }
 
     /// True when the active window (if any) still covers this moment.
@@ -69,20 +88,27 @@ public final class DictationKeepWarmController {
 
     private func start() {
         guard task == nil else { return }
+        releaseTask?.cancel()
+        releaseTask = nil
         lastActivity = now()
         task = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                try? await Task.sleep(for: .seconds(self.interval))
-                guard !Task.isCancelled else { return }
-                // Past the active window: idle quietly. The loop keeps
-                // running so the next noteActivity() resumes pinging.
-                guard self.withinActiveWindow else { continue }
+                // Past the active window: release retained Apple models once.
+                // The loop stays alive so noteActivity() can resume warming.
+                guard self.withinActiveWindow else {
+                    self.releaseIfNeeded()
+                    try? await Task.sleep(for: .seconds(self.interval))
+                    continue
+                }
                 // Only ping a daemon that's already up — never launch one.
                 if await self.isDaemonRunning() {
                     await self.ping()
+                    guard !Task.isCancelled else { return }
                     self.pingCount += 1
+                    self.releasedForInactivity = false
                 }
+                try? await Task.sleep(for: .seconds(self.interval))
             }
         }
     }
@@ -90,5 +116,15 @@ public final class DictationKeepWarmController {
     public func stop() {
         task?.cancel()
         task = nil
+    }
+
+    private func releaseIfNeeded() {
+        guard !releasedForInactivity else { return }
+        releasedForInactivity = true
+        releaseTask?.cancel()
+        releaseTask = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            await self.release()
+        }
     }
 }

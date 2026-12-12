@@ -11,20 +11,34 @@ struct RequestHandlerTests {
         var loadCalled = false
         var lastPath: String?
         var lastVAD: Bool?
+        var lastLanguage: String?
+        var lastWantTimestamps: Bool?
+        var warm = false
         var result: TranscribeResult = TranscribeResult(
             text: "fake", words: [], speakers: [], processingMs: 1
         )
 
-        func transcribe(audioPath: String, vad: Bool) async throws -> TranscribeResult {
+        func transcribe(
+            audioPath: String,
+            language: String,
+            wantTimestamps: Bool,
+            vad: Bool
+        ) async throws -> TranscribeResult {
             lastPath = audioPath
+            lastLanguage = language
+            lastWantTimestamps = wantTimestamps
             lastVAD = vad
             return result
         }
+
+        func keepWarm() async throws { warm = true }
+        func releaseWarmth() async { warm = false }
 
         var isLoaded: Bool { true }
         var stateOverride: Transcriber.ModelState = .ready
         func setModelState(_ s: Transcriber.ModelState) { stateOverride = s }
         var modelState: Transcriber.ModelState { stateOverride }
+        var isWarm: Bool { warm }
     }
 
     @Test("status request returns current DaemonStatus")
@@ -44,6 +58,7 @@ struct RequestHandlerTests {
             #expect(s.modelState == .ready)
             #expect(s.downloadProgress == nil)
             #expect(s.errorMessage == nil)
+            #expect(s.modelWarm == false)
         } else {
             Issue.record("expected .status response, got: \(resp)")
         }
@@ -89,6 +104,28 @@ struct RequestHandlerTests {
         #expect(decoded.modelState == nil)
         #expect(decoded.downloadProgress == nil)
         #expect(decoded.errorMessage == nil)
+        #expect(decoded.modelWarm == nil)
+    }
+
+    @Test("keep-alive prepares the model and release clears warm state")
+    func keepWarmLifecycle() async throws {
+        let fake = FakeTranscriber()
+        let handler = RequestHandler(
+            transcriber: fake, diarizer: nil, version: "0.1.0", startedAt: Date()
+        )
+        let warmResponse = await handler.handle(.keepAlive)
+        guard case .status(let warmStatus) = warmResponse else {
+            Issue.record("expected warm status")
+            return
+        }
+        #expect(warmStatus.modelWarm == true)
+
+        let coolResponse = await handler.handle(.releaseSpeechModels)
+        guard case .status(let coolStatus) = coolResponse else {
+            Issue.record("expected released status")
+            return
+        }
+        #expect(coolStatus.modelWarm == false)
     }
 
     @Test("shutdown request returns status response")
@@ -147,6 +184,23 @@ struct RequestHandlerTests {
 
         _ = await handler.handle(.transcribe(TranscribeRequest(audioPath: "/tmp/y.wav")))
         #expect(await fake.lastVAD == true)
+    }
+
+    @Test("transcribe request threads language and timestamp policy")
+    func transcribePassesLanguageAndTimestampPolicy() async throws {
+        let fake = FakeTranscriber()
+        let handler = RequestHandler(
+            transcriber: fake, diarizer: nil, version: "0.1.0", startedAt: Date()
+        )
+        _ = await handler.handle(.transcribe(TranscribeRequest(
+            audioPath: "/tmp/x.wav",
+            language: "en-US",
+            wantTimestamps: false,
+            diarize: false,
+            vad: false
+        )))
+        #expect(await fake.lastLanguage == "en-US")
+        #expect(await fake.lastWantTimestamps == false)
     }
 
     // Fake diarizer for tests below.
