@@ -33,6 +33,13 @@ struct IPCRoundTripTests {
         #expect(decoded == .keepAlive)
     }
 
+    @Test("Release speech models request round-trip")
+    func releaseSpeechModelsRequestRoundTrip() throws {
+        let data = try JSONEncoder().encode(IPCRequest.releaseSpeechModels)
+        let decoded = try JSONDecoder().decode(IPCRequest.self, from: data)
+        #expect(decoded == .releaseSpeechModels)
+    }
+
     @Test("Shutdown request round-trip")
     func shutdownRequestRoundTrip() throws {
         let data = try JSONEncoder().encode(IPCRequest.shutdown)

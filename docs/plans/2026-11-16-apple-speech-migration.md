@@ -30,6 +30,14 @@ inference. iOS has a separate implementation/qualification track.
 
 ## Validation (2026-11-16)
 
+The repeatable candidate gate is now documented in
+`docs/operations/apple-speech-qualification.md` and automated by
+`scripts/quality/qualify-apple-speech.sh`. It exercises both ordinary and
+process-retained Apple analyzers, repeats every frozen corpus case, and captures
+accuracy, final coverage, timing, latency, and baseline-adjusted process/service
+RSS. Synthetic results remain diagnostics; representative consented audio and
+installed-app lifecycle checks are still required for release qualification.
+
 Mac mini: macOS 26.6.2, Apple Silicon, Xcode 27 SDK. Focused candidate run passed
 76 Swift Testing cases across UI (19), STT (29), Core (1), and Client (27), with
 `HARC_INTEGRATION_TESTS=1`. The filter included AppleSpeechEngineTests,
