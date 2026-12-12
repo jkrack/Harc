@@ -4,15 +4,17 @@
 from __future__ import annotations
 
 import base64
+import binascii
+import contextlib
 import dataclasses
 import json
 import os
 from pathlib import Path
 import plistlib
-import stat
 import subprocess
+import tempfile
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -20,6 +22,8 @@ from urllib.request import Request, urlopen
 
 API_BASE = "https://api.appstoreconnect.apple.com"
 DEFAULT_CONFIG = Path.home() / "Library/Application Support/HarcRelease/app-store-connect.json"
+DEFAULT_KEYCHAIN_SERVICE = "com.harc.release.app-store-connect"
+SECURITY_TOOL = "/usr/bin/security"
 EXPECTED_BUNDLE_ID = "com.harc.HarcMobile"
 EXPECTED_GROUP_NAME = "James Only - Experimental"
 EXPECTED_TEAM_ID = "63TNU5M7P4"
@@ -27,6 +31,110 @@ EXPECTED_TEAM_ID = "63TNU5M7P4"
 
 class AppStoreConnectError(RuntimeError):
     pass
+
+
+def _validated_private_key(value: bytes) -> bytes:
+    key = value.strip()
+    if not (
+        key.startswith(b"-----BEGIN PRIVATE KEY-----")
+        and key.endswith(b"-----END PRIVATE KEY-----")
+    ):
+        raise AppStoreConnectError("App Store Connect Keychain item is not a PEM private key")
+    return key + b"\n"
+
+
+def _read_keychain_private_key(service: str, account: str) -> bytes:
+    result = subprocess.run(
+        [SECURITY_TOOL, "find-generic-password", "-s", service, "-a", account, "-w"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise AppStoreConnectError(
+            "App Store Connect private key is unavailable in the login Keychain "
+            f"(service {service}, account {account})"
+        )
+    try:
+        decoded = base64.b64decode(result.stdout.strip(), validate=True)
+    except (ValueError, binascii.Error) as error:
+        raise AppStoreConnectError(
+            "App Store Connect Keychain item has an invalid stored representation"
+        ) from error
+    return _validated_private_key(decoded)
+
+
+def _store_keychain_private_key(service: str, account: str, private_key: bytes) -> None:
+    encoded = base64.b64encode(_validated_private_key(private_key))
+    result = subprocess.run(
+        [
+            SECURITY_TOOL,
+            "add-generic-password",
+            "-s",
+            service,
+            "-a",
+            account,
+            "-l",
+            f"Harc App Store Connect API ({account})",
+            "-U",
+            "-w",
+        ],
+        # With -w at the end, security reads the value twice for confirmation.
+        # Keep both copies on stdin so the secret never appears in process arguments.
+        input=encoded + b"\n" + encoded + b"\n",
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    if result.returncode != 0:
+        detail = result.stderr.decode(errors="replace").strip()
+        raise AppStoreConnectError(
+            "could not save the App Store Connect key in the login Keychain"
+            + (f": {detail}" if detail else "")
+        )
+
+
+def install_keychain_configuration(
+    *, issuer_id: str, key_id: str, private_key_path: Path
+) -> Path:
+    issuer_id = issuer_id.strip()
+    key_id = key_id.strip()
+    if not issuer_id or not key_id:
+        raise AppStoreConnectError("Issuer ID and Key ID are required")
+    if not private_key_path.is_file() or private_key_path.is_symlink():
+        raise AppStoreConnectError(
+            "the selected .p8 file is unavailable or not a regular file"
+        )
+    try:
+        private_key = private_key_path.read_bytes()
+    except OSError as error:
+        raise AppStoreConnectError(f"could not read the selected .p8 file: {error}") from error
+    _store_keychain_private_key(DEFAULT_KEYCHAIN_SERVICE, key_id, private_key)
+    if _read_keychain_private_key(DEFAULT_KEYCHAIN_SERVICE, key_id) != _validated_private_key(
+        private_key
+    ):
+        raise AppStoreConnectError("the App Store Connect Keychain verification did not match")
+
+    config_path = Path(os.environ.get("HARC_ASC_CONFIG", DEFAULT_CONFIG)).expanduser()
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(
+        {"issuerID": issuer_id, "keyID": key_id}, indent=2, sort_keys=True
+    ) + "\n"
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{config_path.name}.", dir=config_path.parent
+    )
+    temporary = Path(temporary_name)
+    try:
+        os.fchmod(descriptor, 0o600)
+        with os.fdopen(descriptor, "w") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        temporary.replace(config_path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    return config_path
 
 
 def _b64url(value: bytes) -> str:
@@ -77,7 +185,7 @@ def der_ecdsa_to_raw(signature: bytes, component_size: int = 32) -> bytes:
 class AppStoreConnectConfig:
     issuer_id: str
     key_id: str
-    private_key_path: Path
+    keychain_service: str = DEFAULT_KEYCHAIN_SERVICE
     bundle_id: str = EXPECTED_BUNDLE_ID
     group_name: str = EXPECTED_GROUP_NAME
     team_id: str = EXPECTED_TEAM_ID
@@ -94,8 +202,7 @@ class AppStoreConnectConfig:
                     f"invalid App Store Connect config {config_path}: {error}"
                 ) from error
         elif not all(
-            os.environ.get(name)
-            for name in ("HARC_ASC_ISSUER_ID", "HARC_ASC_KEY_ID", "HARC_ASC_PRIVATE_KEY_PATH")
+            os.environ.get(name) for name in ("HARC_ASC_ISSUER_ID", "HARC_ASC_KEY_ID")
         ):
             raise AppStoreConnectError(
                 "App Store Connect API is not configured. Create "
@@ -109,14 +216,9 @@ class AppStoreConnectConfig:
             return value.strip()
 
         key_id = setting("HARC_ASC_KEY_ID", "keyID")
-        private_default = str(Path.home() / ".private_keys" / f"AuthKey_{key_id}.p8")
-        private_key_path = Path(
-            setting("HARC_ASC_PRIVATE_KEY_PATH", "privateKeyPath", private_default)
-        ).expanduser()
         config = cls(
             issuer_id=setting("HARC_ASC_ISSUER_ID", "issuerID"),
             key_id=key_id,
-            private_key_path=private_key_path,
             bundle_id=setting("HARC_ASC_BUNDLE_ID", "bundleID", EXPECTED_BUNDLE_ID),
             group_name=setting("HARC_ASC_GROUP_NAME", "internalGroup", EXPECTED_GROUP_NAME),
             team_id=setting("HARC_ASC_TEAM_ID", "teamID", EXPECTED_TEAM_ID),
@@ -137,17 +239,24 @@ class AppStoreConnectConfig:
             raise AppStoreConnectError(
                 f"refusing unexpected Apple team ID: {self.team_id}"
             )
-        if not self.private_key_path.is_file() or self.private_key_path.is_symlink():
+        if self.keychain_service != DEFAULT_KEYCHAIN_SERVICE:
             raise AppStoreConnectError(
-                f"App Store Connect private key is unavailable or not a regular file: "
-                f"{self.private_key_path}"
+                f"refusing unexpected App Store Connect Keychain service: {self.keychain_service}"
             )
-        mode = stat.S_IMODE(self.private_key_path.stat().st_mode)
-        if mode & 0o077:
-            raise AppStoreConnectError(
-                f"App Store Connect private key permissions must be 600: "
-                f"{self.private_key_path} is {mode:o}"
-            )
+        _read_keychain_private_key(self.keychain_service, self.key_id)
+
+    @contextlib.contextmanager
+    def materialized_private_key(self) -> Iterator[Path]:
+        private_key = _read_keychain_private_key(self.keychain_service, self.key_id)
+        with tempfile.TemporaryDirectory(prefix="harc-asc-key-") as directory:
+            os.chmod(directory, 0o700)
+            path = Path(directory) / f"AuthKey_{self.key_id}.p8"
+            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(private_key)
+                handle.flush()
+                os.fsync(handle.fileno())
+            yield path
 
 
 class AppStoreConnectClient:
@@ -176,19 +285,20 @@ class AppStoreConnectClient:
             _b64url(json.dumps(payload, separators=(",", ":")).encode()),
         ]
         signing_input = ".".join(parts).encode("ascii")
-        result = subprocess.run(
-            [
-                "openssl",
-                "dgst",
-                "-sha256",
-                "-sign",
-                str(self.config.private_key_path),
-            ],
-            input=signing_input,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            check=False,
-        )
+        with self.config.materialized_private_key() as private_key_path:
+            result = subprocess.run(
+                [
+                    "openssl",
+                    "dgst",
+                    "-sha256",
+                    "-sign",
+                    str(private_key_path),
+                ],
+                input=signing_input,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
         if result.returncode != 0:
             detail = result.stderr.decode(errors="replace").strip()
             raise AppStoreConnectError(
@@ -396,24 +506,25 @@ def upload_archive(
             },
             handle,
         )
-    command = [
-        "xcodebuild",
-        "-exportArchive",
-        "-archivePath",
-        str(archive),
-        "-exportPath",
-        str(output_directory),
-        "-exportOptionsPlist",
-        str(options_path),
-        "-allowProvisioningUpdates",
-        "-authenticationKeyPath",
-        str(config.private_key_path),
-        "-authenticationKeyID",
-        config.key_id,
-        "-authenticationKeyIssuerID",
-        config.issuer_id,
-    ]
     print("==> Uploading the verified archive with App Store Connect API authentication")
-    result = subprocess.run(command, check=False)
+    with config.materialized_private_key() as private_key_path:
+        command = [
+            "xcodebuild",
+            "-exportArchive",
+            "-archivePath",
+            str(archive),
+            "-exportPath",
+            str(output_directory),
+            "-exportOptionsPlist",
+            str(options_path),
+            "-allowProvisioningUpdates",
+            "-authenticationKeyPath",
+            str(private_key_path),
+            "-authenticationKeyID",
+            config.key_id,
+            "-authenticationKeyIssuerID",
+            config.issuer_id,
+        ]
+        result = subprocess.run(command, check=False)
     if result.returncode != 0:
         raise AppStoreConnectError("Xcode App Store Connect upload failed")

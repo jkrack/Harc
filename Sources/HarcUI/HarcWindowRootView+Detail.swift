@@ -221,7 +221,6 @@ extension HarcWindowRootView {
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     .font(.harcLabel)
-                    .fixedSize()
                     .accessibilityIdentifier("harc.recording.sections")
 
                     Spacer(minLength: 0)

@@ -32,6 +32,7 @@ Repository settings on this Mac expose these local, nonconcurrent Actions:
 | Action | Command | External effect |
 | --- | --- | --- |
 | Release Status | `./scripts/conductor-release.py status` | Read-only inventory |
+| Configure App Store API Key | `./scripts/configure-app-store-connect-key.sh` | Stores the selected private key in the local login Keychain and writes non-secret IDs locally |
 | App Store API Check | `./scripts/conductor-release.py app-store-api-check` | Read-only Apple API authentication and private-group check |
 | Release Preflight | `./scripts/conductor-release.py preflight` | Local checks, Apple API check, and manifest |
 | Post-merge Smoke | `./scripts/conductor-release.py smoke` | Local build/test output |
@@ -67,18 +68,26 @@ commit the `.p8` file or copy it into a workspace.
 2. Generate a team key named for the Harc release train with the **App Manager**
    role. Record the Issuer ID and Key ID, then download the `.p8` private key;
    Apple permits that download only once.
-3. Store the key at `~/.private_keys/AuthKey_<KEY_ID>.p8` and set its permissions
-   to owner-only (`chmod 600`).
-4. Create `~/Library/Application Support/HarcRelease/app-store-connect.json`
-   with this non-secret locator metadata:
+3. In Conductor, run **Configure App Store API Key** from **Add Action**. Enter
+   the Issuer ID and Key ID, then choose the downloaded `.p8` file. The Action
+   stores the key in the macOS login Keychain under service
+   `com.harc.release.app-store-connect` and account `<KEY_ID>`.
+4. The Action creates
+   `~/Library/Application Support/HarcRelease/app-store-connect.json` with only
+   non-secret locator metadata:
 
 ```json
 {
   "issuerID": "YOUR-ISSUER-ID",
-  "keyID": "YOUR-KEY-ID",
-  "privateKeyPath": "/Users/YOU/.private_keys/AuthKey_YOUR-KEY-ID.p8"
+  "keyID": "YOUR-KEY-ID"
 }
 ```
+
+The release client retrieves the key from Keychain only when needed. It writes
+an owner-only temporary `.p8` solely for OpenSSL or Xcode, then removes that
+temporary file immediately. The setup Action does not delete the downloaded
+source file; after **App Store API Check** passes, move that download to secure
+offline storage or delete it yourself.
 
 The bundle ID, Apple team, and private group are intentionally fixed in the
 checked-in client. Environment overrides exist for a disposable diagnostic, but
