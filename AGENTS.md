@@ -650,6 +650,10 @@ Local build scripts accept a positive `HARC_BUILD_JOBS` override when needed;
 unset for tool defaults. Hosted CI retains its existing two-worker budget and
 test-execution serialization. Stop before free disk falls below 5 GiB; retain
 SSD-backed caches and do not delete user files or caches to make room.
+Local Conductor workspaces link `.build`, `.build-daemon` and `build` to
+`/Volumes/MacMiniSDD/HarcBuildScratch/Conductor/<workspace>` (the repository
+setup script creates the links). Free-space checks measure the volume that
+receives build output, not the checkout.
 
     swift test --filter RecordingCacheRecoveryTests
     swift test --filter LocalStackHealthTests
