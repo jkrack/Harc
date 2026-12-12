@@ -1075,7 +1075,7 @@ final class HarcAppUITests: XCTestCase {
         inspector.click()
 
         XCTAssertTrue(app.staticTexts["Speakers"].waitForExistence(timeout: 6), app.debugDescription)
-        XCTAssertTrue(app.staticTexts["File"].waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["File Details"].waitForExistence(timeout: 6), app.debugDescription)
         XCTAssertTrue(staticText(containing: "09-00-00.wav").waitForExistence(timeout: 4), app.debugDescription)
     }
 
