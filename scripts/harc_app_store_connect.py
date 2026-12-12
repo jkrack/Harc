@@ -79,7 +79,9 @@ def _store_keychain_private_key(service: str, account: str, private_key: bytes) 
             "-U",
             "-w",
         ],
-        input=encoded + b"\n",
+        # With -w at the end, security reads the value twice for confirmation.
+        # Keep both copies on stdin so the secret never appears in process arguments.
+        input=encoded + b"\n" + encoded + b"\n",
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         check=False,

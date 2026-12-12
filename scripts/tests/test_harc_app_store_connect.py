@@ -40,10 +40,8 @@ class AppStoreConnectTests(unittest.TestCase):
         command = run.call_args.args[0]
         self.assertEqual(command[-1], "-w")
         self.assertNotIn(self.private_key.decode(), " ".join(command))
-        self.assertEqual(
-            run.call_args.kwargs["input"].strip(),
-            MODULE.base64.b64encode(self.private_key.strip() + b"\n"),
-        )
+        encoded = MODULE.base64.b64encode(self.private_key.strip() + b"\n")
+        self.assertEqual(run.call_args.kwargs["input"].splitlines(), [encoded, encoded])
 
     def test_keychain_secret_is_decoded_and_validated(self):
         completed = mock.Mock(
