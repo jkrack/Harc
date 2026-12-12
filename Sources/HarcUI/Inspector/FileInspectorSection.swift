@@ -39,7 +39,7 @@ public struct FileInspectorSection: View {
                 }
             }
         } header: {
-            Text("File")
+            Text("File Details")
         }
     }
 

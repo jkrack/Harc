@@ -11,7 +11,7 @@ import AppKit
 
 enum RecordingDetailSection: String, CaseIterable, Hashable {
     case transcript = "Transcript"
-    case summary = "Summary"
+    case summary = "Summary & Actions"
     case notes = "My Notes"
 }
 
@@ -212,15 +212,27 @@ extension HarcWindowRootView {
                     showsElapsed: false
                 )
 
-                Picker("Recording content", selection: $recordingDetailSection) {
-                    ForEach(RecordingDetailSection.allCases, id: \.self) { section in
-                        Text(section.rawValue).tag(section)
+                HStack(alignment: .center, spacing: HarcSpacing.md) {
+                    Picker("Recording content", selection: $recordingDetailSection) {
+                        ForEach(RecordingDetailSection.allCases, id: \.self) { section in
+                            Text(section.rawValue).tag(section)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .font(.harcLabel)
+                    .fixedSize()
+                    .accessibilityIdentifier("harc.recording.sections")
+
+                    Spacer(minLength: 0)
+
+                    if recordingDetailSection == .transcript {
+                        Text("Click any line to edit")
+                            .font(.harcCaption)
+                            .foregroundStyle(.tertiary)
+                            .accessibilityIdentifier("harc.transcript.editHint")
                     }
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .font(.harcLabel)
-                .accessibilityIdentifier("harc.recording.sections")
 
                 if transcriptFindVisible, recordingDetailSection == .transcript {
                     transcriptFindBar()
@@ -249,7 +261,7 @@ extension HarcWindowRootView {
             ZStack(alignment: .topLeading) {
                 // Keep the native editor's undo history and scroll position
                 // when reading a summary or writing personal notes.
-                transcriptWorkspace(recording: recording)
+                transcriptWorkspace
                     .opacity(recordingDetailSection == .transcript ? 1 : 0)
                     .disabled(recordingDetailSection != .transcript)
                     .allowsHitTesting(recordingDetailSection == .transcript)
@@ -259,9 +271,6 @@ extension HarcWindowRootView {
                     ScrollView {
                         VStack(alignment: .leading, spacing: HarcSpacing.md) {
                             recordingSummaryCard(recording: recording, showActionItems: true)
-                            if let speakers = detailDocument?.speakers, !speakers.isEmpty {
-                                tideTalkTimeCard(speakers)
-                            }
                         }
                         .padding(.bottom, HarcSpacing.lg)
                     }
@@ -337,31 +346,10 @@ extension HarcWindowRootView {
         }
     }
 
-    private func transcriptWorkspace(recording: Recording) -> some View {
-        GeometryReader { geometry in
-            if geometry.size.width >= 760, geometry.size.height >= 280 { // token-exempt: minimum comfortable reading area.
-                HStack(alignment: .top, spacing: HarcSpacing.lg) {
-                    transcriptReadingPane
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    detailInsights(recording: recording)
-                        .frame(width: 350) // token-exempt: Tide insight column.
-                }
-                .padding(.horizontal, HarcSpacing.xl)
-            } else {
-                VStack(spacing: HarcSpacing.sm) {
-                    transcriptReadingPane
-                    DisclosureGroup("Summary, actions & notes", isExpanded: $detailInsightsExpanded) {
-                        detailInsights(recording: recording)
-                            .frame(height: min(240, max(80, geometry.size.height * 0.4))) // token-exempt: bounded secondary reading area.
-                    }
-                    .font(.harcLabel)
-                    .padding(HarcSpacing.sm)
-                    .background(HarcLibraryStyle.surface, in: RoundedRectangle(cornerRadius: HarcLibraryStyle.cardRadius))
-                    .accessibilityIdentifier("harc.recording.insights")
-                }
-                .padding(.horizontal, HarcSpacing.lg)
-            }
-        }
+    private var transcriptWorkspace: some View {
+        transcriptReadingPane
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.horizontal, HarcSpacing.xl)
     }
 
     private func recordingSummaryCard(recording: Recording, showActionItems: Bool) -> some View {
@@ -410,136 +398,8 @@ extension HarcWindowRootView {
     }
 
     private var transcriptReadingPane: some View {
-        VStack(alignment: .leading, spacing: HarcSpacing.sm) {
-            Text("Transcript")
-                .font(.harcCaption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, HarcSpacing.sm)
+        VStack(alignment: .leading, spacing: 0) {
             transcriptEditorBody
-        }
-    }
-
-    private func detailInsights(recording: Recording) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: HarcSpacing.md) {
-                if hasTranscriptContent || recording.summaryMarkdown?.harcTrimmedNonEmpty != nil
-                    || recording.summaryStatusKind != nil
-                    || recording.id.map({ queueStore.isQueued($0) || queueStore.current == $0 }) == true {
-                    recordingSummaryCard(recording: recording, showActionItems: false)
-                }
-                HStack(alignment: .top, spacing: 10) {
-                    if let markdown = recording.actionItemsMarkdown?.harcTrimmedNonEmpty {
-                        tideActionsCard(markdown)
-                            .frame(maxWidth: .infinity)
-                    }
-                    if let speakers = detailDocument?.speakers, !speakers.isEmpty {
-                        tideTalkTimeCard(speakers)
-                            .frame(maxWidth: .infinity)
-                    }
-                }
-                if recording.id != nil {
-                    Button {
-                        recordingDetailSection = .notes
-                    } label: {
-                        VStack(alignment: .leading, spacing: HarcSpacing.sm) {
-                            Label("My Notes", systemImage: "note.text")
-                                .font(.harcCaption.weight(.semibold))
-                            Text(recording.notesMarkdown?.harcTrimmedNonEmpty ?? "Add context, links, or follow-ups.")
-                                .font(.harcBody)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(3)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(HarcSpacing.md)
-                        .background(HarcTideStyle.cardFill, in: RoundedRectangle(cornerRadius: HarcTideStyle.cardRadius))
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Open your notes for this recording")
-                }
-            }
-            .padding(.bottom, HarcSpacing.md)
-        }
-        .background(.clear)
-    }
-
-    private func tideInsightCard<Content: View>(
-        title: String,
-        icon: String,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
-            Label(title, systemImage: icon)
-                .font(.harcCaption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .textCase(.uppercase)
-            content()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(HarcSpacing.md)
-        .background(HarcTideStyle.cardFill, in: RoundedRectangle(cornerRadius: HarcTideStyle.cardRadius))
-    }
-
-    private func tideActionsCard(_ markdown: String) -> some View {
-        let actions = SummaryParser.parseActionItems(markdown)
-        let needsReview = actions.isEmpty && markdown.lowercased() != "_none identified._"
-        return tideInsightCard(title: "Action items", icon: "checklist") {
-            Button {
-                showTideActions = true
-            } label: {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(needsReview ? "—" : "\(actions.count)")
-                        .font(HarcTideStyle.metric)
-                    Text(needsReview ? "Review source" : actions.count == 1 ? "View action" : "View actions")
-                        .font(.harcCaption)
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .buttonStyle(.plain)
-            .popover(isPresented: $showTideActions) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Action items").font(.headline)
-                        if actions.isEmpty {
-                            Text(.init(markdown))
-                        } else {
-                            ForEach(Array(actions.enumerated()), id: \.offset) { _, action in
-                                Label(action.text, systemImage: action.done ? "checkmark.circle.fill" : "circle")
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                    }
-                    .padding(16)
-                }
-                .frame(width: 320, height: 220)
-            }
-        }
-    }
-
-    private func tideTalkTimeCard(_ segments: [SpeakerSegment]) -> some View {
-        let durations = Dictionary(grouping: segments, by: \.speaker)
-            .mapValues { values in
-                values.reduce(0) { $0 + max(0, $1.endMs - $1.startMs) }
-            }
-        let total = max(1, durations.values.reduce(0, +))
-        return tideInsightCard(title: "Talk time", icon: "person.2.wave.2") {
-            ForEach(durations.keys.sorted(), id: \.self) { index in
-                let name = resolvedSpeakerLabels[index] ?? "Speaker \(index + 1)"
-                HStack(spacing: HarcSpacing.xs) {
-                    GeometryReader { geometry in
-                        Capsule()
-                            .fill(Color(nsColor: TranscriptDetailEditor.speakerColor(for: name)).opacity(0.8))
-                            .frame(width: max(3, geometry.size.width * CGFloat(durations[index, default: 0]) / CGFloat(total)))
-                    }
-                    .frame(width: 40, height: 6)
-                    Text(name).lineLimit(1)
-                    Spacer(minLength: 0)
-                    Text("\(Int((Double(durations[index, default: 0]) / Double(total) * 100).rounded()))%")
-                        .monospacedDigit()
-                }
-                .font(.harcCaption)
-            }
         }
     }
 
