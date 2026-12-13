@@ -1,3 +1,4 @@
+import contextlib
 import importlib.util
 import json
 import os
@@ -170,6 +171,56 @@ class ConductorReleaseTests(unittest.TestCase):
             )
         )
         return archive
+
+    def test_archive_ios_uses_api_key_for_automatic_provisioning(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            controller = self.controller(root)
+            private_key = root / "AuthKey_TESTKEY.p8"
+            commands = []
+
+            @contextlib.contextmanager
+            def materialized_private_key():
+                private_key.write_text("private-key-fixture")
+                try:
+                    yield private_key
+                finally:
+                    private_key.unlink(missing_ok=True)
+
+            config = mock.Mock(
+                key_id="TESTKEY",
+                issuer_id="issuer-id",
+                team_id="63TNU5M7P4",
+            )
+            config.materialized_private_key.side_effect = materialized_private_key
+
+            def capture_run(command, **_kwargs):
+                commands.append(command)
+                if command[0] == "xcodebuild":
+                    self.assertTrue(private_key.is_file())
+                    archive = Path(command[command.index("-archivePath") + 1])
+                    archive.mkdir(parents=True)
+                    (archive / "Info.plist").write_bytes(b"archive-identity")
+                return mock.Mock(returncode=0)
+
+            with mock.patch.object(controller, "common_gate"), mock.patch.object(
+                controller, "generate_project"
+            ), mock.patch.object(MODULE, "run", side_effect=capture_run), mock.patch.object(
+                MODULE.AppStoreConnectConfig, "load", return_value=config
+            ):
+                result = controller.archive_ios()
+
+            self.assertEqual(result, 0)
+            archive_command = next(
+                command for command in commands if command[0] == "xcodebuild"
+            )
+            self.assertIn("-allowProvisioningUpdates", archive_command)
+            self.assertIn("-authenticationKeyPath", archive_command)
+            self.assertIn("-authenticationKeyID", archive_command)
+            self.assertIn("-authenticationKeyIssuerID", archive_command)
+            self.assertIn("CODE_SIGN_STYLE=Automatic", archive_command)
+            self.assertIn("DEVELOPMENT_TEAM=63TNU5M7P4", archive_command)
+            self.assertFalse(private_key.exists())
 
     def test_publish_testflight_records_and_verifies_private_group(self):
         with tempfile.TemporaryDirectory() as directory:
