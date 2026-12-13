@@ -38,10 +38,12 @@ class AppStoreConnectTests(unittest.TestCase):
                 MODULE.DEFAULT_KEYCHAIN_SERVICE, "TESTKEY123", self.private_key
             )
         command = run.call_args.args[0]
-        self.assertEqual(command[-1], "-w")
+        self.assertEqual(command[:2], [MODULE.XCRUN_TOOL, "swift"])
+        self.assertEqual(command[-2:], [MODULE.DEFAULT_KEYCHAIN_SERVICE, "TESTKEY123"])
         self.assertNotIn(self.private_key.decode(), " ".join(command))
         encoded = MODULE.base64.b64encode(self.private_key.strip() + b"\n")
-        self.assertEqual(run.call_args.kwargs["input"].splitlines(), [encoded, encoded])
+        self.assertEqual(run.call_args.kwargs["input"], encoded)
+        self.assertTrue(run.call_args.kwargs["start_new_session"])
 
     def test_keychain_secret_is_decoded_and_validated(self):
         completed = mock.Mock(

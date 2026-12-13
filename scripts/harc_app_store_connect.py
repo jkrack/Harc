@@ -24,6 +24,8 @@ API_BASE = "https://api.appstoreconnect.apple.com"
 DEFAULT_CONFIG = Path.home() / "Library/Application Support/HarcRelease/app-store-connect.json"
 DEFAULT_KEYCHAIN_SERVICE = "com.harc.release.app-store-connect"
 SECURITY_TOOL = "/usr/bin/security"
+XCRUN_TOOL = "/usr/bin/xcrun"
+KEYCHAIN_STORE_HELPER = Path(__file__).with_name("harc_keychain_store.swift")
 EXPECTED_BUNDLE_ID = "com.harc.HarcMobile"
 EXPECTED_GROUP_NAME = "James Only - Experimental"
 EXPECTED_TEAM_ID = "63TNU5M7P4"
@@ -68,23 +70,17 @@ def _store_keychain_private_key(service: str, account: str, private_key: bytes) 
     encoded = base64.b64encode(_validated_private_key(private_key))
     result = subprocess.run(
         [
-            SECURITY_TOOL,
-            "add-generic-password",
-            "-s",
+            XCRUN_TOOL,
+            "swift",
+            str(KEYCHAIN_STORE_HELPER),
             service,
-            "-a",
             account,
-            "-l",
-            f"Harc App Store Connect API ({account})",
-            "-U",
-            "-w",
         ],
-        # With -w at the end, security reads the value twice for confirmation.
-        # Keep both copies on stdin so the secret never appears in process arguments.
-        input=encoded + b"\n" + encoded + b"\n",
+        input=encoded,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         check=False,
+        start_new_session=True,
     )
     if result.returncode != 0:
         detail = result.stderr.decode(errors="replace").strip()
