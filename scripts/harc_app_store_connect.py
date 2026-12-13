@@ -85,6 +85,11 @@ def _store_keychain_private_key(service: str, account: str, private_key: bytes) 
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         check=False,
+        # `security` otherwise opens /dev/tty when this action is launched from
+        # Conductor and ignores the piped value in favor of interactive prompts.
+        # A fresh session has no controlling terminal, so the secret is read
+        # only from this pipe and never appears in process arguments.
+        start_new_session=True,
     )
     if result.returncode != 0:
         detail = result.stderr.decode(errors="replace").strip()
