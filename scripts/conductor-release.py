@@ -373,35 +373,46 @@ class ReleaseController:
         self.common_gate()
         self.generate_project()
         run(["./scripts/preflight-harcmobile-app-store.sh"], cwd=self.repo)
+        config = AppStoreConnectConfig.load()
         ios_root = self.candidate / "ios"
         archive = ios_root / f"HarcMobile-{self.version}-{self.build}.xcarchive"
         ios_root.mkdir(parents=True, exist_ok=True)
         if not archive.exists():
-            run(
-                [
-                    "xcodebuild",
-                    "-jobs",
-                    "2",
-                    "SWIFT_MAXIMUM_CONCURRENT_COMPILE_TASKS=2",
-                    "-project",
-                    "Harc.xcodeproj",
-                    "-scheme",
-                    "HarcMobile",
-                    "-configuration",
-                    "Release",
-                    "-destination",
-                    "generic/platform=iOS",
-                    "-derivedDataPath",
-                    str(ios_root / "DerivedData"),
-                    "-clonedSourcePackagesDirPath",
-                    str(ios_root / "SourcePackages"),
-                    "-archivePath",
-                    str(archive),
-                    f"HARC_BUILD_SHA={self.source_sha}",
-                    "archive",
-                ],
-                cwd=self.repo,
-            )
+            with config.materialized_private_key() as private_key_path:
+                run(
+                    [
+                        "xcodebuild",
+                        "-jobs",
+                        "2",
+                        "SWIFT_MAXIMUM_CONCURRENT_COMPILE_TASKS=2",
+                        "-project",
+                        "Harc.xcodeproj",
+                        "-scheme",
+                        "HarcMobile",
+                        "-configuration",
+                        "Release",
+                        "-destination",
+                        "generic/platform=iOS",
+                        "-derivedDataPath",
+                        str(ios_root / "DerivedData"),
+                        "-clonedSourcePackagesDirPath",
+                        str(ios_root / "SourcePackages"),
+                        "-archivePath",
+                        str(archive),
+                        "-allowProvisioningUpdates",
+                        "-authenticationKeyPath",
+                        str(private_key_path),
+                        "-authenticationKeyID",
+                        config.key_id,
+                        "-authenticationKeyIssuerID",
+                        config.issuer_id,
+                        "CODE_SIGN_STYLE=Automatic",
+                        f"DEVELOPMENT_TEAM={config.team_id}",
+                        f"HARC_BUILD_SHA={self.source_sha}",
+                        "archive",
+                    ],
+                    cwd=self.repo,
+                )
         run(
             ["./scripts/preflight-harcmobile-app-store.sh", "--archive", str(archive)],
             cwd=self.repo,
