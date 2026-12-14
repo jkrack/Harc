@@ -458,22 +458,22 @@ class AppStoreConnectClient:
             f"timed out waiting for build {version} ({build}); last state: {last_state}"
         )
 
-    def beta_groups_for_build(self, build_id: str) -> list[dict[str, Any]]:
+    def builds_for_beta_group(self, group_id: str) -> list[dict[str, Any]]:
         response = self.request(
-            "GET", f"/v1/builds/{build_id}/betaGroups", query={"limit": "200"}
+            "GET", f"/v1/betaGroups/{group_id}/builds", query={"limit": "200"}
         )
         return response.get("data", [])
 
     def add_build_to_group(self, build_id: str, group_id: str) -> None:
-        existing = {item.get("id") for item in self.beta_groups_for_build(build_id)}
-        if group_id not in existing:
+        existing = {item.get("id") for item in self.builds_for_beta_group(group_id)}
+        if build_id not in existing:
             self.request(
                 "POST",
                 f"/v1/builds/{build_id}/relationships/betaGroups",
                 body={"data": [{"type": "betaGroups", "id": group_id}]},
             )
-        verified = {item.get("id") for item in self.beta_groups_for_build(build_id)}
-        if group_id not in verified:
+        verified = {item.get("id") for item in self.builds_for_beta_group(group_id)}
+        if build_id not in verified:
             raise AppStoreConnectError(
                 "App Store Connect did not retain the requested beta-group relationship"
             )

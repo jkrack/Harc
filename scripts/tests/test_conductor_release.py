@@ -297,6 +297,39 @@ class ConductorReleaseTests(unittest.TestCase):
             upload.assert_not_called()
             api.wait_for_build.assert_called_once()
 
+    def test_publish_testflight_refuses_unreceipted_existing_build(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller = self.controller(Path(directory))
+            self.prepare_ios_manifest(controller, api_state="api-verified")
+            api = mock.Mock()
+            api.check.return_value = {
+                "appID": "app-1",
+                "bundleID": "com.harc.HarcMobile",
+                "groupID": "group-1",
+                "groupName": "James Only - Experimental",
+                "keyID": "KEY",
+            }
+            api.find_build.return_value = {
+                "id": "unrelated-build",
+                "attributes": {
+                    "processingState": "VALID",
+                    "buildAudienceType": "INTERNAL_ONLY",
+                },
+            }
+            with mock.patch.object(controller, "common_gate"), mock.patch.object(
+                MODULE, "require_tool"
+            ), mock.patch.object(MODULE, "run"), mock.patch.object(
+                MODULE.AppStoreConnectConfig, "load", return_value=mock.Mock()
+            ), mock.patch.object(
+                MODULE, "AppStoreConnectClient", return_value=api
+            ), mock.patch.object(MODULE, "upload_archive") as upload:
+                with self.assertRaisesRegex(
+                    MODULE.ReleaseError, "has no successful upload receipt"
+                ):
+                    controller.publish_testflight()
+            upload.assert_not_called()
+            api.wait_for_build.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
