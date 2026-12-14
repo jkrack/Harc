@@ -48,14 +48,13 @@ public struct ClientConnection: Sendable {
         var deadline = ContinuousClock.now + .seconds(5)
         while !Task.isCancelled, remaining > 0 {
             let readDeadline = deadline
-            let chunk: Data
+            let partial = buffer
             do {
-                guard let next = try await HarcBlockingIO.run({ try readChunk(until: readDeadline) }) else {
-                    return false
-                }
-                chunk = next
+                guard let next = try await HarcBlockingIO.run({
+                    try readRequestBytes(after: partial, until: readDeadline)
+                }) else { return false }
+                buffer = next
             } catch { return false }
-            buffer.append(chunk)
             if buffer.count > Self.maxRequestBytes {
                 try? await HarcBlockingIO.run {
                     try writeResponse(.error(IPCError(
@@ -133,6 +132,18 @@ public struct ClientConnection: Sendable {
             if ready > 0 { return }
             if ready == 0 || errno != EINTR { throw POSIXError(.ETIMEDOUT) }
         }
+    }
+
+    // Keep a fragmented request on one I/O thread. Hopping back to the cooperative
+    // executor for every chunk can exhaust the frame deadline under load.
+    private func readRequestBytes(after partial: Data, until deadline: ContinuousClock.Instant) throws -> Data? {
+        var bytes = partial
+        while let chunk = try readChunk(until: deadline) {
+            bytes.append(chunk)
+            // Retain any subsequent messages for the existing drain loop.
+            if bytes.count > Self.maxRequestBytes || chunk.contains(0x0A) { return bytes }
+        }
+        return nil
     }
 
     private func readChunk(until deadline: ContinuousClock.Instant) throws -> Data? {
