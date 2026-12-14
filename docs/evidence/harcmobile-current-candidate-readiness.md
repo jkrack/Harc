@@ -1,13 +1,13 @@
 # HarcMobile current-candidate readiness
 
-**Updated:** 2026-12-10
-**Candidate configuration:** HarcMobile 0.14.28 (85), iOS 26+, iPhone only
-**Decision:** Preparing combined Mac Sparkle and private internal TestFlight 0.14.28 (85) for **James Only - Experimental**; not yet built, uploaded or available. NO-GO for public App Store submission.
+**Updated:** 2026-12-14
+**Candidate configuration:** HarcMobile 0.14.29 (86), iOS 26+, iPhone only
+**Decision:** Preparing combined Mac Sparkle and private internal TestFlight 0.14.29 (86) for **James Only - Experimental**; not yet built, uploaded or available. NO-GO for public App Store submission.
 **Candidate source:** To be sealed from the clean pushed merge commit after exact-source CI passes; no prior build evidence transfers to this candidate.
 
-This candidate simplifies the iPhone Record home around the shared responsive
-`HarcPresenceBlob`, moves recording history and guidance into Library and Setup,
-and collapses routine synchronization state into a compact fail-closed status.
+This candidate updates recording controls, Library navigation, editing and
+accessibility across Mac and iPhone. It also improves recovery, transcription
+and transfer reliability, protects exports and preserves pairing on cancellation.
 Its simulator and source checks do not qualify physical microphone capture,
 lock/background behavior, Host transfer, or the distribution-signed artifact.
 
@@ -396,9 +396,9 @@ logs, result bundles, hardware/OS identity, and artifact digests together.
 
 | Gate | Current status | Required closure |
 | --- | --- | --- |
-| Candidate version/build identification | Version/build identified; source seal and archives pending | Match source 0.14.28 (85); source is not sealed and no archive or upload exists yet. Artifact qualification: Mac and iOS archive/export checks, Apple processing, private group availability and physical qualification remain open. |
-| Repository input preflight | Pending for 0.14.28 (85) | Run source preflight from the clean pushed merge commit and again against both exact artifacts; no current distribution export exists. These checks do not close the external gates below. |
-| Packaged iPhone configuration/privacy assertions | Exact-tree CI and archive checks pending | Re-run the focused mobile presentation, version/readiness and CI-selection checks for 0.14.28 (85). Full pushed-source CI and archive/export preflight remain required. Physical capture and installed-upgrade remain open. |
+| Candidate version/build identification | Version/build identified; source seal and archives pending | Match source 0.14.29 (86); source is not sealed and no archive or upload exists yet. Artifact qualification: Mac and iOS archive/export checks, Apple processing, private group availability and physical qualification remain open. |
+| Repository input preflight | Pending for 0.14.29 (86) | Run source preflight from the clean pushed merge commit and again against both exact artifacts; no current distribution export exists. These checks do not close the external gates below. |
+| Packaged iPhone configuration/privacy assertions | Exact-tree CI and archive checks pending | Re-run the focused mobile presentation, version/readiness and CI-selection checks for 0.14.29 (86). Full pushed-source CI and archive/export preflight remain required. Physical capture and installed-upgrade remain open. |
 | Package, Mac app, embedded helpers | Exact-tree CI and combined Mac candidate pending | Run package/protocol, relay, Mac app/UI, embedded helpers and mobile lanes on the pushed candidate. The prior 0.14.27 (84) Sparkle package retains its original signing/notarization evidence and does not qualify this combined release. |
 | Physical codec and product-path qualification | UNRUN for this candidate | Run the focused physical bit-exact codec tests, then complete one real phone → Host transfer with a verified durable receipt, matching canonical hash, and no cleanup before receipt. Simulator or earlier-build evidence does not substitute. |
 | C/T/P/H capture and transfer matrix | UNRUN for this candidate | Perform the specified repetitions, durable-prefix/receipt/recovery checks, and actual phone-to-Mac-to-Library round trip. |
@@ -406,10 +406,10 @@ logs, result bundles, hardware/OS identity, and artifact digests together.
 | Physical two-network/direct-route/revocation | UNRUN for this candidate | Verify authenticated direct/relay lifecycle and visible revocation on actual devices/networks. |
 | Deployed privacy and prior-record expiry | Not refreshed | Re-read deployed no-retention state and close expiry/export concerns; August observations remain historical. |
 | Exact-build App Privacy and export answers | OPEN, Account Holder | Complete the existing privacy assessment and App Store Connect declarations for the exact candidate; a required-reason manifest pass is insufficient. |
-| Signed archive and distribution export | OPEN for 0.14.28 (85) | Create and preflight an exact-source archive, retain its executable digest/CDHash/profile identity, and use internal-only distribution without automatic version/build changes. The prior 0.14.27 (84) archive remains historical evidence only. |
+| Signed archive and distribution export | OPEN for 0.14.29 (86) | Create and preflight an exact-source archive, retain its executable digest/CDHash/profile identity, and use internal-only distribution without automatic version/build changes. The prior 0.14.27 (84) archive remains historical evidence only. |
 | Exact-build screenshots/reviewer path | UNRUN for this candidate | Produce all five truthful native screenshots and verify the offline reviewer path on the exact artifact. |
 | Agreements, commerce, review/account metadata | OPEN, Account Holder | Complete owner-only choices and agreements; do not infer them from repository metadata. |
-| Upload, processing, App Store review/manual release | OPEN for 0.14.28 (85); public release remains unauthorized | Upload only to the existing James Only - Experimental internal group, verify Apple processing and group availability separately, and retain exact build identity. Apple build `09e6957b-4858-42a9-b252-c13b0236afa6` remains the 0.14.27 (84) historical build. External beta and App Store submission remain unauthorized and unqualified. |
+| Upload, processing, App Store review/manual release | OPEN for 0.14.29 (86); public release remains unauthorized | Upload only to the existing James Only - Experimental internal group, verify Apple processing and group availability separately, and retain exact build identity. Apple build `09e6957b-4858-42a9-b252-c13b0236afa6` remains the 0.14.27 (84) historical build. External beta and App Store submission remain unauthorized and unqualified. |
 
 The [release runbook](../operations/app-store-release-readiness.md),
 [physical qualification runbook](../operations/mobile-physical-qualification.md),
@@ -422,7 +422,7 @@ bound to its original version, source, hardware, and artifact.
 The October 19 diagnostic executed 71 logical mobile tests: 57 XCTest app cases,
 12 Swift Testing cases and two UI cases. That is a historical count. Current CI
 uses the inventory and result gates in `scripts/test-mobile-configuration.sh`;
-run 706 passed the prior 0.14.26 (83) lane, while exact-tree CI for 0.14.28 (85)
+run 706 passed the prior 0.14.26 (83) lane, while exact-tree CI for 0.14.29 (86)
 is pending. Use an explicit available iPhone destination,
 two build workers, one test simulator, exact-source `HARC_BUILD_SHA`, a timeout,
 and retained `.xcresult`/logs.
