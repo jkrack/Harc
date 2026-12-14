@@ -43,7 +43,7 @@ public struct FileInspectorSection: View {
                 }
             }
         }
-        .accessibilityIdentifier("harc.recording.files")
+        .disclosureGroupStyle(HarcDisclosureGroupStyle(identifier: "harc.recording.files"))
     }
 
     private var durationString: String? {

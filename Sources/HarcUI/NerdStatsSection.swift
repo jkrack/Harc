@@ -16,6 +16,7 @@ struct NerdStatsSection: View {
             voiceRows
             intelligenceRows
         }
+        .disclosureGroupStyle(HarcDisclosureGroupStyle(identifier: "harc.recording.processing"))
     }
 
     // MARK: - Rows

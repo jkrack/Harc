@@ -1077,7 +1077,11 @@ final class HarcAppUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Speakers"].waitForExistence(timeout: 6), app.debugDescription)
         let files = app.disclosureTriangles["harc.recording.files"]
         XCTAssertTrue(files.waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertTrue(files.isHittable, app.debugDescription)
+        XCTAssertTrue(NSPredicate(format: "value == 0").evaluate(with: files), app.debugDescription)
         files.click()
+        let expanded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 1"), object: files)
+        XCTAssertEqual(XCTWaiter.wait(for: [expanded], timeout: 4), .completed, app.debugDescription)
         XCTAssertTrue(staticText(containing: "09-00-00.wav").waitForExistence(timeout: 4), app.debugDescription)
     }
 
