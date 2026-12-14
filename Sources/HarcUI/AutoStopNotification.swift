@@ -1,21 +1,47 @@
 import Foundation
 import UserNotifications
 
-/// Post-stop macOS notification fired after Harc auto-stops a recording.
-/// Carries two actions — **Resume** (start a new linked recording) and
-/// **Open Transcript** (open the most-recent capture in the library).
-///
-/// The notification is additive to the tray banner, never the only signal:
-/// DND may suppress it, and the banner in the tray persists until dismissed.
+import HarcMeetingDetect
+
+/// Default taps navigate. Only named actions from the matching category can start audio.
+public enum RecordingNotificationAction: Equatable, Sendable {
+    case start, open(Int64?), systemAudioSettings, reviewMeeting, muteMeeting, ignore
+    public static let micOnlyIdentifier = "com.harc.mic-only-fallback"
+
+    public static func resolve(
+        category: String, identifier: String, action: String, recordingID: Int64?
+    ) -> Self {
+        switch category {
+        case AutoStopNotification.categoryID:
+            switch action {
+            case AutoStopNotification.resumeActionID: return .start
+            case AutoStopNotification.openActionID, UNNotificationDefaultActionIdentifier:
+                return .open(recordingID)
+            default: return .ignore
+            }
+        case MeetingNotification.categoryID:
+            switch action {
+            case MeetingNotification.recordActionID: return .start
+            case MeetingNotification.muteActionID: return .muteMeeting
+            case UNNotificationDefaultActionIdentifier: return .reviewMeeting
+            default: return .ignore
+            }
+        default:
+            return identifier == micOnlyIdentifier && action == UNNotificationDefaultActionIdentifier
+                ? .systemAudioSettings : .ignore
+        }
+    }
+}
+
 public enum AutoStopNotification {
     public static let categoryID = "harc.autoStopped"
     public static let resumeActionID = "harc.autoStopped.resume"
     public static let openActionID = "harc.autoStopped.open"
     public static let identifier = "harc.autoStopped"
 
-    /// Register the category + actions with UNUserNotificationCenter. Safe to
-    /// call repeatedly; we merge with any other categories the app has set.
-    public static func registerCategory() {
+    public static let recordingKey = "harc.recordingID"
+
+    @MainActor public static func registerCategories() {
         let resume = UNNotificationAction(
             identifier: resumeActionID,
             title: "Resume",
@@ -23,7 +49,7 @@ public enum AutoStopNotification {
         )
         let open = UNNotificationAction(
             identifier: openActionID,
-            title: "Open Transcript",
+            title: "Open Recording",
             options: [.foreground]
         )
         let category = UNNotificationCategory(
@@ -32,12 +58,9 @@ public enum AutoStopNotification {
             intentIdentifiers: [],
             options: []
         )
-        let center = UNUserNotificationCenter.current()
-        Task {
-            var existing = await center.notificationCategories()
-            existing.insert(category)
-            center.setNotificationCategories(existing)
-        }
+        UNUserNotificationCenter.current().setNotificationCategories([
+            MeetingNotificationPresenter.category(), category
+        ])
     }
 
     /// Post the auto-stop notification. Silently no-op if the user hasn't
@@ -46,15 +69,13 @@ public enum AutoStopNotification {
         reason: AutoStopController.StopReason,
         duration: TimeInterval?,
         thresholdMinutes: Int,
-        previewText: String?
+        recordingID: Int64?
     ) {
         let content = UNMutableNotificationContent()
         content.title = "Harc"
         content.subtitle = "Recording auto-stopped"
         content.body = body(reason: reason, duration: duration, thresholdMinutes: thresholdMinutes)
-        if let snippet = previewSnippet(from: previewText) {
-            content.body += "\n\n“\(snippet)”"
-        }
+        if let recordingID { content.userInfo[recordingKey] = recordingID }
         content.categoryIdentifier = categoryID
         content.threadIdentifier = identifier
         content.sound = nil
@@ -98,15 +119,5 @@ public enum AutoStopNotification {
         let m = (total % 3600) / 60
         if h > 0 { return "\(h) h \(m) min" }
         return "\(m) min"
-    }
-
-    private static func previewSnippet(from text: String?) -> String? {
-        guard let text else { return nil }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        // Last sentence-ish chunk — prefer the tail of the transcript so the
-        // user sees something that implies "we just stopped."
-        let tail = String(trimmed.suffix(120))
-        return tail
     }
 }

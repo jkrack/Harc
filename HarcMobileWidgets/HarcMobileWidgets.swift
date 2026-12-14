@@ -48,7 +48,11 @@ struct HarcRecordingActivityWidget: Widget {
             } compactLeading: {
                 presence(context, size: .mini)
             } compactTrailing: {
-                clock(context).monospacedDigit().frame(maxWidth: 60)
+                clock(context)
+                    .font(.caption.monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(maxWidth: 72)
             } minimal: {
                 presence(context, size: .mini)
             }
@@ -62,7 +66,8 @@ struct HarcRecordingActivityWidget: Widget {
         // Widget snapshots cannot sustain the in-app animation cadence.
         HarcPresenceBlob(state: context.isStale ? .attention : .recording,
                          size: size, showsSymbol: false, animates: false)
-            .accessibilityHidden(true)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(context.isStale ? "Open Harc to check recording" : "Harc recording")
     }
 
     @ViewBuilder

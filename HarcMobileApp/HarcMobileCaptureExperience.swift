@@ -10,6 +10,8 @@ enum HarcMobilePalette {
     static let violet = Color(red: 0.47, green: 0.22, blue: 0.72)
     static let cyan = Color(red: 0.10, green: 0.58, blue: 0.75)
     static let coral = HarcTideStyle.now
+    // token-exempt: a darker control fill than the decorative Tide coral keeps Stop legible.
+    static let stopFill = Color(red: 0.74, green: 0.16, blue: 0.17)
     static let amber = Color(red: 0.86, green: 0.47, blue: 0.08)
     static let success = Color(red: 0.08, green: 0.55, blue: 0.34)
 }
@@ -342,6 +344,9 @@ struct HarcMobileHostPillPresentation: Equatable {
     }
 }
 struct HarcMobileCaptureHeroView: View {
+    @Environment(\.openURL) private var openURL
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let pairedMac: String?
     let state: HarcMobileCaptureCoordinator.State
     let audioLevel: () -> Double
     let start: () -> Void
@@ -357,10 +362,11 @@ struct HarcMobileCaptureHeroView: View {
                     VStack(spacing: 6) {
                         Text("Tap to record")
                             .font(HarcTideStyle.callToAction)
-                        // token-exempt: native Dynamic Type caption; HarcType is Mac-only.
-                        Text("Saved on this iPhone first, then sent to your Mac")
-                            .font(.footnote)
-                            .foregroundStyle(HarcTideStyle.caption)
+                        Text(pairedMac.map { "Saved on this iPhone first. Paired with \($0)." }
+                             ?? "Recordings stay on this iPhone. Pair a Mac later if you like.")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(Color(uiColor: .label))
+                            .frame(maxWidth: 270)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .multilineTextAlignment(.center)
@@ -386,7 +392,7 @@ struct HarcMobileCaptureHeroView: View {
         }
         .frame(maxWidth: .infinity)
         .contentTransition(.opacity)
-        .animation(.easeInOut(duration: 0.24), value: state.presentationKey)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: state.presentationKey)
     }
 
     @ViewBuilder
@@ -424,7 +430,7 @@ struct HarcMobileCaptureHeroView: View {
             .buttonStyle(HarcMobileBlobButtonStyle(fluid: true))
             .accessibilityLabel("Stop Recording")
             .accessibilityHint(
-                "Stops and durably saves the recording on this iPhone."
+                "Stops and saves the recording on this iPhone."
             )
             .accessibilityIdentifier(HarcMobileAccessibilityID.stopRecording)
         default:
@@ -446,14 +452,11 @@ struct HarcMobileCaptureHeroView: View {
         case .starting:
             ProgressView("Starting protected recording…")
         case .stopping:
-            ProgressView("Saving durable recording…")
+            ProgressView("Saving recording…")
         case .saved:
-            Label("Saved locally", systemImage: "checkmark.circle.fill")
+            Label("Saved on this iPhone", systemImage: "checkmark.circle.fill")
                 .font(.title2.weight(.semibold))
-                .foregroundStyle(HarcMobilePalette.success)
-            Text("The protected master is ready for Mac transfer.")
-                .foregroundStyle(.primary)
-            Button("Record Again", action: reset)
+            Button("Back to Record", action: reset)
                 .buttonStyle(.borderedProminent)
                 .foregroundStyle(HarcTideStyle.onAccent)
         case .storageExhausted:
@@ -463,19 +466,30 @@ struct HarcMobileCaptureHeroView: View {
             )
             .font(.title2.weight(.semibold))
             .foregroundStyle(HarcMobilePalette.amber)
-            Text("Recording stopped. Harc saved the durable portion locally.")
+            Text("Recording stopped. Audio up to the last save is on this iPhone.")
                 .foregroundStyle(.primary)
                 .multilineTextAlignment(.center)
-            Button("Record Again", action: reset)
+            Button("Back to Record", action: reset)
                 .buttonStyle(.borderedProminent)
                 .foregroundStyle(HarcTideStyle.onAccent)
+        case .microphoneDenied:
+            Text("Microphone access is off")
+                .font(.title2.weight(.semibold))
+            Text("Allow microphone access for Harc in Settings, then tap Record.")
+                .multilineTextAlignment(.center)
+            if let url = URL(string: UIApplication.openSettingsURLString) {
+                Button("Open Settings") { openURL(url) }
+                    .buttonStyle(.borderedProminent)
+                    .foregroundStyle(HarcTideStyle.onAccent)
+            }
+            Button("Back to Record", action: reset)
         case .failed(let message):
-            Text("Recording ended")
+            Text("Recording needs attention")
                 .font(.title2.weight(.semibold))
             Text(message)
                 .foregroundStyle(.primary)
                 .multilineTextAlignment(.center)
-            Button("Record Again", action: reset)
+            Button("Back to Record", action: reset)
                 .buttonStyle(.borderedProminent)
                 .foregroundStyle(HarcTideStyle.onAccent)
         case .idle, .recording:
@@ -547,7 +561,7 @@ struct HarcMobileHostPill: View {
             }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Mac connection")
+        .accessibilityLabel("Settings")
         .accessibilityValue(presentation.accessibilityValue)
         .accessibilityHint("Opens Setup and Sync.")
         .accessibilityIdentifier(HarcMobileAccessibilityID.hostHealth)
@@ -557,11 +571,11 @@ struct HarcMobileHostPill: View {
         HStack(spacing: 7) {
             statusDot
             if compact {
-                hostName.lineLimit(1).truncationMode(.middle)
+                Image(systemName: "gearshape").font(.body.weight(.semibold))
             } else {
                 hostName
             }
-            disclosure
+            if !compact { disclosure }
         }
     }
 
@@ -687,7 +701,7 @@ private extension HarcMobileCaptureCoordinator.State {
             .saved
         case .storageExhausted:
             .attention
-        case .failed:
+        case .failed, .microphoneDenied:
             .failure
         }
     }
@@ -717,7 +731,8 @@ struct HarcMobileElapsedTime: View {
                 .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)
-                .accessibilityLabel("Recording duration")
+                .accessibilityLabel("Elapsed recording time")
+                .accessibilityValue(Self.text(from: startedAt, to: context.date))
         }
     }
 
@@ -819,6 +834,7 @@ private extension HarcMobileCaptureCoordinator.State {
         case .saved: 5
         case .storageExhausted: 6
         case .failed: 7
+        case .microphoneDenied: 8
         }
     }
 }

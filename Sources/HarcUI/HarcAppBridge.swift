@@ -29,6 +29,18 @@ public final class HarcAppBridge: ObservableObject {
     @Published public var frontmostPasteDenied: Bool = false
     /// Retained across Library creation so the welcome handoff cannot be lost
     /// to window timing. Showing or dismissing the guide never starts capture.
+    @Published public var requestedLibraryRecordingID: Int64?
+    @Published public var requestedSettingsPane: SettingsPane?
+    public var requestsReceiptInspection = false
+    public var onOpenSettingsPane: (SettingsPane) -> Void = { _ in }
+    public var onManageHostDevices: () -> Void = {}
+    public var canRestartSafely: () -> Bool = { true }
+    @Published public var captureInputState = CaptureInputState()
+    @Published public var dictationInsertsAtCursor = true
+    @Published public var autoPasteEnabled = false
+    public var onDismissAutoStop: () -> Void = {}
+    public var onOpenAutoStop: () -> Void = {}
+    public var onFixCapture: () -> Void = {}
     @Published public var showsFirstCaptureGuide = false
     /// Meter pulses must not invalidate the Library's broad bridge observer.
     /// Only the small recording surfaces observe this nested object.
@@ -181,7 +193,6 @@ public final class HarcAppBridge: ObservableObject {
     @Published public var remoteRelayStatusDetail: String? = nil
     @Published public var remoteRelayAuthorizationInProgress: Bool = false
 
-    public var onStartStop: () -> Void = {}
     /// For delayed start handoffs. Must never toggle a newer capture off.
     public var onStartRecording: () -> Void = {}
     /// Stop from the recording island. Kept separate from the general toggle

@@ -6,12 +6,14 @@ import HarcPresenceUI
 /// blue/violet presence palette is isolated in `HarcPresenceUI` and may only
 /// render through `HarcPresenceBlob`.
 ///
-/// Everything else uses system primitives — Color.accentColor, Color.primary/.secondary,
-/// system materials, system fonts. Do NOT add tokens here; if you need one, use system.
+/// Use the semantic status palette for feedback, and native system materials,
+/// type and foreground styles for ordinary content.
 public enum HarcBrand {
     /// Recording / "live" red. Drives the menu-bar dot, the recording-state pill,
     /// and any chrome that signals "we are recording right now."
     public static let live = HarcTideStyle.now
+    /// Deeper coral for white text. The brighter presence color stays on indicators.
+    public static let captureAction = Color(red: 0.74, green: 0.16, blue: 0.15)
 
     /// Static brand gradient. App icon, About panel only. Do not use as a
     /// control fill; interactive presence uses `HarcPresenceBlob`.

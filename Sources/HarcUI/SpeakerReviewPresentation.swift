@@ -31,6 +31,27 @@ enum SpeakerReviewPresentation {
         return Set(fallbackIndices).count
     }
 
+    /// A short excerpt for listening only. A missing overlap assessment
+    /// cannot establish a clean sample. The full recording stays available.
+    static func sampleRange(speaker: Int, timeline: [SpeakerSegment],
+                            overlaps: [SpeechOverlapRange]?) -> Range<Int>? {
+        guard speaker >= 0, let overlaps else { return nil }
+        // Bound work even on multi-hour, densely diarized recordings.
+        let candidates = timeline.lazy.filter { turn in
+            turn.speaker == speaker && turn.startMs >= 0 && turn.endMs > turn.startMs
+                && turn.endMs - turn.startMs >= 1_000
+        }.prefix(12)
+        for turn in candidates {
+            let start = turn.startMs
+            let end = start + min(turn.endMs - start, 5_000)
+            guard !overlaps.contains(where: { $0.startMs < end && $0.endMs > start }),
+                  !timeline.contains(where: { $0.speaker != speaker && $0.startMs < end && $0.endMs > start })
+            else { continue }
+            return start..<end
+        }
+        return nil
+    }
+
     static func similarityText(_ score: Double) -> String {
         guard score.isFinite, (-1...1).contains(score) else { return "Voice similarity unavailable" }
         return "Voice similarity: \(String(format: "%.2f", score))"

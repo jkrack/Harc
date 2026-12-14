@@ -10,6 +10,8 @@ public struct TranscriptionSettingsView: View {
     @EnvironmentObject private var maintenance: LibraryMaintenanceStore
     private let openWritingTools: (() -> Void)?
 
+    @State private var previewCount: Int?
+
     public init(openWritingTools: (() -> Void)? = nil) {
         self.openWritingTools = openWritingTools
     }
@@ -18,11 +20,13 @@ public struct TranscriptionSettingsView: View {
         Group {
             Section {
                 Toggle(isOn: $prefs.diarize) {
-                    SettingsControlLabel("Transcribe speakers (diarization)", detail: "Label different voices in the transcript.")
+                    SettingsControlLabel("Label different speakers", detail: "Group the transcript by voice.")
                 }
+                .settingsAnchor(.speakers)
                 Toggle(isOn: $prefs.vadEnabled) {
                     SettingsControlLabel("Voice-activity detection", detail: "Skip silent regions during transcription. Turn off if speech is being clipped.")
                 }
+                .settingsAnchor(.vad)
             } header: {
                 Text("Speech")
             }
@@ -36,6 +40,7 @@ public struct TranscriptionSettingsView: View {
                         .foregroundStyle(Color.secondary)
                 }
                 Slider(value: $prefs.chunkDurationSeconds, in: 15...120, step: 15)
+                    .settingsAnchor(.duration)
             } header: {
                 Text("Background processing")
             } footer: {
@@ -53,6 +58,18 @@ public struct TranscriptionSettingsView: View {
             librarySection
         }
         .task { await maintenance.refreshBacklogs() }
+        .alert("Replace transcripts?", isPresented: Binding(
+            get: { previewCount != nil },
+            set: { if !$0 { previewCount = nil } }
+        ), presenting: previewCount) { count in
+            Button("Re-transcribe", role: .destructive) {
+                if count == maintenance.reprocessBacklog { maintenance.startReprocess() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { count in
+            let batch = min(count, LibraryMaintenanceStore.batchLimit)
+            Text("Harc will process up to \(batch) of \(count) older recordings, newest first. New transcripts replace existing text, including corrections, and update the search index. Stopping leaves completed changes in place. Original audio stays intact.")
+        }
     }
 
     /// Whole-library operations. Grouped here rather than under About because
@@ -62,34 +79,40 @@ public struct TranscriptionSettingsView: View {
     private var librarySection: some View {
         Section {
             Toggle("Blend meaning into search", isOn: $prefs.semanticSearchEnabled)
+                .settingsAnchor(.semantic)
                 .tint(Color.accentColor)
 
             LabeledContent {
                 HStack(spacing: HarcSpacing.sm) {
-                    Text(maintenance.indexBacklog == 0
-                         ? "Up to date"
-                         : "\(maintenance.indexBacklog) waiting")
+                    Text(countText(maintenance.indexBacklog, current: "Up to date"))
                         .font(.harcCaption)
                         .foregroundStyle(.secondary)
                     Button("Build index") { maintenance.startIndexing() }
-                        .disabled(maintenance.job.isRunning || maintenance.indexBacklog == 0)
+                        .disabled(maintenance.job.isRunning || maintenance.checking || (maintenance.indexBacklog ?? 0) == 0)
                 }
             } label: {
                 Text("Search index")
             }
-
+            .settingsAnchor(.index)
+        } header: {
+            Text("Library search")
+        }
+        Section {
             LabeledContent {
                 HStack(spacing: HarcSpacing.sm) {
-                    Text(maintenance.reprocessBacklog == 0
-                         ? "All current"
-                         : "\(maintenance.reprocessBacklog) older")
+                    Text(countText(maintenance.reprocessBacklog, current: "All current"))
                         .font(.harcCaption)
                         .foregroundStyle(.secondary)
-                    Button("Re-transcribe") { maintenance.startReprocess() }
-                        .disabled(maintenance.job.isRunning || maintenance.reprocessBacklog == 0)
+                    Button("Re-transcribe…") { previewCount = maintenance.reprocessBacklog }
+                        .disabled(maintenance.job.isRunning || maintenance.checking || (maintenance.reprocessBacklog ?? 0) == 0)
                 }
             } label: {
                 Text("Re-transcribe archive")
+            }
+            .settingsAnchor(.reprocess)
+            if !maintenance.checking && (maintenance.indexBacklog == nil || maintenance.reprocessBacklog == nil) {
+                Button("Check Library again") { Task { await maintenance.refreshBacklogs() } }
+                    .disabled(maintenance.job.isRunning)
             }
 
             if maintenance.job.isRunning {
@@ -100,12 +123,26 @@ public struct TranscriptionSettingsView: View {
                     .foregroundStyle(.secondary)
             }
         } header: {
-            Text("Library")
+            Text("Archive maintenance")
         } footer: {
-            Text("Your audio never left this Mac, so a better speech model can be applied to everything you have already recorded — not only to what you record next. Re-transcribing replaces transcript text and rebuilds that recording's search index.")
+            Text(privacyNotice + " Re-transcribing replaces transcript text and updates the search index.")
                 .font(.harcLabel)
                 .foregroundStyle(Color.secondary)
         }
+    }
+
+    private var privacyNotice: String {
+        switch prefs.activeRuntimeRole {
+        case .standalone: "Recordings are processed on this Mac."
+        case .client: "These tools affect On This Mac. New Client recordings also go to your paired Host."
+        case .host: "This Mac processes its Library, including recordings received from paired devices."
+        }
+    }
+
+    private func countText(_ count: Int?, current: String) -> String {
+        if maintenance.checking { return "Checking…" }
+        guard let count else { return "Unavailable" }
+        return count == 0 ? current : "\(count) waiting"
     }
 
     @ViewBuilder
@@ -125,7 +162,7 @@ public struct TranscriptionSettingsView: View {
                 ProgressView(value: total > 0 ? Double(completed) / Double(total) : 0) {
                     Text("Indexing transcripts…").font(.harcCaption)
                 }
-                Text("\(completed) of \(total)")
+                Text("\(completed) of \(total)" + (maintenance.failedIndexCount > 0 ? " · \(maintenance.failedIndexCount) failed" : ""))
                     .font(.harcCaption.monospacedDigit())
                     .foregroundStyle(.secondary)
             case .idle:

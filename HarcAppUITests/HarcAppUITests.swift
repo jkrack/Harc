@@ -148,7 +148,7 @@ final class HarcAppUITests: XCTestCase {
         XCTAssertTrue(find.isEnabled)
         find.click()
         let receipt = app.staticTexts["projectMention.feedback"]
-        let produced = NSPredicate(format: "value CONTAINS %@", "1 new suggestions;")
+        let produced = NSPredicate(format: "value CONTAINS %@", "New suggestion for ")
         XCTAssertEqual(XCTWaiter.wait(
             for: [XCTNSPredicateExpectation(predicate: produced, object: receipt)], timeout: 15
         ), .completed)
@@ -174,14 +174,14 @@ final class HarcAppUITests: XCTestCase {
         search.typeText("unrelated-no-match")
         XCTAssertTrue(app.staticTexts["No results"].waitForExistence(timeout: 15))
         entry.click()
-        let yes = app.buttons["Yes, assign UI Test Customer Renewal to Customer renewal"]
+        let yes = app.buttons["Accept link from UI Test Customer Renewal to Customer renewal"]
         XCTAssertTrue(yes.waitForExistence(timeout: 15), app.debugDescription)
         let shot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
         shot.name = "project-connections-\(appearance)"
         shot.lifetime = .keepAlways
         add(shot)
         yes.click()
-        XCTAssertTrue(app.staticTexts["This batch is complete. There may be more connections to review."].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Review complete. You can check for more suggestions."].waitForExistence(timeout: 10))
         let undo = app.buttons["Undo answer for UI Test Customer Renewal, Customer renewal"]
         XCTAssertTrue(undo.waitForExistence(timeout: 10))
         undo.click()
@@ -435,7 +435,7 @@ final class HarcAppUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 60))
         row.click()
         XCTAssertTrue(app.descendants(matching: .any)["harc.player.waveform.ready"].waitForExistence(timeout: 60))
-        app.buttons["Inspector"].click()
+        app.buttons["harc.library.recordingDetails"].click()
         let editor = app.textViews["harc.transcript.editor"]
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         let readable = NSPredicate { _, _ in editor.frame.height >= 180 }
@@ -1009,7 +1009,7 @@ final class HarcAppUITests: XCTestCase {
                 fixtureRecordingIdentifier = recording.identifier
             }
             recording.click()
-            let inspector = app.buttons.containing(NSPredicate(format: "label BEGINSWITH[c] %@", "Inspector")).firstMatch
+            let inspector = app.buttons.containing(NSPredicate(format: "label BEGINSWITH[c] %@", "Recording Details")).firstMatch
             XCTAssertTrue(inspector.waitForExistence(timeout: 4), app.debugDescription)
             inspector.click()
         }
@@ -1069,13 +1069,15 @@ final class HarcAppUITests: XCTestCase {
         recording.click()
 
         let inspector = app.buttons
-            .containing(NSPredicate(format: "label BEGINSWITH[c] %@", "Inspector"))
+            .containing(NSPredicate(format: "label BEGINSWITH[c] %@", "Recording Details"))
             .firstMatch
         XCTAssertTrue(inspector.waitForExistence(timeout: 4), app.debugDescription)
         inspector.click()
 
         XCTAssertTrue(app.staticTexts["Speakers"].waitForExistence(timeout: 6), app.debugDescription)
-        XCTAssertTrue(app.staticTexts["File Details"].waitForExistence(timeout: 6), app.debugDescription)
+        let files = app.disclosureTriangles["harc.recording.files"]
+        XCTAssertTrue(files.waitForExistence(timeout: 6), app.debugDescription)
+        files.click()
         XCTAssertTrue(staticText(containing: "09-00-00.wav").waitForExistence(timeout: 4), app.debugDescription)
     }
 
@@ -1099,6 +1101,7 @@ final class HarcAppUITests: XCTestCase {
         XCTAssertTrue(start.isEnabled)
         start.click()
         XCTAssertTrue(app.staticTexts["Recording"].waitForExistence(timeout: 4), app.debugDescription)
+        XCTAssertFalse(app.windows.firstMatch.buttons.matching(NSPredicate(format: "label == 'Record'")).firstMatch.exists)
         XCTAssertTrue(app.buttons["harc.library.capture.recordButton"].waitForExistence(timeout: 4), app.debugDescription)
 
         app.buttons["harc.library.capture.recordButton"].click()
@@ -1113,7 +1116,7 @@ final class HarcAppUITests: XCTestCase {
         XCTAssertTrue(textView(containing: "renewal risk visible").waitForExistence(timeout: 6), app.debugDescription)
 
         let inspector = app.buttons
-            .containing(NSPredicate(format: "label BEGINSWITH[c] %@", "Inspector"))
+            .containing(NSPredicate(format: "label BEGINSWITH[c] %@", "Recording Details"))
             .firstMatch
         XCTAssertTrue(inspector.waitForExistence(timeout: 4), app.debugDescription)
         inspector.click()

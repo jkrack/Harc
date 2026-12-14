@@ -24,6 +24,7 @@ public struct DictationModesSettingsView: View {
                     Label(mode.name, systemImage: mode.symbolName).tag(mode.id)
                 }
             }
+            .settingsAnchor(.modes)
             .pickerStyle(.menu)
 
             ForEach(modeStore.modes) { mode in
@@ -48,6 +49,18 @@ public struct DictationModesSettingsView: View {
                     Label("Import Mode…", systemImage: "square.and.arrow.down")
                 }
             }
+            Text("Per-app mode rules")
+                .font(.harcLabel.weight(.semibold))
+                .settingsAnchor(.rules)
+            Text("Choose Edit beside a mode to assign apps. When rules overlap, the first matching mode above wins. A mode shortcut takes priority.")
+                .font(.harcCaption)
+                .foregroundStyle(.secondary)
+            ForEach(modeStore.modes.filter { !$0.activationBundleIDs.isEmpty }) { mode in
+                LabeledContent(mode.name, value: mode.activationBundleIDs.joined(separator: ", "))
+            }
+            if let error = modeStore.saveError {
+                Text(error).foregroundStyle(Color.harc(.failure))
+            }
             if let importError {
                 Text(importError)
                     .font(.harcCaption)
@@ -56,7 +69,7 @@ public struct DictationModesSettingsView: View {
         } header: {
             Text("Dictation Modes")
         } footer: {
-            Text("Modes reformat dictated text with the local model before inserting. If the model isn't available, the raw transcript is inserted instead.")
+            Text("Modes can reformat dictation with a local model before insertion or copying. If the model is unavailable, Harc keeps the original words.")
                 .font(.harcLabel)
                 .foregroundStyle(Color.secondary)
         }
@@ -112,12 +125,15 @@ public struct DictationModesSettingsView: View {
     }
 
     private func runExportPanel(for mode: DictationMode) {
+        importError = nil
         let panel = NSSavePanel()
         panel.allowedContentTypes = [Self.harcmodeType]
         panel.nameFieldStringValue = "\(mode.name).\(DictationModeIO.fileExtension)"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        if let data = try? DictationModeIO.exportData(mode) {
-            try? data.write(to: url, options: .atomic)
+        do {
+            try DictationModeIO.exportData(mode).write(to: url, options: .atomic)
+        } catch {
+            importError = "Couldn’t export \(mode.name). \(error.localizedDescription)"
         }
     }
 
@@ -149,12 +165,17 @@ public struct DictationModesSettingsView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            if mode.postProcess == .llm {
+            if mode.id == prefs.activeDictationModeID {
+                Text("Active").font(.harcCaption.weight(.medium)).foregroundStyle(.secondary)
+            }
+            if mode.canEdit {
                 Button("Edit") { editingMode = mode }
                     .buttonStyle(.borderless)
-                if mode.isBuiltIn, mode != DictationMode.builtIn(id: mode.id) {
+                    .accessibilityLabel("Edit \(mode.name)")
+                if mode.canReset {
                     Button("Reset") { modeStore.resetBuiltIn(id: mode.id) }
                         .buttonStyle(.borderless)
+                        .accessibilityLabel("Reset \(mode.name)")
                 }
             }
             Button {
@@ -164,6 +185,7 @@ public struct DictationModesSettingsView: View {
             }
             .buttonStyle(.borderless)
             .help("Export mode as a .harcmode file")
+            .accessibilityLabel("Export \(mode.name)")
             if !mode.isBuiltIn {
                 Button(role: .destructive) {
                     modeStore.delete(id: mode.id)
@@ -171,6 +193,7 @@ public struct DictationModesSettingsView: View {
                     Image(systemName: "trash")
                 }
                 .buttonStyle(.borderless)
+                .accessibilityLabel("Delete \(mode.name)")
             }
         }
     }
@@ -194,6 +217,11 @@ private struct DictationModeEditor: View {
 
     /// Sentinel for "follow the active summarizer" in the model picker.
     private static let followDefaultTag = ""
+    private static let icons: [(symbol: String, label: String)] = [
+        ("sparkles", "Sparkles"), ("wand.and.stars", "Clean up"), ("envelope", "Email"),
+        ("bubble.left", "Message"), ("list.bullet", "List"), ("text.quote", "Quote"),
+        ("pencil", "Edit"), ("questionmark.circle", "Question"), ("mic", "Microphone")
+    ]
     private static let testSample =
         "um so basically we should uh probably move the sync to thursday morning"
 
@@ -202,7 +230,14 @@ private struct DictationModeEditor: View {
             Form {
                 Section {
                     TextField("Name", text: $mode.name)
-                    TextField("SF Symbol", text: $mode.symbolName)
+                    Picker("Icon", selection: $mode.symbolName) {
+                        ForEach(Self.icons, id: \.symbol) { icon in
+                            Label(icon.label, systemImage: icon.symbol).tag(icon.symbol)
+                        }
+                        if !Self.icons.contains(where: { $0.symbol == mode.symbolName }) {
+                            Label("Current icon", systemImage: mode.symbolName).tag(mode.symbolName)
+                        }
+                    }
                     Toggle("Post-process with local model", isOn: postProcessBinding)
                 } header: {
                     Text(isNew ? "New Mode" : "Edit Mode")
@@ -336,7 +371,10 @@ private struct DictationModeEditor: View {
     private var postProcessBinding: Binding<Bool> {
         Binding(
             get: { mode.postProcess == .llm },
-            set: { mode.postProcess = $0 ? .llm : .none }
+            set: { enabled in
+                mode.postProcess = enabled ? .llm : .none
+                if !enabled { mode.delivery = .insertAtCursor }
+            }
         )
     }
 

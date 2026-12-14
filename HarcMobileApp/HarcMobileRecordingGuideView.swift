@@ -6,14 +6,14 @@ struct HarcMobileRecordingGuideView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                Text("Make a short recording to learn the flow. Pairing a Mac is optional for capture.")
+                Text("Start with your iPhone. Pairing a Mac is optional.")
                     .font(.body)
                 step("1. Record", symbol: "mic", text:
                     "On the Record tab, tap the record button and allow microphone access when asked. Speak a few sentences. Harc saves audio on this iPhone as you record.")
                 step("2. Stop and review", symbol: "stop.circle", text:
-                    "Tap Stop. Once the audio is saved, Harc opens the recording so you can play it back. You can find it again in Library.")
+                    "Tap Stop to save. On the Record tab, your recording opens for playback. From another tab, tap Open. Find saved recordings in Library.")
                 step("3. Read and copy", symbol: "doc.on.doc", text:
-                    "Open Transcript to see on-device text when speech recognition is available. Audio stays saved if transcription is still preparing or needs another try. Use Copy for Prompt when text is available; Harc asks before copying it to the clipboard.")
+                    "Open Transcript to see on-device text when speech recognition is available. Audio stays saved if transcription is still preparing or needs another try. Use Copy for Prompt and review which sections will go on the clipboard.")
                 step("Add your Mac later", symbol: "desktopcomputer", text:
                     "Open Setup & Sync to pair your Mac for its Library, summaries and further processing. Saved on this iPhone and saved on your Mac are shown separately. You can keep recording without a Mac connection.")
             }

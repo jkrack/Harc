@@ -4,19 +4,75 @@ import XCTest
 
 @MainActor
 final class HarcMobilePlaybackSessionTests: XCTestCase {
-    func testReactivationRequiresCurrentOwnerAndCannotInterruptCapture() throws {
+    func testReactivationRequiresCurrentOwnerAndCannotInterruptCapture() async throws {
         let fixture = Fixture()
-        let first = try fixture.session.acquire {}
-        try fixture.session.reactivate(first)
+        let first = try await fixture.session.acquire {}
+        try await fixture.session.reactivate(first)
         XCTAssertEqual(fixture.activations, 2)
-        let second = try fixture.session.acquire {}
-        XCTAssertThrowsError(try fixture.session.reactivate(first))
+        let second = try await fixture.session.acquire {}
+        do { try await fixture.session.reactivate(first); XCTFail("Stale player resumed") } catch {}
         XCTAssertEqual(fixture.activations, 3)
         fixture.session.beginCapture()
-        XCTAssertThrowsError(try fixture.session.reactivate(second))
+        do { try await fixture.session.reactivate(second); XCTFail("Stale player resumed") } catch {}
         fixture.session.endCapture()
-        XCTAssertThrowsError(try fixture.session.reactivate(second))
+        do { try await fixture.session.reactivate(second); XCTFail("Stale player resumed") } catch {}
         XCTAssertEqual(fixture.activations, 3)
+    }
+
+    func testCapturePreemptsPlaybackWhileActivationIsSuspended() async {
+        var gate: CheckedContinuation<Void, Never>?
+        var deactivations = 0
+        let session = HarcMobilePlaybackSession(
+            activate: { await withCheckedContinuation { gate = $0 } },
+            deactivate: { deactivations += 1 }
+        )
+        let player = Player()
+        let controller = HarcMobileLocalRecordingAudioController(
+            url: URL(fileURLWithPath: "/synthetic.wav"), session: session, makePlayer: { _ in player }
+        )
+        let task = Task { await controller.playOrPause() }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while gate == nil, ContinuousClock.now < deadline { await Task.yield() }
+        guard let activation = gate else {
+            task.cancel()
+            XCTFail("Playback did not request activation")
+            return
+        }
+        session.beginCapture()
+        XCTAssertEqual(deactivations, 1)
+        activation.resume()
+        await task.value
+        XCTAssertEqual(player.plays, 0)
+        XCTAssertEqual(deactivations, 1)
+        session.endCapture()
+    }
+
+    func testCapturePreemptsWhilePlayerIsPreparing() async throws {
+        let fixture = Fixture()
+        let player = Player()
+        var gate: CheckedContinuation<Void, Never>?
+        let controller = HarcMobileLocalRecordingAudioController(
+            url: URL(fileURLWithPath: "/synthetic.wav"), session: fixture.session,
+            makePlayer: { _ in
+                await withCheckedContinuation { gate = $0 }
+                return player
+            }
+        )
+        let task = Task { await controller.playOrPause() }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while gate == nil, ContinuousClock.now < deadline { await Task.yield() }
+        guard let preparation = gate else {
+            task.cancel()
+            XCTFail("Player preparation did not begin")
+            return
+        }
+        fixture.session.beginCapture()
+        preparation.resume()
+        await task.value
+        XCTAssertEqual(controller.state, .idle)
+        XCTAssertEqual(player.plays, 0)
+        XCTAssertEqual(fixture.deactivations, 1)
+        fixture.session.endCapture()
     }
 
     func testIdleRowDisappearanceCannotReleaseCaptureOrAnotherPlayer() async throws {

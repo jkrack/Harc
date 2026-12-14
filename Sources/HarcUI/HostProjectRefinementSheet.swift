@@ -57,6 +57,10 @@ struct HostProjectRefinementSheet: View {
                         Button("Back to review") { closeMap() }
                             .accessibilityIdentifier("projectMap.back")
                         Spacer()
+                        if let source, mapController.state == .ready {
+                            Button("Open recording") { onOpenRecording(source.canonicalID) }
+                                .accessibilityIdentifier("projectMap.openRecording")
+                        }
                         Button("Refresh selected recording") { openMap() }
                             .accessibilityIdentifier("projectMap.refresh")
                     }.padding(.horizontal, HarcSpacing.lg)

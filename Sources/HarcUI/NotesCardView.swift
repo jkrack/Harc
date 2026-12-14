@@ -39,8 +39,11 @@ struct NotesCardView: View {
                     Label(saveError, systemImage: "exclamationmark.triangle.fill")
                         .font(.harcCaption)
                         .foregroundStyle(Color.harc(.attention))
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                         .help(saveError)
+                    Button("Retry") { flush() }
+                        .controlSize(.small)
+                        .accessibilityLabel("Retry saving notes")
                 } else if dirty {
                     Text("Editing…")
                         .font(.harcCaption)
@@ -105,14 +108,16 @@ struct NotesCardView: View {
         .onChange(of: notes) { _, newValue in
             // External change (agent append, other window). Refresh only if
             // the user hasn't typed past the last loaded state.
-            if !dirty || draft == (lastLoaded ?? "") {
+            if !dirty {
                 draft = newValue ?? ""
                 dirty = false
             }
             lastLoaded = newValue
         }
         .onChange(of: draft) { _, _ in
-            guard draft != (lastLoaded ?? "") else { return }
+            // Reverting before the delay expires must also replace the pending
+            // save. An earlier write may already have reached the database.
+            guard dirty || draft != (lastLoaded ?? "") else { return }
             dirty = true
             scheduleAutosave()
         }

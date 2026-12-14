@@ -15,6 +15,7 @@ import HarcSummarize
 /// features that need one prompt the user via `ModelRequirementView`.
 public struct AIModelsSettingsView: View {
     @EnvironmentObject private var prefs: HarcPreferences
+    @EnvironmentObject private var modes: DictationModeStore
     @EnvironmentObject private var models: ModelManagerStore
 
     @State private var ramGB: Int = Self.physicalRAMGB()
@@ -29,7 +30,15 @@ public struct AIModelsSettingsView: View {
     public var body: some View {
         Group {
             Section {
-                Text("Harc runs all AI work on your Mac. Download only the tiers you need.")
+                if let recommended = recommendation, isActiveSummarizerMissing {
+                    Label("Recommended · \(recommended.displayName)", systemImage: "sparkles")
+                        .font(.harcBody.weight(.medium))
+                    Text("A good fit for this Mac’s memory. Download \(ByteCountFormatter.string(fromByteCount: recommended.totalBytes, countStyle: .file)) for local summaries and writing tools.")
+                        .font(.harcLabel)
+                } else if let active = ModelCatalog.descriptor(for: prefs.activeSummarizerID), !isActiveSummarizerMissing {
+                    LabeledContent("Active model", value: active.displayName)
+                }
+                Text("Audio recording and speech recognition work independently of these optional models.")
                     .font(.harcLabel)
                     .foregroundStyle(Color.secondary)
                 Picker("Performance", selection: $prefs.modelPerformanceMode) {
@@ -37,6 +46,7 @@ public struct AIModelsSettingsView: View {
                         Text(mode.displayName).tag(mode)
                     }
                 }
+                .settingsAnchor(.performance)
                 Text(prefs.modelPerformanceMode.detail)
                     .font(.harcLabel)
                     .foregroundStyle(Color.secondary)
@@ -57,27 +67,25 @@ public struct AIModelsSettingsView: View {
                             .controlSize(.small)
                     }
                 }
-                ForEach(summarizers) { d in
-                    ModelRow(descriptor: d, ramGB: ramGB,
+                ForEach(prioritizedModels) { d in
+                    ModelRow(descriptor: d, ramGB: ramGB, active: d.id == prefs.activeSummarizerID,
                              onDownload: { download(d) },
                              onCancel:  { cancel(d) },
                              onRemove:  { pendingRemoveID = d.id })
                 }
                 activeSummarizerPicker
+                    .settingsAnchor(.activeModel)
                 if installedSummarizerCount >= 2, !extraInstalled.isEmpty {
                     reclaimSpaceCallout
                 }
             } header: {
                 VStack(alignment: .leading, spacing: HarcSpacing.xs) {
                     Text("Summarizer")
-                    Text("Your Mac has \(ramGB) GB RAM")
-                        .font(.harcLabel)
-                        .foregroundStyle(Color.secondary)
-                        .textCase(nil)
+                        .settingsAnchor(.downloads)
                 }
             } footer: {
                 VStack(alignment: .leading, spacing: HarcSpacing.xs) {
-                    Text("Pick one tier. Higher tiers produce better summaries at higher RAM and time cost.")
+                    Text("Larger models may take more time and memory.")
                     Text("Models download over HTTPS from Hugging Face, pinned to an exact version and checksum-verified before install. Downloads are the only time Harc's AI touches the network — inference is fully on-device.")
                 }
                 .font(.harcLabel)
@@ -86,17 +94,19 @@ public struct AIModelsSettingsView: View {
 
             Section {
                 Toggle("Automatically summarize after recording", isOn: $prefs.autoSummarizeEnabled)
+                    .settingsAnchor(.autoSummary)
                     .disabled(isActiveSummarizerMissing)
                 Toggle("Also when on battery", isOn: $prefs.autoSummarizeOnBatteryEnabled)
                     .disabled(!prefs.autoSummarizeEnabled || isActiveSummarizerMissing)
                     .padding(.leading, HarcSpacing.lg)
                 Toggle("Include summary in exports and Copy for Prompt", isOn: $prefs.includeSummaryInPrompt)
+                    .settingsAnchor(.includeSummary)
             } header: {
                 Text("Behavior")
             } footer: {
                 VStack(alignment: .leading, spacing: 2) {
                     if isActiveSummarizerMissing {
-                        Text("The active summarizer isn't installed, so auto-summarize and the Generate button have no effect. Download a tier above to enable them.")
+                        Text("Install a model to enable summaries. You can still record and transcribe.")
                             .foregroundStyle(Color.harc(.failure))
                     }
                     Text("Summarizers are multi-GB resident and use power. The battery toggle is off by default.")
@@ -138,7 +148,7 @@ public struct AIModelsSettingsView: View {
             Button("Cancel", role: .cancel) { pendingRemoveID = nil }
         } message: { id in
             if let d = ModelCatalog.descriptor(for: id) {
-                Text("\(ByteCountFormatter.string(fromByteCount: d.totalBytes, countStyle: .file)) will be freed.")
+                Text(removalNotice(for: d))
             }
         }
         .task {
@@ -160,7 +170,7 @@ public struct AIModelsSettingsView: View {
             Text("Active model")
                 .font(.harcCaption)
                 .foregroundStyle(Color.secondary)
-            Picker("", selection: $prefs.activeSummarizerID) {
+            Picker("Active model", selection: $prefs.activeSummarizerID) {
                 ForEach(summarizers) { d in
                     Text(d.tierDisplayName).tag(d.id)
                         .disabled(!models.state(of: d.id).isInstalled)
@@ -215,10 +225,33 @@ public struct AIModelsSettingsView: View {
     }
 
     private var isActiveSummarizerMissing: Bool {
-        if case .absent = models.state(of: prefs.activeSummarizerID) {
-            return true
+        !models.state(of: prefs.activeSummarizerID).isInstalled
+    }
+
+    private var recommendation: ModelDescriptor? {
+        guard let model = WelcomeSetupModel.suggestedSummarizer(ramGB: ramGB),
+              model.manifestVerified, model.recommendedRAMGB <= ramGB else { return nil }
+        return model
+    }
+
+    private var prioritizedModels: [ModelDescriptor] {
+        let first = isActiveSummarizerMissing ? recommendation?.id : prefs.activeSummarizerID
+        return summarizers.filter { $0.id == first } + summarizers.filter { $0.id != first }
+    }
+
+    private func removalNotice(for model: ModelDescriptor) -> String {
+        var notes = ["Removing \(model.displayName) frees \(ByteCountFormatter.string(fromByteCount: model.totalBytes, countStyle: .file))."]
+        if prefs.activeSummarizerID == model.id {
+            notes.append(installedSummarizerCount > 1
+                ? "Summaries and modes using the default will switch to another installed model."
+                : "New summaries and writing modes using the default will need another download.")
         }
-        return false
+        let pinned = modes.modes.filter { $0.modelID == model.id && $0.postProcess == .llm }.map(\.name)
+        if !pinned.isEmpty {
+            notes.append("Choose another model for \(pinned.joined(separator: ", ")) to keep using these modes.")
+        }
+        notes.append("Your recordings and saved summaries stay in place.")
+        return notes.joined(separator: " ")
     }
 
     // MARK: - Actions
@@ -259,6 +292,7 @@ public struct AIModelsSettingsView: View {
 private struct ModelRow: View {
     let descriptor: ModelDescriptor
     let ramGB: Int
+    let active: Bool
     let onDownload: () -> Void
     let onCancel: () -> Void
     let onRemove: () -> Void
@@ -274,24 +308,29 @@ private struct ModelRow: View {
                         .fontWeight(.medium)
                     statusChip
                 }
-                Text(descriptor.summary)
-                    .font(.harcLabel)
-                    .foregroundStyle(Color.secondary)
-                // Provenance: link to the exact pinned revision so anyone can
-                // inspect precisely what will be downloaded.
-                Link(destination: descriptor.sourceURL) {
-                    HStack(spacing: 3) {
-                        Text(descriptor.repoID)
-                        Image(systemName: "arrow.up.forward.square")
+                DisclosureGroup("Details") {
+                    Text("This Mac has \(ramGB) GB memory. Recommended memory is \(descriptor.recommendedRAMGB) GB.")
+                        .font(.harcCaption)
+                    Text(descriptor.summary)
+                        .font(.harcLabel)
+                        .foregroundStyle(Color.secondary)
+                    // Provenance: link to the exact pinned revision so anyone can
+                    // inspect precisely what will be downloaded.
+                    Link(destination: descriptor.sourceURL) {
+                        HStack(spacing: HarcSpacing.xs) {
+                            Text(descriptor.repoID)
+                            Image(systemName: "arrow.up.forward.square")
+                        }
+                        .font(.harcMono)
+                        .foregroundStyle(Color.secondary)
                     }
-                    .font(.harcMono)
-                    .foregroundStyle(Color.secondary)
+                    .help("View this model at its pinned version on Hugging Face")
                 }
-                .help("View this model at its pinned version on Hugging Face")
+                .font(.harcCaption)
                 if ramGB < descriptor.recommendedRAMGB {
                     HStack(spacing: HarcSpacing.xs) {
                         Image(systemName: "exclamationmark.triangle.fill")
-                        Text("Your Mac has \(ramGB) GB — \(descriptor.recommendedRAMGB) GB recommended.")
+                        Text(ramGB < descriptor.minRAMGB ? "Needs more memory than this Mac has." : "May run slowly on this Mac.")
                     }
                     .font(.harcCaption)
                     .foregroundStyle(Color.harc(.attention))
@@ -324,7 +363,7 @@ private struct ModelRow: View {
         } else {
             switch state {
             case .installed:
-                chip("Installed · \(sizeText)\(measuredSpeedSuffix)", color: Color.harc(.ready))
+                chip("\(active ? "Active" : "Installed") · \(sizeText)\(measuredSpeedSuffix)", color: Color.harc(.ready))
             case .downloading:
                 chip("Downloading · \(sizeText)", color: Color.accentColor)
             case .verifying:
@@ -332,7 +371,7 @@ private struct ModelRow: View {
             case .failed:
                 chip("Failed", color: Color.harc(.failure))
             case .absent:
-                chip("Not installed · \(sizeText)", color: Color(nsColor: .tertiaryLabelColor))
+                chip("Not installed · \(sizeText)", color: .secondary)
             }
         }
     }

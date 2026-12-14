@@ -4,6 +4,7 @@ import UserNotifications
 public enum MeetingNotification {
     public static let categoryID = "harc.meetingDetected"
     public static let recordActionID = "harc.meetingDetected.record"
+    public static let muteActionID = "harc.meetingDetected.mute"
     public static let dismissActionID = "harc.meetingDetected.dismiss"
     public static let bundleIDUserInfoKey = "bundleID"
     public static let appIDUserInfoKey = "appID"
@@ -15,9 +16,7 @@ public final class MeetingNotificationPresenter {
 
     public init() {}
 
-    /// Register the custom category with its Record / Dismiss actions.
-    /// Safe to call multiple times.
-    public func registerCategory() {
+    public static func category() -> UNNotificationCategory {
         let record = UNNotificationAction(
             identifier: MeetingNotification.recordActionID,
             title: "Record",
@@ -28,13 +27,17 @@ public final class MeetingNotificationPresenter {
             title: "Not now",
             options: []
         )
-        let category = UNNotificationCategory(
+        let mute = UNNotificationAction(
+            identifier: MeetingNotification.muteActionID,
+            title: "Mute this app",
+            options: []
+        )
+        return UNNotificationCategory(
             identifier: MeetingNotification.categoryID,
-            actions: [record, dismiss],
+            actions: [record, dismiss, mute],
             intentIdentifiers: [],
             options: []
         )
-        UNUserNotificationCenter.current().setNotificationCategories([category])
     }
 
     /// Returns current authorization status, requesting if `.notDetermined`.
@@ -60,9 +63,8 @@ public final class MeetingNotificationPresenter {
         guard status == .authorized else { return }
 
         let content = UNMutableNotificationContent()
-        content.title = "Meeting detected"
-        content.subtitle = "\(app.displayName) is now running"
-        content.body = "Start recording this meeting with Harc?"
+        content.title = "\(app.displayName) is running"
+        content.body = "In a meeting? Choose Record to start a recording in Harc."
         content.categoryIdentifier = MeetingNotification.categoryID
         content.threadIdentifier = app.bundleID
         content.userInfo = [

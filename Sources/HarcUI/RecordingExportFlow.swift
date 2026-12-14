@@ -59,6 +59,32 @@ enum RecordingExportOption: String, CaseIterable, Identifiable {
     }
 }
 
+/// Capture the requested row and its text in one value. An open editor only
+/// supplies a draft for its own row. Other rows are loaded off the main actor.
+struct RecordingExportSelection: Identifiable, Sendable {
+    struct Editor: Sendable {
+        let recordingID: Int64
+        let text: String
+    }
+
+    let id = UUID()
+    let recording: Recording
+    let transcript: String
+
+    static func resolve(_ requested: Recording, store: RecordingStore, editor: Editor?) async -> Self? {
+        guard let id = requested.id, let current = try? await store.fetch(id: id),
+              !Task.isCancelled, current.deletedAt == nil, current.canonicalID == requested.canonicalID,
+              current.wavPath == requested.wavPath else { return nil }
+        if let editor, editor.recordingID == id {
+            return Self(recording: current, transcript: editor.text)
+        }
+        let text = await Task.detached(priority: .userInitiated) {
+            TranscriptDocument.load(recording: current).initialText
+        }.value
+        return Self(recording: current, transcript: text)
+    }
+}
+
 struct RecordingExportDraft: Equatable {
     var option: RecordingExportOption
     var includeSummary: Bool
@@ -85,6 +111,7 @@ struct RecordingExportDraft: Equatable {
 
 struct RecordingExportSheet: View {
     let recording: Recording
+    let visibleTranscript: String?
     @Binding var draft: RecordingExportDraft
     let onCancel: () -> Void
     let onExported: () -> Void
@@ -93,22 +120,26 @@ struct RecordingExportSheet: View {
     @State private var isExporting = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: HarcSpacing.lg) {
             header
-            formatPicker
+            ScrollView { formatPicker }
+                .frame(minHeight: 150, idealHeight: 320, maxHeight: 380)
             options
             destinationPreview
+            Text("This copy can go outside Harc’s private Library and any paired Mac. Choose a folder you trust.")
+                .font(.harcCaption)
+                .fixedSize(horizontal: false, vertical: true)
             if let exportError {
                 InlineExportError(message: exportError)
             }
             footer
         }
-        .padding(22)
+        .padding(HarcSpacing.xl)
         .frame(width: 520)
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: HarcSpacing.xs) {
             Text("Export Recording")
                 .font(.harcTitle.weight(.semibold))
             Text(recording.displayTitle)
@@ -130,8 +161,8 @@ struct RecordingExportSheet: View {
                     HStack(alignment: .top, spacing: HarcSpacing.md) {
                         Image(systemName: option.iconName)
                             .frame(width: 20)
-                            .foregroundStyle(draft.option == option ? HarcBrand.live : .secondary)
-                        VStack(alignment: .leading, spacing: 3) {
+                            .foregroundStyle(draft.option == option ? Color.accentColor : .secondary)
+                        VStack(alignment: .leading, spacing: HarcSpacing.xs) {
                             HStack {
                                 Text(option.title)
                                     .font(.harcLabel.weight(.semibold))
@@ -166,7 +197,7 @@ struct RecordingExportSheet: View {
                     .font(.harcCaption)
                     .foregroundStyle(.secondary)
             } else {
-                Text("Cues are segmented from word timings; speaker names label each cue.")
+                Text("Subtitles use the original timed words. Document exports include later corrections.")
                     .font(.harcCaption)
                     .foregroundStyle(.secondary)
             }
@@ -203,7 +234,7 @@ struct RecordingExportSheet: View {
                     ProgressView()
                         .controlSize(.small)
                 } else {
-                    Label("Choose Destination...", systemImage: "square.and.arrow.up")
+                    Label("Choose Destination…", systemImage: "square.and.arrow.up")
                 }
             }
             .keyboardShortcut(.defaultAction)
@@ -246,7 +277,8 @@ struct RecordingExportSheet: View {
                     recording: recording,
                     format: draft.format,
                     to: url,
-                    includeSummary: draft.includeSummary
+                    includeSummary: draft.includeSummary,
+                    visibleTranscript: visibleTranscript
                 )
                 exportError = nil
                 isExporting = false

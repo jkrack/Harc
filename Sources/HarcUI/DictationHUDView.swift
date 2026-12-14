@@ -50,8 +50,11 @@ public struct DictationHUDView: View {
         // bounds instead.
         .frame(width: 360)
         .glassEffect(in: Capsule())
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
         .accessibilityLabel(accessibilityLabel)
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didActivateApplicationNotification)) { _ in
+            if case .listening = state.phase { state.refreshStopAction() }
+        }
     }
 
     /// Three states, told by shape and motion rather than hue: the shared
@@ -200,15 +203,14 @@ public struct DictationHUDView: View {
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
-        .help(state.sessionModeOverride == nil
-              ? "Dictation mode"
-              : "This dictation uses \(chipMode.name); the menu changes the default mode")
+        .accessibilityLabel("Current mode \(chipMode.name). Change the default for next time.")
+        .help("This dictation uses \(chipMode.name). The menu changes the default mode.")
     }
 
     /// The mode the chip displays — the session override when one is in
     /// effect, the persisted active mode otherwise.
     private var chipMode: DictationMode {
-        state.sessionModeOverride ?? modeStore.activeMode
+        state.effectiveMode ?? state.sessionModeOverride ?? modeStore.activeMode
     }
 
     /// Mode name plus its shortcut when one is recorded — SuperWhisper shows
@@ -270,6 +272,7 @@ public struct DictationHUDView: View {
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
+                    .accessibilityLabel("Cancel dictation")
                     .help("Cancel dictation")
                 }
                 Button(action: onStop) {
@@ -277,7 +280,8 @@ public struct DictationHUDView: View {
                         .foregroundStyle(HarcBrand.live)
                 }
                 .buttonStyle(.plain)
-                .help("Stop and insert")
+                .accessibilityLabel(state.stopAction)
+                .help(state.stopAction)
             }
         case .requestingMic, .loadingModel, .loadingTransformModel, .transcribing,
              .transforming, .inserting:
@@ -304,6 +308,7 @@ public struct DictationHUDView: View {
                     .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss")
             .help("Dismiss")
         case .idle:
             EmptyView()
@@ -335,6 +340,6 @@ public struct DictationHUDView: View {
     }
 
     private var accessibilityLabel: String {
-        "Dictation: \(statusText), mode \(modeStore.activeMode.name)"
+        "Dictation. \(statusText), mode \(chipMode.name)"
     }
 }

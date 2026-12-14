@@ -25,6 +25,21 @@ struct SpeakerReviewPresentationTests {
         #expect(SpeakerReviewPresentation.statusText(nil) == "Confirmation unknown")
     }
 
+    @Test("Speaker samples avoid other voices and unassessed or overlapping turns")
+    func sampleRange() throws {
+        let timeline = [
+            SpeakerSegment(speaker: 0, startMs: 0, endMs: 1_500),
+            SpeakerSegment(speaker: 0, startMs: 2_000, endMs: 3_500),
+            SpeakerSegment(speaker: 1, startMs: 3_000, endMs: 3_200),
+            SpeakerSegment(speaker: 0, startMs: 4_000, endMs: 12_000)
+        ]
+        let overlaps = try [SpeechOverlapRange(startMs: 50, endMs: 100)]
+        #expect(SpeakerReviewPresentation.sampleRange(speaker: 0, timeline: timeline, overlaps: overlaps) == 4_000..<9_000)
+        #expect(SpeakerReviewPresentation.sampleRange(speaker: 0, timeline: timeline, overlaps: nil) == nil)
+        #expect(SpeakerReviewPresentation.sampleRange(speaker: 1, timeline: timeline, overlaps: []) == nil)
+        #expect(SpeakerReviewPresentation.sampleRange(speaker: 0, timeline: timeline, overlaps: []) == 0..<1_500)
+    }
+
     @Test func evidenceIsSimilarityNotConfidence() {
         #expect(SpeakerReviewPresentation.similarityText(0.82) == "Voice similarity: 0.82")
         for score in [Double.nan, .infinity, -.infinity, 1.01, -1.01] {

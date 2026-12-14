@@ -34,6 +34,11 @@ final class HarcMobilePairingCoordinator {
         let presentation: HarcPairingClaimPresentation
     }
 
+    struct Window: Identifiable, Equatable {
+        let id = UUID()
+    }
+
+    private(set) var window: Window?
     private(set) var state: State
 
     private let identity: InstallationSigningIdentity
@@ -74,8 +79,8 @@ final class HarcMobilePairingCoordinator {
         return host
     }
 
-    func begin(scannedURI: String) async {
-        guard attempt == nil else { return }
+    func begin(scannedURI: String, in window: Window) async {
+        guard self.window == window, attempt == nil, state != .connecting else { return }
         operationGeneration &+= 1
         let generation = operationGeneration
         state = .connecting
@@ -207,8 +212,8 @@ final class HarcMobilePairingCoordinator {
         }
     }
 
-    func confirmWordsMatch() async {
-        guard let attempt, confirmingAttemptID == nil else { return }
+    func confirmWordsMatch(in window: Window) async {
+        guard self.window == window, let attempt, confirmingAttemptID == nil else { return }
         let attemptID = attempt.id
         let generation = operationGeneration
         confirmingAttemptID = attemptID
@@ -298,6 +303,11 @@ final class HarcMobilePairingCoordinator {
                         await active.connection.shutdownImmediately()
                         return
                     }
+                    // A reply can arrive after expiry or suspension.
+                    guard UIApplication.shared.applicationState != .background,
+                          !active.presentation.isExpired(atUnixMilliseconds:
+                            UInt64(Date().timeIntervalSince1970 * 1_000))
+                    else { throw HarcMobilePairingError.ended("expired") }
                     let adoptedRoute = try HarcMobileHostRoute(
                         host: active.route.host,
                         port: active.route.port,
@@ -336,6 +346,7 @@ final class HarcMobilePairingCoordinator {
                         throw error
                     }
                     self.attempt = nil
+                    self.window = nil
                     state = .paired(host: active.presentation.hostDisplayName)
                     onAdopted()
                     try await active.connection.shutdownGracefully()
@@ -510,56 +521,68 @@ final class HarcMobilePairingCoordinator {
         )
     }
 
-    func wordsDoNotMatch() async {
-        guard let attempt else {
-            state = .unpaired
-            return
-        }
+    func wordsDoNotMatch(in window: Window) {
+        guard self.window == window, attempt != nil else { return }
         operationGeneration &+= 1
-        self.attempt = nil
-        await attempt.client.abandonLocalPairingState()
-        await attempt.connection.shutdownImmediately()
-        state = .failed(
-            "Security words did not match. The Host was not adopted. Create a new pairing code."
-        )
+        abandonAttempt()
+        state = .failed("The words did not match. No changes were made. Create a new code on your Mac.")
     }
 
-    func resetFailure() {
-        guard case .failed = state else { return }
+    func resetFailure(in window: Window) {
+        guard self.window == window, case .failed = state else { return }
         operationGeneration &+= 1
-        state = .unpaired
+        restorePersistedPairingPresentation()
     }
 
-    func scannerFailed(_ message: String) {
-        guard attempt == nil else { return }
+    func scannerFailed(_ message: String, in window: Window) {
+        guard self.window == window, attempt == nil, state != .connecting else { return }
         state = .failed(message)
     }
 
     func beginReplacement() {
-        guard attempt == nil else { return }
-        // The existing adoption remains active until a new foreground pairing
-        // succeeds. The scanner sheet owns this transient presentation, so a
-        // cancellation cannot make a healthy pairing appear lost.
+        guard window == nil else { return }
+        window = Window()
     }
 
-    func pairingScannerCancelled() {
-        guard attempt == nil else { return }
+    /// Fence callbacks synchronously, including scanner callbacks waiting to
+    /// start on the main actor. Cleanup only ever owns the retired connection.
+    func cancelPairing(_ window: Window?) {
+        guard let window, window == self.window else { return }
+        operationGeneration &+= 1
+        self.window = nil
+        abandonAttempt()
         restorePersistedPairingPresentation()
+    }
+
+    private func abandonAttempt() {
+        confirmingAttemptID = nil
+        guard let retired = attempt else { return }
+        attempt = nil
+        Task {
+            await retired.client.abandonLocalPairingState()
+            await retired.connection.shutdownImmediately()
+        }
     }
 
     /// Local trust retirement never deletes protected captures or durable
     /// transfer state. Host-side revocation remains a separate authoritative
     /// action, as stated in the confirmation UI.
-    func forgetActiveHost() {
-        guard attempt == nil else { return }
+    func forgetActiveHost() -> String? {
+        guard window == nil, attempt == nil else { return "Finish or cancel pairing first." }
         operationGeneration &+= 1
         do {
             _ = try store.forgetActiveHost()
-            try HarcMobileHostRouteStore.removeIfPresent(at: routeURL)
-            state = .unpaired
-            onAdopted()
         } catch {
-            state = .failed(error.localizedDescription)
+            return "Couldn’t forget this Mac. Unlock your iPhone and try again. Recordings remain here."
+        }
+        // Even when route cleanup fails, reflect the revoked adoption immediately.
+        state = .unpaired
+        defer { onAdopted() }
+        do {
+            try HarcMobileHostRouteStore.removeIfPresent(at: routeURL)
+            return nil
+        } catch {
+            return "Pairing removed. Harc couldn’t clear the saved connection address. Your recordings remain here."
         }
     }
 

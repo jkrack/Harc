@@ -57,7 +57,7 @@ struct HarcMobileReviewSampleView: View {
                     systemImage: "checkmark.shield"
                 )
                 Text(
-                    "This review path works without a Host, contains no user data, and never enters Harc's Library cache or transfer outbox."
+                    "This sample works offline. It contains no personal data. It stays separate from your Library and is never sent to a Mac."
                 )
                 .foregroundStyle(.primary)
                 NavigationLink("Privacy & Data") {
@@ -96,7 +96,7 @@ struct HarcMobileReviewSampleView: View {
             Section("Status") {
                 accessibleLabeledContent("Processing", value: "Ready")
                 accessibleLabeledContent(
-                    "Canonical audio",
+                    "Sample audio",
                     value: "Bundled sample"
                 )
                 accessibleLabeledContent(
@@ -174,6 +174,9 @@ enum HarcMobilePrivacyCopy {
 struct HarcMobilePrivacyView: View {
     var body: some View {
         List {
+            Section("Where are my recordings?") {
+                Text("Recordings are saved on this iPhone first. If you pair a Mac, Harc can send a copy to that Mac. Use Export to share a recording with another app.")
+            }
             Section("Harc's privacy model") {
                 Text(HarcMobilePrivacyCopy.summary)
             }
@@ -218,34 +221,45 @@ final class HarcMobileReviewSampleAudioController: NSObject {
     private(set) var state: State = .idle
     private var player: AVAudioPlayer?
     private var sessionOwner: UUID?
+    private var playbackGeneration: UInt64 = 0
+    private var isStarting = false
 
     func playOrStop() async {
+        guard !isStarting else { return }
         if player?.isPlaying == true {
             stop()
             return
         }
+        isStarting = true
+        defer { isStarting = false }
+        let generation = playbackGeneration
         do {
-            sessionOwner = try HarcMobilePlaybackSession.shared.acquire {
+            sessionOwner = try await HarcMobilePlaybackSession.shared.acquire(
+                isCurrent: { generation == self.playbackGeneration }
+            ) {
                 [weak self] in self?.stop()
             }
-            let player = try AVAudioPlayer(
-                data: HarcMobileReviewSampleAudio.makeWAV()
-            )
+            let player = try await HarcMobilePlaybackSession.preparePlayer {
+                try AVAudioPlayer(data: HarcMobileReviewSampleAudio.makeWAV())
+            }
+            guard generation == playbackGeneration else { return }
+            try Task.checkCancellation()
             player.delegate = self
             self.player = player
-            player.prepareToPlay()
             guard player.play() else {
                 throw HarcMobileReviewSampleAudioError.startFailed
             }
             self.player = player
             state = .playing
         } catch {
+            guard generation == playbackGeneration else { return }
             stop()
             state = .failed(error.localizedDescription)
         }
     }
 
     func stop() {
+        playbackGeneration &+= 1
         player?.stop()
         player = nil
         state = .idle

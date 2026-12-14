@@ -15,9 +15,9 @@ struct TideLibrarySearchField: NSViewRepresentable {
         field.isEditable = true
         field.isSelectable = true
         field.cell?.usesSingleLineMode = true
-        field.placeholderString = "Search meetings and transcripts"
+        field.placeholderString = "Search all dates"
         field.setAccessibilityIdentifier("harc.library.search")
-        field.setAccessibilityLabel("Search meetings and transcripts")
+        field.setAccessibilityLabel("Search meetings and transcripts across all dates")
         // Native bezels use wallpaper-tinted material even in an opaque window.
         // Keep native cell tracking for the search and clear buttons.
         field.isBezeled = true
@@ -71,7 +71,7 @@ struct TideLibrarySearchField: NSViewRepresentable {
             parent.text = sender.stringValue
         }
 
-        @objc func searchChanged(_ sender: NSSearchField) {
+        @MainActor @objc func searchChanged(_ sender: NSSearchField) {
             parent.text = sender.stringValue
         }
     }

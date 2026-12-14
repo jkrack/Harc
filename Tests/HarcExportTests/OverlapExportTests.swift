@@ -61,6 +61,38 @@ struct OverlapExportTests {
         }
     }
 
+    @Test("Corrections reach documents and prompts without changing word-timed subtitles")
+    func correctedDocumentsKeepOriginalTiming() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let sidecar = directory.appendingPathComponent("audio.json")
+        let wav = directory.appendingPathComponent("audio.wav")
+        var transcript = SessionTranscript(startedAt: Date(), endedAt: Date(), audioPath: wav.path,
+            joinedText: "Original", words: [.init(text: "Original", startMs: 0, endMs: 500)],
+            speakers: [.init(speaker: 0, startMs: 0, endMs: 500)], chunks: [])
+        transcript.manualEditAt = .now
+        transcript.overlapRanges = [try SpeechOverlapRange(startMs: 0, endMs: 500)]
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .secondsSince1970
+        try encoder.encode(transcript).write(to: sidecar)
+        let rec = Recording(wavPath: wav.path, jsonPath: sidecar.path, startedAt: .now,
+                            transcriptText: "Saved correction")
+        for rendered in [ExportService.promptString(for: rec), ExportService.markdownString(for: rec)] {
+            #expect(rendered.contains("Saved correction"))
+            #expect(rendered.contains("Overlapping voices detected"))
+            #expect(!rendered.contains("Original"))
+        }
+        let prompt = ExportService.promptString(for: rec, visibleTranscript: "Draft correction")
+        #expect(prompt.contains("Draft correction"))
+        #expect(!prompt.contains("Saved correction"))
+        let subtitle = directory.appendingPathComponent("export.srt")
+        try ExportService.write(recording: rec, format: .srt, to: subtitle, visibleTranscript: "Draft correction")
+        let srt = try String(contentsOf: subtitle, encoding: .utf8)
+        #expect(srt.contains("Original"))
+        #expect(!srt.contains("correction"))
+    }
+
     @Test func simultaneousFailureAndOverlapNoticesRemainReadable() throws {
         let failed = UntranscribedAudioMarker.text(startMs: 1000, endMs: 1500)
         let cues = SubtitleExporter.makeCues(words: [], speakers: [],

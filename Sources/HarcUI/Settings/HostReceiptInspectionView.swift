@@ -4,9 +4,11 @@ import SwiftUI
 public struct HostReceiptInspectionView: View {
     @ObservedObject private var bridge: HarcAppBridge
     @State private var isExpanded: Bool
+    private let reveal: Bool
 
     public init(bridge: HarcAppBridge, initiallyExpanded: Bool = false) {
         self.bridge = bridge
+        self.reveal = initiallyExpanded
         _isExpanded = State(initialValue: initiallyExpanded)
     }
 
@@ -50,5 +52,8 @@ public struct HostReceiptInspectionView: View {
             .padding(.vertical, HarcSpacing.sm)
         }
         .accessibilityIdentifier("harc.host.receipt-inspection")
+        .onChange(of: reveal) { _, requested in
+            if requested { isExpanded = true }
+        }
     }
 }

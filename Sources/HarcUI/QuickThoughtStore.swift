@@ -92,16 +92,41 @@ public final class QuickThoughtStore: ObservableObject {
         if hasUnsavedChanges { throw QuickThoughtDeliveryError.saveFailed }
     }
 
+    /// Commit the new list before dropping the draft from memory. A failed
+    /// delete keeps the exact item visible so the user can retry it.
+    @discardableResult
+    func remove(_ thought: QuickThought) -> Bool {
+        guard loadError == nil, let index = thoughts.firstIndex(of: thought) else { return false }
+        var remaining = thoughts
+        remaining.remove(at: index)
+        do {
+            try write(remaining)
+            autosaveTask?.cancel()
+            autosaveTask = nil
+            thoughts = remaining
+            hasUnsavedChanges = false
+            saveError = nil
+            return true
+        } catch {
+            saveError = "Couldn’t delete this thought. \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    private func write(_ items: [QuickThought]) throws {
+        let data = try JSONEncoder().encode(items.filter(\.hasContent))
+        try FileManager.default.createDirectory(
+            at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try data.write(to: fileURL, options: .atomic)
+    }
+
     public func flush() {
         autosaveTask?.cancel()
         autosaveTask = nil
         guard loadError == nil, hasUnsavedChanges else { return }
         do {
-            let data = try JSONEncoder().encode(thoughts.filter(\.hasContent))
-            try FileManager.default.createDirectory(
-                at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true
-            )
-            try data.write(to: fileURL, options: .atomic)
+            try write(thoughts)
             hasUnsavedChanges = false
             saveError = nil
         } catch {

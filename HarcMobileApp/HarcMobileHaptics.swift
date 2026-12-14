@@ -31,7 +31,7 @@ enum HarcMobileHaptics {
         guard old != new else { return nil }
         switch new {
         case .saved: return .recordingSaved
-        case .storageExhausted, .failed: return .failed
+        case .storageExhausted, .microphoneDenied, .failed: return .failed
         default: return nil
         }
     }

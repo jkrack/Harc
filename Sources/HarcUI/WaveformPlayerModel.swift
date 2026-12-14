@@ -44,6 +44,10 @@ public final class WaveformPlayerModel: ObservableObject {
         self.makePlayer = makePlayer
     }
 
+    func isReady(for url: URL) -> Bool {
+        audioState == .ready && loadedURL == url
+    }
+
     func load(url: URL) async {
         guard !Task.isCancelled else { return }
         guard loadedURL != url || audioState != .ready else { return }

@@ -14,6 +14,7 @@ struct SessionDetailView: View {
     let onDissolve: (Session) -> Void
 
     @State private var session: Session?
+    @State private var loading = true
     @State private var members: [Recording] = []
     @State private var titleDraft = ""
     /// The title as last loaded from the DB — lets a fresh emission refresh
@@ -24,7 +25,9 @@ struct SessionDetailView: View {
 
     var body: some View {
         Group {
-            if let session {
+            if loading {
+                ProgressView("Loading session…")
+            } else if let session {
                 content(session: session)
             } else {
                 ContentUnavailableView(
@@ -194,14 +197,18 @@ struct SessionDetailView: View {
     /// renames, summary landings, and member edits alike.
     private func observe() async {
         for await overviews in store.observeSessionOverviews() {
+            guard !Task.isCancelled else { return }
             guard let overview = overviews.first(where: { $0.id == sessionID }) else {
                 session = nil
                 members = []
+                loading = false
                 return
             }
             let fetched = (try? await store.recordings(inSession: sessionID)) ?? []
+            guard !Task.isCancelled else { return }
             session = overview.session
             members = fetched
+            loading = false
             let loaded = overview.session.title ?? ""
             if titleDraft == (lastLoadedTitle ?? "") {
                 titleDraft = loaded

@@ -89,7 +89,7 @@ public struct QuickCaptureView: View {
                 symbol: "mic.fill",
                 title: "Microphone",
                 subtitle: bridge.selectedMicrophoneAvailable
-                    ? "Primary input for recording, dictation, and pre-roll"
+                    ? "\(bridge.selectedMicrophoneName) · Used for recording and dictation"
                     : "\(bridge.selectedMicrophoneName) is disconnected"
             ) {
                 MicrophonePickerControl(bridge: bridge)
@@ -97,10 +97,10 @@ public struct QuickCaptureView: View {
             }
             row(
                 symbol: "macwindow",
-                title: "System audio — the other side of the call",
-                subtitle: nil
+                title: "Include system audio",
+                subtitle: "Applies to future recordings, even if you cancel here."
             ) {
-                Toggle("", isOn: $prefs.systemAudioEnabled)
+                Toggle("Include system audio for future recordings", isOn: $prefs.systemAudioEnabled)
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .controlSize(.small)
@@ -109,9 +109,9 @@ public struct QuickCaptureView: View {
                 row(
                     symbol: "clock",
                     title: "Include the last \(bankedText)",
-                    subtitle: "Banked in memory · nothing written until you start"
+                    subtitle: "This recording only · Held in memory until you start"
                 ) {
-                    Toggle("", isOn: $includePreRoll)
+                    Toggle("Include the last \(bankedText) in this recording", isOn: $includePreRoll)
                         .labelsHidden()
                         .toggleStyle(.switch)
                         .controlSize(.small)
@@ -151,7 +151,7 @@ public struct QuickCaptureView: View {
 
     private var footer: some View {
         HStack(spacing: 12) {
-            Text("Saved safely on this Mac first")
+            Text(prefs.activeRuntimeRole == .client ? "Saved here first, then sent to your paired Mac" : "Saved on this Mac")
                 .font(.harcCaption)
                 .foregroundStyle(.secondary)
             Spacer()
@@ -168,7 +168,7 @@ public struct QuickCaptureView: View {
                 .foregroundStyle(.white)
                 .padding(.horizontal, 18)
                 .frame(height: 34)
-                .background(HarcBrand.live, in: RoundedRectangle(cornerRadius: 8))
+                .background(HarcBrand.captureAction, in: RoundedRectangle(cornerRadius: 8))
             }
             .buttonStyle(.plain)
             .keyboardShortcut(.defaultAction)

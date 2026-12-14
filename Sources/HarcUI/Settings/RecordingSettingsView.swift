@@ -17,6 +17,24 @@ public struct RecordingSettingsView: View {
         Group {
             Section {
                 LabeledContent {
+                    Text(bridge.selectedMicrophoneName)
+                        .foregroundStyle(.secondary)
+                    MicrophonePickerControl(bridge: bridge)
+                } label: {
+                    Label("Primary microphone", systemImage: "mic")
+                }
+                .settingsAnchor(.microphone)
+                Toggle("Capture system audio", isOn: $prefs.systemAudioEnabled)
+                    .settingsAnchor(.systemAudio)
+            } header: {
+                Text("Audio inputs")
+            } footer: {
+                Text("System audio captures the other side of a call. If your selected microphone disconnects, choose a new input before recording.")
+                    .font(.harcLabel)
+                    .foregroundStyle(.secondary)
+            }
+            Section {
+                LabeledContent {
                     HStack {
                         Text(prefs.destinationPath)
                             .foregroundStyle(.secondary)
@@ -28,15 +46,29 @@ public struct RecordingSettingsView: View {
                 } label: {
                     Label("Folder", systemImage: "folder")
                 }
+                .settingsAnchor(.destination)
                 if destinationMissing {
                     destinationMissingWarning
                 }
             } header: {
                 Text("Destination folder")
             } footer: {
-                Text("Recordings are written here as YYYY/YYYY-MM-DD/HH-mm-ss.{wav,md,json}.")
+                Text("Find audio and transcripts in folders organized by year and date.")
                     .font(.harcLabel)
                     .foregroundStyle(Color.secondary)
+            }
+
+            Section {
+                KeyboardShortcuts.Recorder("Toggle recording:", name: .toggleRecording)
+                    .settingsAnchor(.recordHotkey)
+                KeyboardShortcuts.Recorder("Quick Capture:", name: .quickCapture)
+                    .settingsAnchor(.quickCapture)
+            } header: {
+                Text("Global shortcuts")
+            } footer: {
+                Text("Toggle recording starts immediately. Quick Capture lets you name the recording and check the microphone first.")
+                    .font(.harcLabel)
+                    .foregroundStyle(.secondary)
             }
 
             preRollSection
@@ -45,6 +77,7 @@ public struct RecordingSettingsView: View {
 
             Section {
                 Toggle("Auto-paste on stop", isOn: $prefs.autoPasteEnabled)
+                    .settingsAnchor(.autoPaste)
                     .tint(Color.accentColor)
 
                 if prefs.autoPasteEnabled && !bridge.accessibilityReady {
@@ -91,25 +124,8 @@ public struct RecordingSettingsView: View {
             }
 
             Section {
-                KeyboardShortcuts.Recorder("Toggle recording:", name: .toggleRecording)
-                KeyboardShortcuts.Recorder("Quick Capture:", name: .quickCapture)
-                LabeledContent {
-                    MicrophonePickerControl(bridge: bridge)
-                        .frame(maxWidth: 320)
-                } label: {
-                    Label("Primary microphone", systemImage: "mic")
-                }
-                Toggle("Capture system audio", isOn: $prefs.systemAudioEnabled)
-            } header: {
-                Text("Global hotkey")
-            } footer: {
-                Text("Toggle recording starts instantly with the selected primary microphone. Quick Capture exposes the same selector before capture. An explicitly selected microphone never silently falls back when it is disconnected. System audio records the other side of the call via ScreenCaptureKit.")
-                    .font(.harcLabel)
-                    .foregroundStyle(Color.secondary)
-            }
-
-            Section {
                 Toggle("Enable meeting detection", isOn: $prefs.meetingDetectionEnabled)
+                    .settingsAnchor(.meetings)
                     .tint(Color.accentColor)
             } header: {
                 Text("Meeting detection")
@@ -155,6 +171,7 @@ public struct RecordingSettingsView: View {
     private var preRollSection: some View {
         Section {
             Toggle("Capture before you press record", isOn: $prefs.preRollEnabled)
+                .settingsAnchor(.preRoll)
                 .tint(Color.accentColor)
 
             if prefs.preRollEnabled {
@@ -201,6 +218,7 @@ public struct RecordingSettingsView: View {
     private var autoStopSection: some View {
         Section {
             Toggle("Auto-stop when silent", isOn: $prefs.autoStopEnabled)
+                .settingsAnchor(.silence)
                 .tint(Color.accentColor)
 
             if prefs.autoStopEnabled {
@@ -220,6 +238,7 @@ public struct RecordingSettingsView: View {
             }
 
             Toggle("Hard duration cap", isOn: $prefs.hardCapEnabled)
+                .settingsAnchor(.hardCap)
                 .tint(Color.accentColor)
 
             if prefs.hardCapEnabled {
@@ -235,13 +254,14 @@ public struct RecordingSettingsView: View {
             }
 
             Toggle("Post-stop notification", isOn: $prefs.postStopNotificationEnabled)
+                .settingsAnchor(.postStop)
                 .tint(Color.accentColor)
         } header: {
             Text("Auto-stop")
         } footer: {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Stops recording automatically when both the mic and system audio have been silent. Warns 60 s before stopping so you can keep recording.")
-                Text("The hard cap stops recording regardless of silence. The tray banner always shows after an auto-stop; the macOS notification is additive and respects Do Not Disturb.")
+                Text("The duration limit always stops capture. The optional macOS notification can reveal that you recorded and when the recording stopped, including on a shared screen.")
             }
             .font(.harcLabel)
             .foregroundStyle(Color.secondary)
@@ -273,7 +293,7 @@ public struct RecordingSettingsView: View {
                 }
             }
             Spacer()
-            Toggle("", isOn: prefs.meetingAppBinding(for: app))
+            Toggle("Detect meetings in \(app.displayName)", isOn: prefs.meetingAppBinding(for: app))
                 .labelsHidden()
                 .tint(Color.accentColor)
         }

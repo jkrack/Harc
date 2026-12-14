@@ -30,6 +30,7 @@ struct DictationDeepLinkConfirmView: View {
                     .font(.harcCaption.weight(.semibold))
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss dictation request")
             .help("Dismiss")
         }
         .padding(.horizontal, HarcSpacing.lg)
@@ -45,6 +46,10 @@ struct DictationDeepLinkConfirmView: View {
     }
 
     private var detail: String {
-        "Requested by \(request.requesterName ?? "another app") via link"
+        let requester = request.requesterName ?? "another app"
+        if request.requesterBundleID == nil {
+            return "Requested by \(requester). Text will be copied to your clipboard."
+        }
+        return "Requested by \(requester). Text won’t be pasted into that app."
     }
 }

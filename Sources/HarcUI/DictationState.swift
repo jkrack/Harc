@@ -80,6 +80,24 @@ public final class DictationState: ObservableObject {
     /// a Start/Cancel prompt; the mic never opens on a bare deep link.
     @Published public private(set) var pendingDeepLink: DictationDeepLinkRequest?
 
+    /// A mode menu change affects the next dictation. The current session
+    /// keeps the mode resolved at microphone start, including per-app rules.
+    @Published private(set) var effectiveMode: DictationMode?
+    @Published private(set) var stopAction = "Stop dictation"
+    private var previewStop: (() -> String)?
+
+    func setSessionPresentation(mode: DictationMode, preview: @escaping () -> String) {
+        effectiveMode = mode
+        previewStop = preview
+        refreshStopAction()
+    }
+
+    func refreshStopAction() {
+        guard let previewStop else { return }
+        let next = previewStop()
+        if stopAction != next { stopAction = next }
+    }
+
     public static let levelHistoryCount = 40
 
     public init() {}
@@ -104,6 +122,9 @@ public final class DictationState: ObservableObject {
             levelHistory = []
             context = .empty
             confirmingCancel = false
+            effectiveMode = nil
+            previewStop = nil
+            stopAction = "Stop dictation"
             sessionModeOverride = nil
             sessionModeViaRule = false
             livePartialText = nil
@@ -111,8 +132,9 @@ public final class DictationState: ObservableObject {
             notice = nil
             confirmingCancel = false
             livePartialText = nil
-        case .listening, .loadingModel, .loadingTransformModel, .transcribing,
-             .transforming, .inserting:
+        case .listening:
+            refreshStopAction()
+        case .loadingModel, .loadingTransformModel, .transcribing, .transforming, .inserting:
             break
         }
     }
@@ -192,6 +214,8 @@ public enum DictationTriggerRouter {
 /// real pasteboard / Accessibility APIs.
 @MainActor
 public protocol DictationPasting {
+    /// A preflight only. Never request access merely to present the HUD.
+    var canInsert: Bool { get }
     func frontmostBundleID() -> String?
     /// Localized name of the frontmost app, for dictation history. Read at
     /// the same moment as `frontmostBundleID()`.
@@ -204,6 +228,7 @@ public protocol DictationPasting {
 }
 
 public extension DictationPasting {
+    var canInsert: Bool { true }
     func frontmostAppName() -> String? { nil }
 }
 
@@ -216,6 +241,7 @@ public struct SystemDictationPaster: DictationPasting {
         self.restoreClipboard = restoreClipboard
     }
 
+    public var canInsert: Bool { RecordingPermissionService.accessibility.isGranted }
     public func frontmostBundleID() -> String? { FrontmostAppPaster.frontmostBundleID() }
     public func frontmostAppName() -> String? {
         NSWorkspace.shared.frontmostApplication?.localizedName

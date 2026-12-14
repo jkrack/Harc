@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// What a status color is allowed to mean.
@@ -24,11 +25,32 @@ public enum HarcStatusIntent {
 public extension Color {
     static func harc(_ intent: HarcStatusIntent) -> Color {
         switch intent {
-        case .ready: return .green
+        case .ready: return .harcReady
         case .working: return .accentColor
-        case .attention: return .orange
-        case .failure: return .red
+        case .attention: return .harcAttention
+        case .failure: return .harcFailure
         case .live: return HarcBrand.live
         }
+    }
+}
+
+private extension Color {
+    // These intents also appear in small text on standard window surfaces.
+    // Resolve against each window’s own appearance, including Increase Contrast.
+    static let harcReady = statusInk(light: 0x12603C, dark: 0x6AE4A1)
+    static let harcAttention = statusInk(light: 0x824100, dark: 0xFFC06A)
+    static let harcFailure = statusInk(light: 0xA3262B, dark: 0xFF9494)
+
+    static func statusInk(light: UInt32, dark: UInt32) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let rgb = isDark ? dark : light
+            return NSColor(
+                srgbRed: CGFloat(rgb >> 16) / 255,
+                green: CGFloat((rgb >> 8) & 255) / 255,
+                blue: CGFloat(rgb & 255) / 255,
+                alpha: 1
+            )
+        })
     }
 }

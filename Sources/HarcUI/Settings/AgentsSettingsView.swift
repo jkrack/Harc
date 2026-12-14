@@ -21,7 +21,7 @@ public struct AgentsSettingsView: View {
     public var body: some View {
         Section {
             VStack(alignment: .leading, spacing: HarcSpacing.sm) {
-                Text("Harc ships a small MCP server so AI agents you run can search your transcripts and enrich your notes. It talks directly to the library on this Mac and works while Harc is closed. It opens no network connections and holds no API keys — the agent brings its own model and account, at your choosing.")
+                Text("The local MCP connector lets tools you choose work with your Library. Keep Harc running for a Host Library. A Standalone Library can also be used while Harc is closed.")
                     .font(.harcLabel)
                     .foregroundStyle(Color.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -32,11 +32,45 @@ public struct AgentsSettingsView: View {
         }
 
         Section {
+            VStack(alignment: .leading, spacing: HarcSpacing.sm) {
+                capabilityRow(
+                    symbol: "magnifyingglass",
+                    title: "Search and read",
+                    detail: "Hybrid search over transcripts, full recording detail, and recent lists."
+                )
+                capabilityRow(
+                    symbol: "square.and.pencil",
+                    title: "Write back, through the library",
+                    detail: "Titles, tags, speaker names, and summaries — every write goes through the same database the app uses, so the Markdown files regenerate correctly."
+                )
+                capabilityRow(
+                    symbol: "note.text.badge.plus",
+                    title: "Append notes, never rewrite them",
+                    detail: "Agent notes are append-only and stamped with the author and date. What you wrote stays yours."
+                )
+                capabilityRow(
+                    symbol: "lock",
+                    title: "Transcripts are read-only",
+                    detail: "There is no tool that edits a transcript, by design."
+                )
+            }
+            .padding(.vertical, HarcSpacing.xs)
+        } header: {
+            Text("What Agents Can Read and Write")
+                .settingsAnchor(.agentAccess)
+        } footer: {
+            Text("An external agent may send content it reads to its own provider. Check that agent’s privacy settings before connecting. Pairing a Mac is a separate choice.")
+                .font(.harcLabel)
+                .foregroundStyle(Color.secondary)
+        }
+
+        Section {
             // Claude Desktop first — it has no command line, so this is the
             // one host where "here's a terminal command" goes nowhere. Harc
             // writes the entry into Desktop's own config instead.
             VStack(alignment: .leading, spacing: HarcSpacing.sm) {
                 Text("Claude Desktop")
+                    .settingsAnchor(.connectAgent)
                     .font(.harcBody)
                 desktopRow
                 Text("Claude Desktop reads its configuration at launch — restart it after adding, then Harc's tools appear in the search-and-tools menu.")
@@ -96,37 +130,6 @@ public struct AgentsSettingsView: View {
                 .foregroundStyle(Color.secondary)
         }
 
-        Section {
-            VStack(alignment: .leading, spacing: HarcSpacing.sm) {
-                capabilityRow(
-                    symbol: "magnifyingglass",
-                    title: "Search and read",
-                    detail: "Hybrid search over transcripts, full recording detail, and recent lists."
-                )
-                capabilityRow(
-                    symbol: "square.and.pencil",
-                    title: "Write back, through the library",
-                    detail: "Titles, tags, speaker names, and summaries — every write goes through the same database the app uses, so the Markdown files regenerate correctly."
-                )
-                capabilityRow(
-                    symbol: "note.text.badge.plus",
-                    title: "Append notes, never rewrite them",
-                    detail: "Agent notes are append-only and stamped with the author and date. What you wrote stays yours."
-                )
-                capabilityRow(
-                    symbol: "lock",
-                    title: "Transcripts are read-only",
-                    detail: "There is no tool that edits a transcript, by design."
-                )
-            }
-            .padding(.vertical, HarcSpacing.xs)
-        } header: {
-            Text("What Agents Can Read and Write")
-        } footer: {
-            Text("Harc never sends a transcript to an agent automatically. Handing content to a cloud model is your decision in that agent; adopted-Host synchronization is configured separately.")
-                .font(.harcLabel)
-                .foregroundStyle(Color.secondary)
-        }
     }
 
     // MARK: - Claude Desktop
@@ -143,15 +146,15 @@ public struct AgentsSettingsView: View {
                 Button("Add to Claude Desktop") { installIntoDesktop() }
             case .configuredElsewhere:
                 Button("Update Path") { installIntoDesktop() }
-                Text("Connected, but pointing at an older copy of Harc.")
+                Text("Configured for a different copy of Harc. Update the path before using it.")
                     .font(.harcLabel)
                     .foregroundStyle(Color.secondary)
             case .configured:
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(Color.harc(.ready))
                 Text(desktopJustAdded
-                    ? "Added — restart Claude Desktop to pick it up."
-                    : "Connected.")
+                    ? "Configured. Restart Claude Desktop to load it."
+                    : "Configured. Connection not tested.")
                     .font(.harcLabel)
             }
             Spacer(minLength: 0)
@@ -217,20 +220,17 @@ public struct AgentsSettingsView: View {
     }
 
     private var mcpAddCommand: String {
-        "claude mcp add --scope user harc -- \(mcpBinaryPath)"
+        let escaped = mcpBinaryPath.replacingOccurrences(of: "'", with: "'\\''")
+        return "claude mcp add --scope user harc -- '\(escaped)'"
     }
 
     /// A complete `mcpServers` block — valid verbatim as a project
     /// `.mcp.json`, and the same shape every stdio MCP client's config takes.
     private var mcpServersJSON: String {
-        """
-        {
-          "mcpServers": {
-            "harc": {
-              "command": "\(mcpBinaryPath)"
-            }
-          }
-        }
-        """
+        let configuration = ["mcpServers": ["harc": ["command": mcpBinaryPath]]]
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
+        guard let data = try? encoder.encode(configuration) else { return "" }
+        return String(decoding: data, as: UTF8.self)
     }
 }

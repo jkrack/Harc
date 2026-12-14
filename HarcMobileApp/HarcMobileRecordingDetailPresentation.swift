@@ -106,7 +106,7 @@ struct HarcMobileRecordingDetailPresentation: Equatable {
                 message = status.1
             }
         } else {
-            title = "Summary and transcript need your Mac"
+            title = "Summaries need your Mac"
             switch hostHealth {
             case .unpaired:
                 message = "Pair with your Mac in Setup & Sync to send this recording for processing."
@@ -150,128 +150,58 @@ enum HarcMobilePostRecordingDecision {
 
     static func canStartNewRecording(state: HarcMobileCaptureCoordinator.State) -> Bool {
         switch state {
-        case .idle, .saved, .storageExhausted, .failed: true
+        case .idle, .saved, .storageExhausted, .microphoneDenied, .failed: true
         case .requestingPermission, .starting, .recording, .stopping: false
         }
     }
 }
 
-/// Each editor owns the exact revision against which its text was drafted.
-/// Refreshing other recording details must not silently rebase an unsaved edit.
-struct HarcMobileRecordingTextDraft: Equatable, Codable, Sendable {
-    var text: String
-    private(set) var baselineText: String
-    private(set) var baselineSummary: LibraryRecordingSummary?
-    private var queuedText: String?
-    private var queuedServerText: String?
-    private(set) var queuedOperationID: OperationID?
+/// Snapshot the exact copy at confirmation time. A late model or Mac reply
+/// must not silently add more text to a previously reviewed clipboard action.
+struct HarcMobilePromptCopy: Equatable, Sendable {
+    let text: String
+    let sections: String
 
-    init(text: String = "") {
-        self.text = text
-        self.baselineText = text
-        self.baselineSummary = nil
-        self.queuedText = nil
-        self.queuedServerText = nil
-        self.queuedOperationID = nil
-    }
-
-    var isDirty: Bool { text != baselineText }
-    var hasQueuedSubmission: Bool { queuedText != nil }
-    var hasUnsavedChanges: Bool { text != (queuedText ?? baselineText) }
-
-    /// The outbox has durably saved this exact submission, not necessarily the
-    /// newest text if the user continued typing while persistence was in flight.
-    mutating func markQueued(
-        submitted: String,
-        expectedServerText: String? = nil,
-        operationID: OperationID? = nil
-    ) {
-        queuedText = submitted
-        queuedServerText = expectedServerText ?? submitted
-        queuedOperationID = operationID
-    }
-
-    /// Call after receiving Host text. Matching text can first confirm the saved
-    /// baseline; an operation that settled before a later remote edit must only
-    /// release the pending marker, never silently rebase the editor to that edit.
-    mutating func reconcilePendingOperations(_ pending: Set<OperationID>) {
-        guard let queuedOperationID, !pending.contains(queuedOperationID) else { return }
-        queuedText = nil
-        queuedServerText = nil
-        self.queuedOperationID = nil
-    }
-
-    mutating func receive(text: String, summary: LibraryRecordingSummary,
-                          pendingOperations: Set<OperationID>? = nil) {
-        if let queuedOperationID {
-            // Another client may independently write the same field value.
-            // Only authoritative operation settlement permits acknowledgement.
-            guard pendingOperations?.contains(queuedOperationID) == false else { return }
+    init?(title: String, detail: LibraryRecordingDetail?, notes: String?, localText: String?) {
+        var headings = ["Title"]
+        var values = ["# " + title]
+        func add(_ heading: String, _ text: String?) {
+            guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            headings.append(heading)
+            values.append("## " + heading + "\n" + text)
         }
-        if let queuedText {
-            guard text == queuedServerText else { return }
-            // Normalize only the submitted editor value, never newer typing.
-            if self.text == queuedText { self.text = text }
-            baselineText = text
-            baselineSummary = summary
-            self.queuedText = nil
-            queuedServerText = nil
-            queuedOperationID = nil
-            return
+        add("Summary", detail?.summaryMarkdown)
+        add("Action items", detail?.actionItemsMarkdown)
+        add("Notes", notes)
+        if let detail, let transcript = detail.transcriptText, !transcript.isEmpty {
+            add("Transcript", SpeakerTranscriptLabelProjector.project(transcript, labels: detail.speakerLabels))
+        } else {
+            add("On-device transcript", localText)
         }
-        guard !isDirty else { return }
-        self.text = text
-        baselineText = text
-        baselineSummary = summary
+        guard headings.count > 1 else { return nil }
+        self.text = values.joined(separator: "\n\n")
+        self.sections = headings.joined(separator: ", ")
     }
+}
 
-    mutating func bindLocalDraft(to summary: LibraryRecordingSummary, hostText: String) -> Bool {
-        guard baselineSummary == nil, queuedOperationID == nil else { return true }
-        guard !isDirty || hostText == baselineText || hostText == text else { return false }
-        if !isDirty { text = hostText }
-        baselineText = hostText
-        baselineSummary = summary
-        return true
-    }
+/// Harc projects unlabeled turns as "Speaker 1: …". The prefix supplies a
+/// picker suggestion only. Host admission still validates the submitted ID.
+struct HarcMobileSpeakerChoice: Identifiable, Equatable, Sendable {
+    let id: UInt32
+    let example: String
 
-    /// A post-save fetch may already contain another client's later edit. Only
-    /// adopt the baseline when its value matches the expected normalized submission.
-    /// Preserve newer typing. The return value indicates editor replacement.
-    @discardableResult
-    mutating func acceptSaved(
-        submitted: String,
-        summary: LibraryRecordingSummary,
-        serverText: String,
-        expectedServerText: String? = nil
-    ) -> Bool {
-        guard serverText == (expectedServerText ?? submitted) else { return false }
-        let replacesEditorText = text == submitted
-        if queuedText == submitted {
-            queuedText = nil
-            queuedServerText = nil
-            queuedOperationID = nil
+    static func choices(in transcript: String?, excluding labels: [SpeakerLabel]) -> [Self] {
+        guard let transcript else { return [] }
+        var seen = Set(labels.map(\.speakerIndex))
+        var choices: [Self] = []
+        transcript.enumerateLines { line, _ in
+            let text = line.trimmingCharacters(in: .whitespaces)
+            guard text.hasPrefix("Speaker "), let colon = text.firstIndex(of: ":"),
+                  let number = UInt32(text[..<colon].dropFirst("Speaker ".count)), number > 0,
+                  seen.insert(number - 1).inserted else { return }
+            let excerpt = text[text.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            choices.append(Self(id: number - 1, example: String(excerpt.prefix(100))))
         }
-        if replacesEditorText { text = serverText }
-        baselineText = serverText
-        baselineSummary = summary
-        return replacesEditorText
-    }
-
-    /// The user explicitly chose the Mac's value, authorizing a rebase and
-    /// discarding the previously queued conflict. Typing after that choice stays.
-    @discardableResult
-    mutating func acceptHostValue(
-        submittedEditorText: String,
-        summary: LibraryRecordingSummary,
-        serverText: String
-    ) -> Bool {
-        let replacesEditorText = text == submittedEditorText
-        queuedText = nil
-        queuedServerText = nil
-        queuedOperationID = nil
-        if replacesEditorText { text = serverText }
-        baselineText = serverText
-        baselineSummary = summary
-        return replacesEditorText
+        return choices.sorted { $0.id < $1.id }
     }
 }

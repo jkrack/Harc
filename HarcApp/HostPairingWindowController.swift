@@ -8,6 +8,7 @@ import HarcHost
 import HarcHostTransport
 import HarcIdentity
 import HarcProtocol
+import HarcUI
 import SwiftUI
 import HarcPresenceUI
 import UniformTypeIdentifiers
@@ -18,12 +19,14 @@ final class HostPairingWindowController: NSWindowController, NSWindowDelegate {
 
     init(runtime: HarcResidentHostRuntimeV1) {
         model = HostPairingViewModel(runtime: runtime)
-        let root = HostPairingView(model: model)
-        let window = NSWindow(
-            contentViewController: NSHostingController(rootView: root)
+        let window = NSWindow()
+        window.contentViewController = NSHostingController(
+            rootView: HostPairingView(model: model) { [weak window] managing in
+                window?.title = managing ? "Manage Devices" : "Pair a Device"
+            }
         )
         window.title = "Pair a Device"
-        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.setContentSize(NSSize(width: 520, height: 650))
         window.minSize = NSSize(width: 480, height: 600)
         window.isReleasedWhenClosed = false
@@ -32,6 +35,11 @@ final class HostPairingWindowController: NSWindowController, NSWindowDelegate {
     }
 
     required init?(coder: NSCoder) { nil }
+
+    func showDevices(_ managing: Bool) {
+        model.showDevices(managing)
+        window?.title = managing ? "Manage Devices" : "Pair a Device"
+    }
 
     func windowWillClose(_ notification: Notification) {
         model.cancel()
@@ -52,6 +60,9 @@ private final class HostPairingViewModel: ObservableObject {
 
     // Pairing permissions differ materially between iPhone and Mac clients.
     // Require an explicit choice instead of silently issuing the wrong ticket.
+    @Published private(set) var managingDevices = false
+    @Published private(set) var deviceListError: String?
+    @Published private(set) var loadingDevices = false
     @Published var selectedKind: AdoptedClientKind?
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var approvedScopes = Set<AuthorizationScope>()
@@ -68,9 +79,14 @@ private final class HostPairingViewModel: ObservableObject {
 
     init(runtime: HarcResidentHostRuntimeV1) {
         self.runtime = runtime
-        Task { [weak self] in
-            await self?.refreshPairedDevices()
+    }
+
+    func showDevices(_ managing: Bool) {
+        if managing {
+            if !managingDevices, task != nil { changeDeviceType() }
+            Task { [weak self] in await self?.refreshPairedDevices() }
         }
+        managingDevices = managing
     }
 
     func begin() {
@@ -273,12 +289,15 @@ private final class HostPairingViewModel: ObservableObject {
         }
     }
 
-    private func refreshPairedDevices() async {
+    func refreshPairedDevices() async {
+        guard !loadingDevices else { return }
+        loadingDevices = true
+        defer { loadingDevices = false }
         do {
             pairedDevices = try await runtime.pairedDevices()
+            deviceListError = nil
         } catch {
-            // Pairing remains available even if the management projection
-            // cannot be loaded. Approval errors continue to surface normally.
+            deviceListError = "Couldn’t refresh devices. Previously loaded entries may be out of date."
         }
     }
 }
@@ -318,17 +337,25 @@ private struct HarcPairingInvitationShareItem: Transferable, Sendable {
 
 private struct HostPairingView: View {
     @ObservedObject var model: HostPairingViewModel
+    let updateWindowTitle: (Bool) -> Void
 
     var body: some View {
-        VStack(spacing: 20) {
-            header
-            content
-            Spacer(minLength: 0)
+        ScrollView {
+            VStack(spacing: HarcSpacing.lg) {
+                if model.managingDevices {
+                    pairedDevicesSection
+                    Button("Return to pairing") { model.showDevices(false) }
+                } else {
+                    header
+                    content
+                }
+            }
+            .padding(HarcSpacing.xl)
+            .frame(maxWidth: .infinity)
         }
-        .padding(28)
-        .frame(width: 520)
-        .frame(minHeight: 620)
+        .frame(minWidth: 460, minHeight: 480)
         .background { HarcTideBackground() }
+        .onChange(of: model.managingDevices) { _, value in updateWindowTitle(value) }
         .confirmationDialog(
             "Revoke this device?",
             isPresented: Binding(
@@ -349,14 +376,14 @@ private struct HostPairingView: View {
     }
 
     private var header: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: HarcSpacing.sm) {
             Image(systemName: "link.badge.plus")
                 .font(.system(size: 32, weight: .medium))
                 .foregroundStyle(.tint)
             Text("Pair a Device")
-                .font(.title2.weight(.semibold))
-            Text("The device will trust this Mac as its Harc Host. Harc uses pinned end-to-end encryption over a direct connection or its content-blind relay.")
-                .font(.callout)
+                .font(.harcTitle)
+            Text("Connect a device to this Mac. You’ll compare four words and choose what the device can access.")
+                .font(.harcBody)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
         }
@@ -366,11 +393,11 @@ private struct HostPairingView: View {
     private var content: some View {
         switch model.phase {
         case .idle:
-            VStack(spacing: 16) {
+            VStack(spacing: HarcSpacing.lg) {
                 Text("Which device are you pairing?")
-                    .font(.headline)
+                    .font(.harcTitle)
                 Text("The invitation and permissions are specific to the selected device type.")
-                    .font(.callout)
+                    .font(.harcBody)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                 Picker("Device type", selection: $model.selectedKind) {
@@ -385,7 +412,7 @@ private struct HostPairingView: View {
                 }
                     .buttonStyle(.borderedProminent)
                     .disabled(model.selectedKind == nil)
-                pairedDevicesSection
+                Button("Manage Devices") { model.showDevices(true) }
             }
         case .issuing:
             ProgressView("Creating a short-lived pairing code…")
@@ -428,9 +455,9 @@ private struct HostPairingView: View {
     private func ticketContent(
         _ ticket: HarcForegroundPairingTicketV1
     ) -> some View {
-        VStack(spacing: 14) {
+        VStack(spacing: HarcSpacing.lg) {
             Label("Pairing code created", systemImage: "checkmark.circle.fill")
-                .font(.headline)
+                .font(.harcTitle)
                 .foregroundStyle(.green)
             Label(
                 ticket.clientKind == .macClient
@@ -454,7 +481,7 @@ private struct HostPairingView: View {
             Text(ticket.clientKind == .macClient
                  ? "On the Mac client, choose Pair with Host, then open, scan, or paste this invitation. It can be used only once."
                  : "On the iPhone, open Harc and scan this invitation. It can be used only once.")
-                .font(.callout)
+                .font(.harcBody)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -466,9 +493,13 @@ private struct HostPairingView: View {
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
-            ProgressView("Waiting for the Client to open this invitation…")
+            ProgressView("Waiting for the device to open this invitation…")
                 .controlSize(.small)
-            HStack(spacing: 14) {
+            Text("The invitation contains a temporary pairing secret. Copy, Save and Share take it outside Harc. Only send it to someone you trust.")
+                .font(.harcCaption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            HStack(spacing: HarcSpacing.lg) {
                 Button {
                     model.copyPairingLink(ticket)
                 } label: {
@@ -496,7 +527,7 @@ private struct HostPairingView: View {
                 }
             }
             .buttonStyle(.link)
-            HStack(spacing: 16) {
+            HStack(spacing: HarcSpacing.lg) {
                 Button("Create Another \(ticket.clientKind == .macClient ? "Mac" : "iPhone") Code") {
                     model.restart()
                 }
@@ -511,20 +542,15 @@ private struct HostPairingView: View {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
-            Text("The invitation contains a temporary pairing secret. Save or Share explicitly exports it outside Harc's adopted-host trust boundary. Use a channel you trust, keep this Host online, and compare all four security words before approval.")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
         }
     }
 
     private func claimContent(_ claim: HostPendingPairingClaim) -> some View {
-        ScrollView {
         VStack(spacing: 18) {
             Text(claim.requiresTransportTrustRepair
                  ? "Repair transport trust for \(claim.deviceLabel)?"
                  : "Does \(claim.deviceLabel) show these words?")
-                .font(.headline)
+                .font(.harcTitle)
             deviceIdentityCard(
                 label: claim.deviceLabel,
                 clientKind: claim.clientKind,
@@ -535,10 +561,10 @@ private struct HostPairingView: View {
                 scopes: claim.requestedScopes
             )
             Text("Confirm these four words match exactly on the device:")
-                .font(.callout)
+                .font(.harcBody)
                 .foregroundStyle(.secondary)
             HarcTideSecurityWords(claim.sasWords.joined(separator: " "))
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: HarcSpacing.md) {
                 Text("Approved access")
                     .font(.subheadline.weight(.semibold))
                 ForEach(claim.requestedScopes, id: \.self) { scope in
@@ -550,9 +576,7 @@ private struct HostPairingView: View {
                     ) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(scopeTitle(scope))
-                            Text(scope.rawValue)
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.secondary)
+                            .help(scope.rawValue)
                         }
                     }
                     .toggleStyle(.checkbox)
@@ -562,7 +586,7 @@ private struct HostPairingView: View {
                         "Library access requires your Mac password or Touch ID.",
                         systemImage: "touchid"
                     )
-                    .font(.caption)
+                    .font(.harcCaption)
                     .foregroundStyle(.secondary)
                 }
             }
@@ -575,7 +599,6 @@ private struct HostPairingView: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(model.approvedScopes.isEmpty)
             }
-        }
         }
     }
 
@@ -595,19 +618,25 @@ private struct HostPairingView: View {
     }
 
     private var pairedDevicesSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: HarcSpacing.md) {
             Divider()
             Text("Paired Devices")
-                .font(.headline)
+                .font(.harcTitle)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if model.pairedDevices.isEmpty {
-                Text("No paired device identities yet.")
-                    .font(.callout)
+            if model.loadingDevices {
+                ProgressView("Checking paired devices…")
+            }
+            if let error = model.deviceListError {
+                Label(error, systemImage: "exclamationmark.triangle")
+                Button("Retry") { Task { await model.refreshPairedDevices() } }
+            }
+            if model.pairedDevices.isEmpty && !model.loadingDevices && model.deviceListError == nil {
+                Text("No devices paired yet.")
+                    .font(.harcBody)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 10) {
+                LazyVStack(spacing: HarcSpacing.md) {
                         ForEach(model.pairedDevices, id: \.deviceID) { device in
                             deviceIdentityCard(
                                 label: device.label,
@@ -627,14 +656,12 @@ private struct HostPairingView: View {
                                 }
                             )
                         }
-                    }
                 }
-                .frame(maxHeight: 280)
             }
             if let error = model.deviceManagementError {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.red)
+                    .font(.harcCaption)
+                    .foregroundStyle(Color.harc(.failure))
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -647,11 +674,11 @@ private struct HostPairingView: View {
         title: String,
         device: HostPairedDevicePresentation
     ) -> some View {
-        VStack(spacing: 14) {
+        VStack(spacing: HarcSpacing.lg) {
             Image(systemName: symbol)
                 .font(.system(size: 42))
                 .foregroundStyle(color)
-            Text(title).font(.headline)
+            Text(title).font(.harcTitle)
             deviceIdentityCard(
                 label: device.label,
                 clientKind: device.clientKind,
@@ -662,7 +689,7 @@ private struct HostPairingView: View {
                 scopes: device.scopes
             )
             Text("This exact installation can now connect with the approved access shown above.")
-                .font(.callout)
+                .font(.harcBody)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             Button("Create Another Pairing Code") { model.restart() }
@@ -681,7 +708,7 @@ private struct HostPairingView: View {
         actionDisabled: Bool = false,
         action: (() -> Void)? = nil
     ) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: HarcSpacing.sm) {
             HStack {
                 Label(label, systemImage: deviceSymbol(clientKind))
                     .font(.subheadline.weight(.semibold))
@@ -695,7 +722,7 @@ private struct HostPairingView: View {
                 }
             }
             Text(clientKindTitle(clientKind))
-                .font(.caption)
+                .font(.harcCaption)
                 .foregroundStyle(.secondary)
             Text("Device fingerprint")
                 .font(.caption.weight(.semibold))
@@ -705,20 +732,20 @@ private struct HostPairingView: View {
                 .fixedSize(horizontal: false, vertical: true)
             if let pairedAt {
                 Text("Paired \(pairedAt.formatted(date: .abbreviated, time: .shortened))")
-                    .font(.caption)
+                    .font(.harcCaption)
                     .foregroundStyle(.secondary)
             }
             if let lastConnectedAt {
                 Text("Last connected \(lastConnectedAt.formatted(date: .abbreviated, time: .shortened))")
-                    .font(.caption)
+                    .font(.harcCaption)
                     .foregroundStyle(.secondary)
             }
             Text("\(scopes.count) approved access scope\(scopes.count == 1 ? "" : "s")")
-                .font(.caption)
+                .font(.harcCaption)
                 .foregroundStyle(.secondary)
             if let actionTitle, let action {
                 Button(actionTitle, role: .destructive, action: action)
-                    .font(.caption)
+                    .font(.harcCaption)
                     .disabled(actionDisabled)
             }
         }
@@ -758,13 +785,13 @@ private struct HostPairingView: View {
         title: String,
         detail: String
     ) -> some View {
-        VStack(spacing: 14) {
+        VStack(spacing: HarcSpacing.lg) {
             Image(systemName: symbol)
                 .font(.system(size: 42))
                 .foregroundStyle(color)
-            Text(title).font(.headline)
+            Text(title).font(.harcTitle)
             Text(detail)
-                .font(.callout)
+                .font(.harcBody)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             Button("Create Another Pairing Code") { model.restart() }

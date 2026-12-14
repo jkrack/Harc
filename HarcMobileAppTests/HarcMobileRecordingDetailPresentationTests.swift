@@ -7,6 +7,37 @@ import XCTest
 @testable import HarcMobile
 
 final class HarcMobileRecordingDetailPresentationTests: XCTestCase {
+    func testCopySnapshotReflectsOnlyAvailableSectionsAndKeepsLocalTranscript() throws {
+        let snapshot = try XCTUnwrap(HarcMobilePromptCopy(title: "Interview", detail: nil,
+            notes: "Draft note", localText: "Text on this phone"))
+        XCTAssertEqual(snapshot.sections, "Title, Notes, On-device transcript")
+        XCTAssertTrue(snapshot.text.contains("Draft note"))
+        XCTAssertTrue(snapshot.text.contains("Text on this phone"))
+        XCTAssertFalse(snapshot.text.contains("Summary"))
+        XCTAssertNil(HarcMobilePromptCopy(title: "Interview", detail: nil, notes: " ", localText: nil))
+    }
+
+    func testDiscardOnlyDropsChangesSinceLastQueuedVersion() {
+        var draft = HarcMobileRecordingTextDraft(text: "Original")
+        draft.text = "Queued"
+        draft.markQueued(submitted: draft.text, expectedServerText: draft.text, operationID: OperationID(UUID()))
+        draft.text = "Later"
+        draft.discardUnsavedChanges()
+        XCTAssertEqual(draft.text, "Queued")
+        XCTAssertTrue(draft.hasQueuedSubmission)
+        XCTAssertFalse(draft.hasUnsavedChanges)
+    }
+
+    func testSpeakerChoicesUseOneBasedVoiceNamesAndPreserveWireIdentity() {
+        let choices = HarcMobileSpeakerChoice.choices(
+            in: "Speaker 1: First\nSpeaker 0: Invalid\nSpeaker 2: Second\nSpeaker 1: Again",
+            excluding: [])
+        XCTAssertEqual(choices.map(\.id), [0, 1])
+        XCTAssertEqual(choices.map(\.example), ["First", "Second"])
+        XCTAssertEqual(HarcMobileRecordingFormatting.speaker(0), "Speaker 1")
+        XCTAssertEqual(HarcMobileRecordingFormatting.speaker(.max), "Speaker 4294967296")
+    }
+
     @MainActor
     func testPinMutationReportsWhetherProtectedEditsAcceptedIt() async throws {
         let root = FileManager.default.temporaryDirectory
@@ -520,11 +551,13 @@ final class HarcMobileRecordingDetailPresentationTests: XCTestCase {
         let edits = HarcMobileRecordingEdits(files: .init(root: root))
         await edits.start(coordinator: host, foreground: true)
         edits.editNotes("Phone notes before sync", for: reference)
-        host.notes = "Different notes on Mac"
+        host.notes = "1\n2\n3\n4\n5\n6\nDifferent notes on Mac"
         try await waitUntil { edits.status(for: reference) == .conflict }
         XCTAssertEqual(edits.text(for: reference), "Phone notes before sync")
         XCTAssertTrue(host.submissions.isEmpty)
-        edits.resolveNotes(reference, useMac: false)
+        XCTAssertEqual(edits.macNotesForConflict(reference), host.notes)
+        XCTAssertTrue(edits.resolveNotes(reference, useMac: false))
+        XCTAssertFalse(edits.resolveNotes(reference, useMac: true))
         host.applyImmediately = true
         try await waitUntil { host.notes == "Phone notes before sync" }
         try await waitUntil { edits.status(for: reference) == .synced }

@@ -12,6 +12,31 @@ enum TranscriptFind {
         matches(in: text, query: query)
     }
 
+    @concurrent
+    static func resolveSearchTerm(in text: String, query: String, snippet: String) async -> String? {
+        searchTerm(in: text, query: query, snippet: snippet)
+    }
+
+    /// Prefer the whole phrase. FTS also returns stems and disjoint tokens,
+    /// for which the marked word is more useful than an unmatched query.
+    static func searchTerm(in text: String, query: String, snippet: String) -> String? {
+        let phrase = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !phrase.isEmpty, text.range(of: phrase, options: [.caseInsensitive, .diacriticInsensitive]) != nil {
+            return phrase
+        }
+        var remainder = snippet[...]
+        while let start = remainder.range(of: "<mark>") {
+            remainder = remainder[start.upperBound...]
+            guard let end = remainder.range(of: "</mark>") else { break }
+            let term = String(remainder[..<end.lowerBound])
+            if !term.isEmpty, text.range(of: term, options: [.caseInsensitive, .diacriticInsensitive]) != nil {
+                return term
+            }
+            remainder = remainder[end.upperBound...]
+        }
+        return nil
+    }
+
     static func matches(in text: String, query: String, segmentID: UUID? = nil) -> [TranscriptSearchMatch] {
         guard !query.isEmpty else { return [] }
 

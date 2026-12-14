@@ -83,7 +83,7 @@ final class HarcUpdaterDelegate: NSObject, SPUUpdaterDelegate {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delegate, UNUserNotificationCenterDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delegate, UNUserNotificationCenterDelegate, NSMenuItemValidation {
     private var session: RecordingSession?
     /// Frozen alongside `session` so changing the destination preference while
     /// a recording is live cannot publish that recording somewhere other than
@@ -148,16 +148,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
             trayState: trayState
         )
         super.init()
-        bridge.onStartStop = { [weak self] in
-            guard let self else { return }
-            if self.state.isActiveOrPreparing {
-                // A visible Stop is an explicit request, unlike repeated
-                // global-hotkey events. Acknowledge it in this event turn.
-                self.bridge.onStopRecording()
-            } else {
-                Task { await self.toggleRecording() }
-            }
-        }
         bridge.onStartRecording = { [weak self] in
             Task { @MainActor [weak self] in
                 // Recheck when the dispatched task actually executes, rather
@@ -226,6 +216,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
         }
         bridge.onOpenSettings = { [weak self] in
             self?.openSettings()
+        }
+        bridge.canRestartSafely = { [weak self] in
+            guard let self else { return false }
+            return !self.isCacheRecoveryProtected && !self.bridge.recordingStopInFlight
+                && !self.dictationState.isActive && !self.importState.isActive && self.bridge.discardCountdown == nil
+        }
+        bridge.onOpenSettingsPane = { [weak self] pane in
+            self?.bridge.requestedSettingsPane = pane
+            self?.openSettings()
+        }
+        bridge.onManageHostDevices = { [weak self] in self?.presentHostDevices(managing: true) }
+        bridge.onFixCapture = { [weak self] in
+            guard let self else { return }
+            if !self.bridge.captureInputState.permissionGranted {
+                RecordingPermissionRepair.openSettings(for: .microphone)
+            } else {
+                self.bridge.onOpenSettingsPane(.recording)
+            }
+        }
+        bridge.onDismissAutoStop = { [weak self] in
+            self?.autoStop.resetPostStop()
+            AutoStopNotification.withdraw()
+        }
+        bridge.onOpenAutoStop = { [weak self] in
+            guard let self else { return }
+            self.bridge.onDismissAutoStop()
+            self.openSavedRecording(self.autoStoppedRecordingID)
         }
         bridge.onOpenHostPairing = { [weak self] in
             self?.openRolePairing(nil)
@@ -456,7 +473,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
         )
         settings.target = self
         menu.addItem(settings)
-        if prefs.runtimeRole == .host {
+        if prefs.activeRuntimeRole == .host {
             let pair = NSMenuItem(
                 title: "Pair a Device…",
                 action: #selector(openRolePairing(_:)),
@@ -464,7 +481,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
             )
             pair.target = self
             menu.addItem(pair)
-        } else if prefs.runtimeRole == .client {
+        } else if prefs.activeRuntimeRole == .client {
             let status = NSMenuItem(
                 title: desktopClientRuntime?.statusMessage
                     ?? bridge.runtimeStartupError
@@ -589,6 +606,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
         return isRecording ? .systemRed : nil
     }
 
+    private var autoStoppedRecordingID: Int64?
     private let autoStop = AutoStopController()
     private var autoStopPhaseObserver: AnyCancellable?
     private var autoStopConfigObserver: AnyCancellable?
@@ -800,9 +818,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
             }
         }
 
-        notificationPresenter.registerCategory()
         UNUserNotificationCenter.current().delegate = self
-        AutoStopNotification.registerCategory()
+        AutoStopNotification.registerCategories()
         setupMeetingDetector()
         registerTerminateWatchdog()
         registerHostWakeObserver()
@@ -889,6 +906,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.updateMenuBarReadiness() }
             .store(in: &cancellables)
+        prefs.$dictationInsertsAtCursor.assign(to: &bridge.$dictationInsertsAtCursor)
+        prefs.$autoPasteEnabled.assign(to: &bridge.$autoPasteEnabled)
         prefs.$activeSummarizerID
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.updateMenuBarReadiness() }
@@ -1028,7 +1047,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
             let capture: HarcHangContext.Capture = (state.isStopping || bridge.recordingStopInFlight)
                 ? .stopping : (state.isPreparing ? .preparing : (state.isRecording ? .recording : .idle))
             return HarcHangContext(
-                role: HarcHangContext.Role(rawValue: prefs.runtimeRole.rawValue) ?? .unknown,
+                role: HarcHangContext.Role(rawValue: prefs.activeRuntimeRole.rawValue) ?? .unknown,
                 capture: capture,
                 recordingElapsedSeconds: state.recordingStartedAt.map {
                     max(0, Int((state.stopRequestedAt ?? Date()).timeIntervalSince($0)))
@@ -1045,7 +1064,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
             monitor.prepareReportsDirectory { [weak self] result in
                 switch result {
                 case .success(let url): NSWorkspace.shared.open(url)
-                case .failure(let error): self?.presentError(error)
+                case .failure(let error): self?.presentError(error, title: "Couldn’t open diagnostic reports")
                 }
             }
         }
@@ -1289,6 +1308,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
         main.setSubmenu(appMenu, for: appItem)
 
         let fileMenu = NSMenu(title: "File")
+        // Always reachable from the keyboard and VoiceOver, including while the
+        // non-activating recording island is collapsed or behind another app.
+        for (title, selector) in [
+            ("Stop and Save", #selector(stopRecordingFromMenu)),
+            ("Stop and Change Microphone…", #selector(stopAndChangeInputFromMenu)),
+            ("Discard Recording", #selector(discardFromMenu)),
+            ("Undo Discard", #selector(undoDiscardFromMenu))
+        ] {
+            fileMenu.addItem(withTitle: title, action: selector, keyEquivalent: "").target = self
+        }
+        fileMenu.addItem(.separator())
         // Import moved here from the Library toolbar — a rare action's
         // proper home. The empty state carries the discoverable button.
         let importItem = fileMenu.addItem(withTitle: "Import Audio or Video…",
@@ -1296,7 +1326,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
                                           keyEquivalent: "i")
         importItem.keyEquivalentModifierMask = [.command, .shift]
         importItem.target = self
-        if prefs.runtimeRole == .client {
+        if prefs.activeRuntimeRole == .client {
             let hostLibraryItem = fileMenu.addItem(
                 withTitle: "Open Host Library…",
                 action: #selector(openDesktopHostLibrary(_:)),
@@ -1313,7 +1343,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
             recoverItem.target = self
         }
         let pairItem = fileMenu.addItem(
-            withTitle: prefs.runtimeRole == .client
+            withTitle: prefs.activeRuntimeRole == .client
                 ? "Pair with Host…"
                 : "Pair a Device…",
             action: #selector(openRolePairing(_:)),
@@ -1359,6 +1389,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
 
         NSApp.mainMenu = main
     }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.action {
+        case #selector(stopRecordingFromMenu), #selector(stopAndChangeInputFromMenu),
+             #selector(discardFromMenu):
+            return state.isRecording && !state.isStopping && !bridge.recordingStopInFlight
+        case #selector(undoDiscardFromMenu):
+            return bridge.discardCountdown != nil
+        default: return true
+        }
+    }
+
+    @objc private func stopAndChangeInputFromMenu() { bridge.onStopAndChooseMicrophone() }
+    @objc private func discardFromMenu() { bridge.onDiscardRecording() }
+    @objc private func undoDiscardFromMenu() { bridge.onUndoDiscard() }
 
     @objc private func stopRecordingFromMenu() {
         bridge.onStopRecording()
@@ -1783,9 +1828,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
     }
 
     private func presentDesktopPairingInvitation(_ pairingURI: String) {
-        guard prefs.runtimeRole == .client else {
+        guard prefs.activeRuntimeRole == .client else {
+            bridge.onOpenSettingsPane(.hostSync)
             presentPairingUnavailable(
-                "Set General > This Mac to Client, restart Harc, and open the invitation again."
+                "Choose Client in Devices & Sync, restart Harc, then open the invitation again."
             )
             return
         }
@@ -1960,17 +2006,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
     private func updateCaptureReadiness() {
         guard !state.isRecording else { return }
 
-        guard RecordingPermissionService.microphone.isGranted else {
+        let simulated = shouldUseUITestRecordingLoop
+        bridge.captureInputState = CaptureInputState(
+            permissionGranted: simulated || RecordingPermissionService.microphone.isGranted,
+            micAvailable: simulated || (!bridge.availableMicrophones.isEmpty && bridge.selectedMicrophoneAvailable),
+            systemAudioEnabled: prefs.systemAudioEnabled
+        )
+        guard bridge.captureInputState.permissionGranted else {
             bridge.captureReadinessText = "Microphone permission needed"
             bridge.captureReadinessWarning = true
             return
         }
-        guard !bridge.availableMicrophones.isEmpty else {
+        guard simulated || !bridge.availableMicrophones.isEmpty else {
             bridge.captureReadinessText = "No microphone connected"
             bridge.captureReadinessWarning = true
             return
         }
-        guard bridge.selectedMicrophoneAvailable else {
+        guard bridge.captureInputState.micAvailable else {
             bridge.captureReadinessText = "\(bridge.selectedMicrophoneName) is disconnected"
             bridge.captureReadinessWarning = true
             return
@@ -2013,7 +2065,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
         bridge.selectedMicrophoneName = resolved?.name
             ?? selection.lastKnownName
             ?? "System Default"
-        bridge.selectedMicrophoneAvailable = resolved != nil
+        bridge.selectedMicrophoneAvailable = shouldUseUITestRecordingLoop || resolved != nil
         updateCaptureReadiness()
     }
 
@@ -2115,7 +2167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
         // detection, deep link) entering during that window used to start a
         // second session that overwrote the first — leaving an orphaned live
         // mic with no owner.
-        guard session == nil, !state.isPreparing else { return }
+        guard session == nil, !state.isActiveOrPreparing, !bridge.recordingStopInFlight else { return }
 
         // Mutual exclusion: dictation and meeting capture share the mic and the
         // STT daemon; only one may hold the mic at a time.
@@ -2128,7 +2180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
         // capture state. An explicit disconnected mic must never fall through
         // to whatever macOS currently calls default.
         refreshMicrophoneDevices()
-        guard bridge.selectedMicrophoneAvailable else {
+        guard shouldUseUITestRecordingLoop || bridge.selectedMicrophoneAvailable else {
             bridge.captureReadinessWarning = true
             if quickCapturePanel?.isVisible != true {
                 toggleQuickCapture()
@@ -2152,6 +2204,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
 
         meetingState.clearAll()
         autoStop.resetPostStop()
+        autoStoppedRecordingID = nil
         bridge.autoStopLastDurationText = nil
         stoppedFlashTask?.cancel()
         stoppedFlashTask = nil
@@ -2177,9 +2230,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
                 FileHandle.standardError.write(Data(
                     "harc-recording: inference_warmup_failed type=\(String(reflecting: Swift.type(of: error)))\n".utf8
                 ))
-                self?.bridge.captureReadinessText =
-                    "Speech engine unavailable; transcription will retry after it recovers"
-                self?.bridge.captureReadinessWarning = true
+                self?.bridge.sttReady = false
+                self?.bridge.sttReadinessText = "Transcription will retry when speech is available."
             })
             let client = HarcSTTClient()
             self.sttClient = client
@@ -2299,6 +2351,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
                 destinationPath: prefs.destinationPath,
                 startedAt: startedAt
             ))
+            bridge.captureInputState = CaptureInputState(systemAudioEnabled: systemAudioOn)
+            bridge.captureReadinessWarning = false
+            bridge.captureReadinessText = "\(bridge.activeMicrophoneName ?? bridge.selectedMicrophoneName) · "
+                + (systemAudioOn ? "System audio on" : "Microphone only")
             autoStop.begin(
                 session: session,
                 startedAt: startedAt
@@ -2308,7 +2364,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
             // missing from the transcript. Gated to once per app session
             // (no nagging on every recording).
             if systemAudioOn, await session.systemAudioFellBack {
-                bridge.captureReadinessText = "Mic only; system audio needs permission"
+                bridge.captureInputState.systemAudioUnavailable = true
+                bridge.captureReadinessText = "Microphone only · System audio unavailable"
                 bridge.captureReadinessWarning = true
                 bridge.updateActiveCaptureSource(.micOnly)
                 if !hasShownMicOnlyNotice {
@@ -2498,7 +2555,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
         case .failed(let error):
             self.session = nil
             autoStop.end(autoStopReason: autoStopReason)
-            presentError(error)
             presentCaptureRecovery(
                 title: "Recording completion failed",
                 message: "Harc could not finish or publish the recording, but any completed cache audio was preserved.",
@@ -2713,10 +2769,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
             // auto-stop fires when the user walked away, and yanking a window
             // over whatever they're doing then would be hostile.
             if !late, autoStopReason == nil {
-                openLibrary()
+                openSavedRecording(savedID)
             }
             await enqueueAutoSummaryAfterStop(recordingID: savedID)
             if !late {
+                autoStoppedRecordingID = savedID
                 bridge.autoStopLastDurationText = rec.endedAt.map { formatAutoStopDuration($0.timeIntervalSince(rec.startedAt)) }
                 autoStop.end(autoStopReason: autoStopReason)
                 if let autoStopReason, prefs.postStopNotificationEnabled {
@@ -2724,7 +2781,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
                         reason: autoStopReason,
                         duration: rec.endedAt.map { $0.timeIntervalSince(rec.startedAt) },
                         thresholdMinutes: prefs.silenceThresholdMinutes,
-                        previewText: transcriptText
+                        recordingID: savedID
                     )
                 }
             }
@@ -3246,11 +3303,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
         }
     }
 
-    private func openDetail(for recording: Recording) {
-        // Detail is shown inline in HarcWindowRootView; opening the library window
-        // is sufficient until HarcWindowRootView gains a selection API.
-        _ = recording
+    private func openSavedRecording(_ id: Int64?) {
+        bridge.requestedLibraryRecordingID = id
         openLibrary()
+    }
+
+    private func openDetail(for recording: Recording) {
+        openSavedRecording(recording.id)
     }
 
     private func openLastRecordingFromTray() async {
@@ -3377,9 +3436,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
         }
     }
 
-    private func presentError(_ error: Error) {
+    private func presentError(_ error: Error, title: String = "Couldn’t start recording") {
         let alert = NSAlert()
-        alert.messageText = "Recording error"
+        alert.messageText = title
         alert.informativeText = error.localizedDescription
         alert.runModal()
     }
@@ -3444,15 +3503,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
     func importMediaFiles(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
         guard !state.isActiveOrPreparing, !dictationState.isActive else {
-            // Don't clobber a running import's banner with the rejection.
-            if importState.current == nil {
-                importState.fail(message: "Finish recording or dictation before importing files.")
-            } else {
-                NSSound.beep()
+            for url in urls {
+                importState.skip(source: url, message: "Finish recording or dictation before importing files.")
             }
             return
         }
         guard prefs.destinationFolderExists() else {
+            for url in urls {
+                importState.skip(source: url, message: "Choose a recording folder before importing.")
+            }
             presentDestinationMissingAlert()
             return
         }
@@ -3479,13 +3538,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
     /// Cancel the in-flight import batch: the current file stops at its next
     /// cancellation point (partial artifacts cleaned up), queued files drop.
     func cancelImport() {
+        for url in pendingImports { importState.skip(source: url, message: "Batch cancelled.") }
         pendingImports.removeAll()
         importTask?.cancel()
         importState.cancelAll()
     }
 
     private func importOneMediaFile(_ source: URL, queuedAfter: Int) async {
-        importState.begin(filename: source.lastPathComponent, queued: queuedAfter)
+        importState.begin(source: source, queued: queuedAfter)
         do {
             _ = try await launcher.ensureRunning()
             let client = HarcSTTClient()
@@ -3528,7 +3588,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
             )
             row.title = result.originalTitle
             let savedID = await persistStoppedRecording(row)
-            if savedID != nil, let source = result.publicationSourceURL {
+            guard savedID != nil else {
+                importState.fail(message: "Audio was saved but couldn’t be added to the Library. Open Recovery in Activity.", canRetry: false)
+                return
+            }
+            if let source = result.publicationSourceURL {
                 finishPublicationCleanupInBackground(source: source)
             }
 
@@ -3844,10 +3908,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
     private func presentMicOnlyFallbackNotification() {
         let content = UNMutableNotificationContent()
         content.title = "Recording mic only"
-        content.body = "Screen Recording isn't enabled, so other meeting participants won't be in the transcript. Open System Settings to grant it."
+        content.body = "System audio is unavailable. Other participants may be missing. Open to review permissions."
         content.sound = nil
         let request = UNNotificationRequest(
-            identifier: "com.harc.mic-only-fallback",
+            identifier: RecordingNotificationAction.micOnlyIdentifier,
             content: content,
             trigger: nil
         )
@@ -4184,7 +4248,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
                    self.projectReviewUITestStore === store,
                    self.projectReviewUITestLease != nil { return true }
 #endif
-                guard let self, let store, self.prefs.runtimeRole == .host,
+                guard let self, let store, self.prefs.activeRuntimeRole == .host,
                       self.bridge.hostRuntimeReady, let runtime = self.hostRuntime else { return false }
                 return runtime.storageRuntime.recordingStore === store
             }
@@ -4369,9 +4433,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
     }
 
     @objc private func openRolePairing(_ sender: Any?) {
-        if prefs.runtimeRole == .host {
+        if prefs.activeRuntimeRole == .host {
             openHostPairing(sender)
-        } else if prefs.runtimeRole == .client {
+        } else if prefs.activeRuntimeRole == .client {
             openDesktopClientPairing(sender)
         } else {
             presentLibraryUnavailable(
@@ -4570,6 +4634,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
     }
 
     @objc private func openHostPairing(_ sender: Any?) {
+        presentHostDevices(managing: false)
+    }
+
+    private func presentHostDevices(managing: Bool) {
         guard let runtime = hostRuntime else {
             presentLibraryUnavailable(
                 "Pairing is available only while this Mac is running in Host mode."
@@ -4577,10 +4645,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
             return
         }
         if let existing = hostPairingWindow, let window = existing.window {
+            existing.showDevices(managing)
             orderManagedWindowFront(window)
             return
         }
         let controller = HostPairingWindowController(runtime: runtime)
+        controller.showDevices(managing)
         hostPairingWindow = controller
         guard let window = controller.window else { return }
         NotificationCenter.default.addObserver(
@@ -4630,7 +4700,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
                     self.bridge.todayRecordingIntervals = nil
                 }
             }
-            bridge.hostRuntimeReady = prefs.runtimeRole == .host
+            bridge.hostRuntimeReady = prefs.activeRuntimeRole == .host
             bridge.refreshHostDevices = { [weak self] in
                 guard let self, let runtime = self.hostRuntime else { return }
                 do {
@@ -4649,7 +4719,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
                     self.bridge.hostDevicesError = "Device status could not be refreshed."
                 }
             }
-            bridge.clientRuntimeReady = prefs.runtimeRole == .client
+            bridge.clientRuntimeReady = prefs.activeRuntimeRole == .client
             startRemoteRelayStatusUpdates()
             if let pairingURI = pendingDesktopPairingInvitationURI {
                 presentDesktopPairingInvitation(pairingURI)
@@ -4686,7 +4756,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
 
     private func startRemoteRelayStatusUpdates() {
         remoteRelayStatusTask?.cancel()
-        if prefs.runtimeRole == .host,
+        if prefs.activeRuntimeRole == .host,
            let remoteRelayStartupIssue {
             bridge.remoteRelayStatusText = "Needs Keychain authorization"
             bridge.remoteRelayStatusDetail = remoteRelayStartupIssue
@@ -4700,7 +4770,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
             return
         }
         guard let hostRuntime else {
-            bridge.remoteRelayStatusText = prefs.runtimeRole == .client
+            bridge.remoteRelayStatusText = prefs.activeRuntimeRole == .client
                 ? "Enabled — connects when direct LAN is unavailable"
                 : "Starts after restart"
             return
@@ -4726,7 +4796,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
     }
 
     private func authorizeRemoteRelayIdentity() {
-        guard prefs.runtimeRole == .host,
+        guard prefs.activeRuntimeRole == .host,
               !bridge.remoteRelayAuthorizationInProgress else { return }
         bridge.remoteRelayAuthorizationInProgress = true
         bridge.remoteRelayStatusDetail =
@@ -4761,7 +4831,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
             return try await RecordingStore.onDisk(url: databaseURL)
         }
 
-        switch prefs.runtimeRole {
+        switch prefs.activeRuntimeRole {
         case .standalone:
             return try await RecordingStore.onDisk(url: databaseURL)
         case .client:
@@ -5592,33 +5662,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
         let bundleID = info[MeetingNotification.bundleIDUserInfoKey] as? String
         let actionID = response.actionIdentifier
         let category = response.notification.request.content.categoryIdentifier
+        let route = RecordingNotificationAction.resolve(
+            category: category, identifier: response.notification.request.identifier,
+            action: actionID, recordingID: (info[AutoStopNotification.recordingKey] as? NSNumber)?.int64Value
+        )
         Task { @MainActor in
             if let bundleID {
                 self.meetingState.clear(bundleID: bundleID)
                 self.detector?.markHandled(bundleID: bundleID)
             }
 
-            if category == AutoStopNotification.categoryID {
-                switch actionID {
-                case AutoStopNotification.resumeActionID, UNNotificationDefaultActionIdentifier:
-                    self.autoStop.resetPostStop()
-                    if !self.state.isRecording { await self.startRecording() }
-                case AutoStopNotification.openActionID:
-                    self.autoStop.resetPostStop()
-                    if let rec = self.recordingsVM?.recordings.first {
-                        self.openDetail(for: rec)
-                    }
-                default:
-                    break
+            switch route {
+            case .start:
+                self.bridge.onStartRecording()
+            case .open(let id):
+                if self.autoStoppedRecordingID == id { self.autoStop.resetPostStop() }
+                self.openSavedRecording(id)
+            case .systemAudioSettings:
+                RecordingPermissionRepair.openSettings(for: .screenCapture)
+            case .reviewMeeting:
+                self.openLibrary()
+            case .muteMeeting:
+                if let bundleID, let app = MeetingCatalog.builtIn.first(where: { $0.matches(bundleID: bundleID) }) {
+                    self.prefs.meetingAppEnabled[app.id] = false
+                    self.notificationPresenter.withdraw(bundleID: bundleID)
                 }
-                return
-            }
-
-            switch actionID {
-            case MeetingNotification.recordActionID, UNNotificationDefaultActionIdentifier:
-                if !self.state.isRecording { await self.startRecording() }
-            default:
-                break
+            case .ignore: break
             }
         }
         completionHandler()
@@ -5653,7 +5722,7 @@ private extension AppDelegate {
     }
 
     var shouldUseUITestRecordingLoop: Bool {
-        ProcessInfo.processInfo.environment["HARC_UI_TEST_FAKE_RECORDING"] == "1"
+        isUITesting && ProcessInfo.processInfo.environment["HARC_UI_TEST_FAKE_RECORDING"] == "1"
     }
 
     /// Where a UI-test run keeps its library, recordings and recovery queue.
@@ -5797,11 +5866,12 @@ private extension AppDelegate {
                     )
                 }
             }
+            autoStoppedRecordingID = savedID
             autoStop.end(autoStopReason: autoStopReason)
             // The session has released the mic; resume banking if enabled.
             syncPreRollCapture()
         } catch {
-            presentError(error)
+            presentError(error, title: "Couldn’t save the test recording")
         }
 
         uiTestRecordingStartedAt = nil
@@ -6191,55 +6261,8 @@ private struct StatusPopoverRoot: View {
 
     var body: some View {
         MenuBarPanelView(
-            recordingState: bridge.recordingState,
-            trayState: bridge.trayState,
-            recordingMeters: bridge.recordingMeters,
-            todayRecordingIntervals: bridge.todayRecordingIntervals,
-            onStartStop: bridge.onStartStop,
-            onOpenWindow: bridge.onOpenWindow,
-            onCopy: bridge.onCopyLastTranscript,
-            onPasteIntoFrontmost: bridge.onPasteIntoFrontmost,
-            onOpenLastRecording: bridge.onOpenLastRecording,
-            frontmostAppName: bridge.frontmostAppName,
-            frontmostPasteDenied: bridge.frontmostPasteDenied,
-            pasteStatusMessage: bridge.pasteStatusMessage,
-            autoStopPhase: bridge.autoStopPhase,
-            autoStopWarningSeconds: bridge.autoStopWarningSeconds,
-            autoStopThresholdMinutes: bridge.autoStopThresholdMinutes,
-            autoStopMicDb: bridge.autoStopMicDb,
-            autoStopSystemDb: bridge.autoStopSystemDb,
-            autoStopLastDurationText: bridge.autoStopLastDurationText,
-            stopRecovery: bridge.stopRecovery,
-            activeCaptureStatus: bridge.activeCaptureStatus,
-            preRollStatus: bridge.preRollStatus,
-            onClearPreRoll: bridge.onClearPreRoll,
-            onKeepRecording: bridge.onKeepRecording,
-            onStopNow: bridge.onStopNow,
-            onOpenSettings: bridge.onOpenSettings,
-            onOpenActivity: bridge.onOpenActivity,
-            onRevealStopRecovery: bridge.onRevealStopRecovery,
-            onRetryStopRecovery: bridge.onRetryStopRecovery,
-            onDismissStopRecovery: bridge.onDismissStopRecovery,
-            destinationReady: bridge.destinationReady,
-            destinationPath: bridge.destinationPath,
-            captureReadinessText: bridge.captureReadinessText,
-            captureReadinessWarning: bridge.captureReadinessWarning,
-            captureIntegrityWarning: bridge.captureIntegrityWarning,
-            sttReadinessText: bridge.sttReadinessText,
-            sttReady: bridge.sttReady,
-            summarizerReadinessText: bridge.summarizerReadinessText,
-            summarizerReady: bridge.summarizerReady,
-            summarizerInstalled: bridge.summarizerInstalled,
-            speakerIDReadinessText: bridge.speakerIDReadinessText,
-            speakerIDReady: bridge.speakerIDReady,
-            notificationsReadinessText: bridge.notificationsReadinessText,
-            notificationsReady: bridge.notificationsReady,
-            accessibilityReadinessText: bridge.accessibilityReadinessText,
-            accessibilityReady: bridge.accessibilityReady,
-            recoveryArtifacts: bridge.recoveryArtifacts,
-            onRecoverRecoveryArtifact: bridge.onRecoverRecoveryArtifact,
-            onRevealRecoveryArtifact: bridge.onRevealRecoveryArtifact,
-            onDiscardRecoveryArtifact: bridge.onDiscardRecoveryArtifact,
+            bridge: bridge,
+            isClient: prefs.activeRuntimeRole == .client,
             dictationActive: dictationState.isActive,
             dictationStatusText: dictationStatusText,
             onStartDictation: bridge.onStartDictation,

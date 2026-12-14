@@ -9,9 +9,9 @@ public enum NativeStatusIntent {
     var tint: Color {
         switch self {
         case .info: return .accentColor
-        case .success: return .green
-        case .warning: return .orange
-        case .danger: return .red
+        case .success: return .harc(.ready)
+        case .warning: return .harc(.attention)
+        case .danger: return .harc(.failure)
         }
     }
 }

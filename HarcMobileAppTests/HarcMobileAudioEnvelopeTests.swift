@@ -45,7 +45,9 @@ final class HarcMobileAudioEnvelopeTests: XCTestCase {
         await controller.playOrPause()
         XCTAssertEqual(controller.state, .paused)
         // Capture can change the app-wide session while this player is paused.
-        try session.setActive(false, options: .notifyOthersOnDeactivation)
+        try await Task.detached {
+            try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }.value
         try session.setCategory(.record, mode: .measurement, options: [.allowBluetoothHFP])
         await controller.playOrPause()
         XCTAssertEqual(session.category, .playback)
@@ -84,7 +86,9 @@ final class HarcMobileAudioEnvelopeTests: XCTestCase {
 
         var createdPlayer: AVAudioPlayer?
         let controller = HarcMobileLocalRecordingAudioController(url: url, makePlayer: { url in
-            let player = try AVAudioPlayer(contentsOf: url)
+            let player = try await HarcMobilePlaybackSession.preparePlayer {
+                try AVAudioPlayer(contentsOf: url)
+            }
             createdPlayer = player
             return player
         })

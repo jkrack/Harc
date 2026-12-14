@@ -8,7 +8,6 @@ protocol HarcMobileLocalAudioPlayer: AnyObject {
     var isPlaying: Bool { get }
     var duration: TimeInterval { get }
     var currentTime: TimeInterval { get set }
-    @discardableResult func prepareToPlay() -> Bool
     func play() -> Bool
     func pause()
     func stop()
@@ -99,15 +98,16 @@ final class HarcMobileLocalRecordingAudioController: NSObject {
     private let onPlaybackStarted: () -> Void
     private var player: (any HarcMobileLocalAudioPlayer)?
     private let session: HarcMobilePlaybackSession
-    private let makePlayer: (URL) throws -> any HarcMobileLocalAudioPlayer
+    private let makePlayer: @MainActor (URL) async throws -> any HarcMobileLocalAudioPlayer
     private var sessionOwner: UUID?
+    private var playbackGeneration: UInt64 = 0
 
     init(
         url: URL,
         session: HarcMobilePlaybackSession = .shared,
         onPlaybackStarted: @escaping () -> Void = { HarcMobileHaptics.emit(.playbackStarted) },
-        makePlayer: @escaping (URL) throws -> any HarcMobileLocalAudioPlayer = {
-            try AVAudioPlayer(contentsOf: $0)
+        makePlayer: @escaping @MainActor (URL) async throws -> any HarcMobileLocalAudioPlayer = { url in
+            try await HarcMobilePlaybackSession.preparePlayer { try AVAudioPlayer(contentsOf: url) }
         }
     ) {
         self.url = url
@@ -117,18 +117,24 @@ final class HarcMobileLocalRecordingAudioController: NSObject {
     }
 
     func playOrPause() async {
+        guard state != .loading else { return }
+        playbackGeneration &+= 1
+        let generation = playbackGeneration
         if let player {
             if player.isPlaying {
                 player.pause()
                 state = .paused
             } else {
                 do {
-                    try session.reactivate(sessionOwner)
+                    state = .loading
+                    try await session.reactivate(sessionOwner)
+                    guard generation == playbackGeneration else { return }
                     if player.currentTime >= duration { player.currentTime = 0 }
                     guard player.play() else { throw HarcMobileLocalPlaybackError.startFailed }
                     state = .playing
                     onPlaybackStarted()
                 } catch {
+                    guard generation == playbackGeneration else { return }
                     stop()
                     state = .failed(error.localizedDescription)
                 }
@@ -137,11 +143,14 @@ final class HarcMobileLocalRecordingAudioController: NSObject {
         }
         state = .loading
         do {
-            sessionOwner = try session.acquire { [weak self] in self?.stop() }
-            let player = try makePlayer(url)
+            sessionOwner = try await session.acquire(isCurrent: { generation == self.playbackGeneration }) {
+                [weak self] in self?.stop()
+            }
+            let player = try await makePlayer(url)
+            guard generation == playbackGeneration else { return }
+            try Task.checkCancellation()
             player.delegate = self
             self.player = player
-            player.prepareToPlay()
             duration = player.duration.isFinite ? max(0, player.duration) : 0
             player.currentTime = min(duration, max(0, pendingTime))
             if player.currentTime >= duration { player.currentTime = 0 }
@@ -152,12 +161,14 @@ final class HarcMobileLocalRecordingAudioController: NSObject {
             onPlaybackStarted()
             startPreparation()
         } catch {
+            guard generation == playbackGeneration else { return }
             stop()
             state = .failed(error.localizedDescription)
         }
     }
 
     func stop() {
+        playbackGeneration &+= 1
         preparationGeneration &+= 1
         envelopeTask?.cancel()
         envelopeTask = nil

@@ -62,64 +62,17 @@ public struct CountdownWarningPanel: View {
             }
 
             HStack(spacing: HarcSpacing.sm) {
-                Button(action: onKeepRecording) {
-                    HStack(spacing: HarcSpacing.sm) {
-                        Text("Keep Recording")
-                            .font(.harcCaption.weight(.medium))
-                        Text("Space")
-                            .font(.harcCaption.monospaced())
-                            .foregroundStyle(.white.opacity(0.75))
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(
-                                RoundedRectangle(cornerRadius: 3)
-                                    .fill(.white.opacity(0.15))
-                            )
-                    }
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, HarcSpacing.sm)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(Color.accentColor)
-                    )
-                    .contentShape(Rectangle())
+                if reason == .silence {
+                    Button("Keep Recording", action: onKeepRecording)
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(" ", modifiers: [])
                 }
-                .buttonStyle(.plain)
-                .keyboardShortcut(" ", modifiers: [])
-
-                Button(action: onStopNow) {
-                    Text("Stop Now")
-                        .font(.harcCaption)
-                        .foregroundStyle(Color.secondary)
-                        .padding(.horizontal, HarcSpacing.md)
-                        .padding(.vertical, HarcSpacing.sm)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6)
-                                .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
-                        )
-                        .contentShape(Rectangle())
+                Button("Stop and save", action: onStopNow)
+                    .buttonStyle(.bordered)
+                Spacer()
+                Button(action: onOpenSettings) {
+                    Label("Recording settings", systemImage: "gearshape").labelStyle(.iconOnly)
                 }
-                .buttonStyle(.plain)
-                .keyboardShortcut(.cancelAction)
-            }
-
-            Text("Or do nothing — recording will save and stop.")
-                .font(.harcCaption)
-                .foregroundStyle(Color(nsColor: .tertiaryLabelColor))
-                .frame(maxWidth: .infinity, alignment: .center)
-
-            Divider().background(Color(nsColor: .separatorColor))
-
-            HStack {
-                Text(reason == .hardCap ? "hard cap reached" : "silence threshold · \(thresholdMinutes) min")
-                    .font(.harcCaption.monospaced())
-                    .foregroundStyle(Color(nsColor: .tertiaryLabelColor))
-                Spacer(minLength: 8)
-                Button("Change in Settings →", action: onOpenSettings)
-                    .buttonStyle(.plain)
-                    .font(.harcCaption.monospaced())
-                    .foregroundStyle(Color(nsColor: .tertiaryLabelColor))
             }
         }
         .padding(.horizontal, HarcSpacing.lg)
@@ -129,42 +82,18 @@ public struct CountdownWarningPanel: View {
             RoundedRectangle(cornerRadius: 14)
                 .strokeBorder(Color.harc(.attention).opacity(0.45), lineWidth: 1)
         )
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(Text(voiceOverLabel))
-        .accessibilityAddTraits(.isModal)
+        .accessibilityElement(children: .contain)
     }
 
-    // MARK: - Subviews
-
     private var headline: String {
-        switch reason {
-        case .silence:
-            return secondsLeft >= totalSeconds
-                ? "About to auto-stop"
-                : "Auto-stopping in \(secondsLeft)s"
-        case .hardCap:
-            return secondsLeft >= totalSeconds
-                ? "Max recording length reached"
-                : "Auto-stopping in \(secondsLeft)s"
-        case .captureStalled:
-            return secondsLeft >= totalSeconds
-                ? "Audio capture stopped"
-                : "Stopping in \(secondsLeft)s"
-        }
+        "Auto-stop in \(secondsLeft)s"
     }
 
     private var subheadline: String {
         switch reason {
-        case .silence:
-            return "No audio from either stream for \(thresholdMinutes) min. Looks like the meeting ended."
-        case .hardCap:
-            return "You hit the hard duration cap. Recording will save and stop."
-        case .captureStalled:
-            // Names the likely causes, because unlike silence this one is
-            // usually fixable in the moment — and "Keep Recording" is a real
-            // option if the device came back.
-            return "No audio is reaching Harc. A headset change, sleep, or a full disk can do this. "
-                + "Everything captured so far is safe."
+        case .silence: return "No audio for \(thresholdMinutes) min. Harc will stop and save unless audio resumes."
+        case .hardCap: return "Maximum recording length reached. Harc will stop and save."
+        case .captureStalled: return "Audio input stopped responding. Harc will try to save what it captured."
         }
     }
 
@@ -192,10 +121,6 @@ public struct CountdownWarningPanel: View {
         return String(format: "%d dB", Int(db.rounded()))
     }
 
-    private var voiceOverLabel: String {
-        let noun = reason == .hardCap ? "the max duration" : "silence"
-        return "Harc. Auto-stopping recording in \(secondsLeft) seconds because of \(noun). Press space to keep recording, escape to stop now."
-    }
 }
 
 // MARK: - Ring

@@ -18,8 +18,8 @@ public struct ProjectRefinementPanel: View {
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: HarcSpacing.lg) {
-                Text("A few connections to review").font(.harcTitle)
-                Text("Help connect recordings to knowledge projects. These are separate from Library folders. Your answers stay on this Mac.")
+                Text("Review connections").font(.harcTitle)
+                Text("Connect recordings to projects without moving them. Your answers stay on this Mac.")
                     .font(.harcBody)
                 if let feedback = model.errorMessage ?? model.statusMessage {
                     Text(feedback).font(.harcBody).accessibilityFocused($feedbackFocused)
@@ -27,9 +27,8 @@ public struct ProjectRefinementPanel: View {
                 if model.isLoading { ProgressView("Loading connections…") }
                 ForEach(model.cards) { card in
                     VStack(alignment: .leading, spacing: HarcSpacing.md) {
-                        Text("Does this recording belong to \(card.projectName)?").font(.harcTitle)
-                        Text(card.recordingTitle).font(.harcLabel)
-                        Text("Knowledge project · \(card.review.project.id.uuidString.prefix(8))").font(.harcCaption)
+                        Text(card.recordingTitle).font(.harcTitle)
+                        Text("Link to \(card.projectName)?").font(.harcLabel)
                         Text(card.evidenceIsCurrent ? "Source excerpt" : "Original supporting excerpt").font(.harcCaption)
                         Text(card.review.quote).font(.harcBody).textSelection(.enabled)
                         if let context = card.sourceContext {
@@ -38,25 +37,27 @@ public struct ProjectRefinementPanel: View {
                             }
                         }
                         DisclosureGroup("Why this connection?") {
-                            Text("Suggested by \(card.review.generatorID). This excerpt is evidence to inspect, not proof of a relationship.")
+                            Text("A mention can refer to another project. Review the excerpt before accepting.")
+                                .font(.harcCaption)
+                            Text("Project \(card.review.project.id.uuidString.prefix(8)) · Suggested by \(card.review.generatorID)")
                                 .font(.harcCaption)
                         }
                         Button("Open recording") { onOpenRecording(card.review.canonicalID) }
                             .focused($focusedReview, equals: card.id)
                             .accessibilityLabel("Open recording: \(card.recordingTitle)")
                         if !card.evidenceIsCurrent {
-                            Text("The source or project changed. Yes is unavailable until you review refreshed evidence.")
+                            Text("The source or project changed. Refresh the excerpt before accepting.")
                                 .font(.harcBody)
                             if card.review.decision == .pending || card.review.decision == .unsure {
                                 Button("Refresh evidence") { Task { await model.refresh(card) } }
                             }
                         }
                         HStack(spacing: HarcSpacing.md) {
-                            Button("Yes") { Task { await model.decide(card, decision: .accepted) } }
+                            Button("Accept") { Task { await model.decide(card, decision: .accepted) } }
                                 .disabled(!card.evidenceIsCurrent)
-                                .accessibilityLabel("Yes, assign \(card.recordingTitle) to \(card.projectName)")
-                            Button("No") { Task { await model.decide(card, decision: .rejected) } }
-                                .accessibilityLabel("No, dismiss \(card.recordingTitle) connection to \(card.projectName)")
+                                .accessibilityLabel("Accept link from \(card.recordingTitle) to \(card.projectName)")
+                            Button("Reject") { Task { await model.decide(card, decision: .rejected) } }
+                                .accessibilityLabel("Reject \(card.recordingTitle) connection to \(card.projectName)")
                             Button("Not sure") { Task { await model.decide(card, decision: .unsure) } }
                                 .accessibilityLabel("Set aside \(card.recordingTitle) connection to \(card.projectName)")
                         }
@@ -67,17 +68,20 @@ public struct ProjectRefinementPanel: View {
                 }
                 if !model.isLoading && model.cards.isEmpty && model.errorMessage == nil {
                     if model.completedBatch {
-                        Text("This batch is complete. There may be more connections to review.").font(.harcBody)
+                        Text("Review complete. You can check for more suggestions.").font(.harcBody)
                         Button("Review next 3") { Task { await model.load(deferred: model.reviewingDeferred, nextBatch: true) } }
                     } else {
-                        Text("No more connections in this batch sequence. Refresh to start again.").font(.harcBody)
+                        Text("No more suggestions here. Refresh to check for new ones.").font(.harcBody)
                     }
                 }
                 if model.isSaving { ProgressView("Saving…") }
                 if !model.confirmations.isEmpty { Text("Recent answers").font(.harcLabel) }
                 ForEach(model.confirmations) { confirmation in
                     HStack {
-                        Text(confirmation.undone ? "Answer undone." : confirmation.message).font(.harcBody)
+                        VStack(alignment: .leading) {
+                            Text(confirmation.context).font(.harcLabel)
+                            Text(confirmation.undone ? "Answer undone." : confirmation.message).font(.harcBody)
+                        }
                         Spacer()
                         Button("Undo") { Task { await model.undo(confirmation) } }
                             .disabled(confirmation.undone || !confirmation.canUndo || model.isSaving)

@@ -1,5 +1,6 @@
 import SwiftUI
 import HarcStore
+import HarcPresenceUI
 
 /// Single search-results row — recording header + highlighted transcript
 /// snippet. The row itself is selected by its parent `List`; editing is an
@@ -15,22 +16,16 @@ public struct TranscriptHitRow: View {
 
     public var body: some View {
         HStack(alignment: .top, spacing: HarcSpacing.md) {
-            let accent: Color = hit.recording.pinned ? .purple : .accentColor
-            let icon: String = hit.recording.pinned ? "pin.fill" : "waveform"
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(accent.opacity(0.14))
-                .frame(width: 32, height: 32)
-                .overlay(
-                    Image(systemName: icon)
-                        .font(.harcLabel.weight(.semibold))
-                        .foregroundStyle(accent)
-                )
+            Image(systemName: hit.recording.pinned ? "pin.fill" : "waveform")
+                .foregroundStyle(HarcTideStyle.cyan)
+                .frame(width: 18, alignment: .center)
+                .padding(.top, HarcSpacing.xs)
             VStack(alignment: .leading, spacing: HarcSpacing.xs) {
                 HStack(spacing: HarcSpacing.sm) {
-                    Text(hit.recording.displayTitle)
-                        .font(.harcTitle)
+                    Text(LibraryRecordingPresentation.title(for: hit.recording))
+                        .font(.harcBody.weight(.semibold))
                         .foregroundStyle(Color.primary)
-                        .lineLimit(1)
+                        .lineLimit(2)
                     Spacer()
                     Text(RelativeTimeFormatter.format(hit.recording.startedAt))
                         .font(.harcCaption)
@@ -43,12 +38,13 @@ public struct TranscriptHitRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Button(action: onEdit) {
-                Image(systemName: "pencil")
+                Image(systemName: "text.magnifyingglass")
                     .font(.harcCaption.weight(.semibold))
                     .frame(width: 24, height: 24)
             }
             .buttonStyle(.borderless)
-            .help("Open transcript editor")
+            .accessibilityLabel("Reveal transcript match")
+            .help("Reveal transcript match")
         }
         .padding(.vertical, HarcSpacing.sm)
         .contentShape(Rectangle())

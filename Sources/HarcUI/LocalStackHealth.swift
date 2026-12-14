@@ -71,6 +71,27 @@ public struct CaptureReadinessItem: Identifiable, Equatable, Sendable {
     }
 }
 
+/// Microphone, system audio and speech have independent readiness.
+public struct CaptureInputState: Equatable, Sendable {
+    public var permissionGranted: Bool
+    public var micAvailable: Bool
+    public var systemAudioEnabled: Bool
+    public var systemAudioUnavailable: Bool
+
+    public init(permissionGranted: Bool = true, micAvailable: Bool = true,
+                systemAudioEnabled: Bool = true, systemAudioUnavailable: Bool = false) {
+        self.permissionGranted = permissionGranted
+        self.micAvailable = micAvailable
+        self.systemAudioEnabled = systemAudioEnabled
+        self.systemAudioUnavailable = systemAudioUnavailable
+    }
+    public var canCapture: Bool { permissionGranted && micAvailable }
+    var systemAudioText: String {
+        if !systemAudioEnabled { return "Off by choice · microphone only" }
+        return systemAudioUnavailable ? "Unavailable · recording microphone only" : "System audio enabled"
+    }
+}
+
 public enum PermissionState: Equatable, Sendable {
     case allowed
     case denied
@@ -97,6 +118,9 @@ public struct CaptureReadinessInput: Equatable, Sendable {
     public var speakerIDText: String
     public var notificationsReady: Bool
     public var notificationsText: String
+    public var dictationInsertsAtCursor = true
+    public var autoPasteEnabled = true
+    public var systemAudioEnabled = true
     public var pastePermissionReady: Bool
     public var pastePermissionText: String
     /// A dictation shortcut is actually recorded (there's a shipped default,
@@ -165,17 +189,19 @@ public enum CaptureReadinessResolver {
                 deniedLevel: .blocked,
                 action: .openMicrophonePrivacy
             ),
-            permissionItem(
+            input.systemAudioEnabled ? permissionItem(
                 id: .systemAudio,
                 title: "System Audio",
                 detail: input.systemAudioText,
                 permission: input.systemAudio,
                 deniedLevel: .degraded,
                 action: .openScreenCapturePrivacy
+            ) : CaptureReadinessItem(
+                id: .systemAudio, title: "System Audio", detail: input.systemAudioText, level: .optionalOff
             ),
             CaptureReadinessItem(
                 id: .localSTT,
-                title: "STT",
+                title: "Transcription",
                 detail: input.localSTTText,
                 // The WAV is the product-critical artifact. A cold or
                 // recovering speech engine is a visible processing
@@ -218,6 +244,9 @@ public enum CaptureReadinessResolver {
             dictationItem(input),
         ]
 
+        if !input.dictationInsertsAtCursor && !input.autoPasteEnabled {
+            items.removeAll { $0.id == .pastePermission }
+        }
         if input.pendingRecoveryCount > 0 {
             items.append(
                 CaptureReadinessItem(
@@ -294,13 +323,16 @@ public enum CaptureReadinessResolver {
     /// hotkey (there's a shipped default, but the user can clear it).
     /// Optional — a missing piece never makes core capture look blocked.
     private static func dictationItem(_ input: CaptureReadinessInput) -> CaptureReadinessItem {
-        let ready = input.localSTTReady && input.pastePermissionReady && input.dictationHotkeySet
+        let needsAccess = input.dictationInsertsAtCursor && !input.pastePermissionReady
+        let ready = input.localSTTReady && !needsAccess && input.dictationHotkeySet
         let detail: String
         if ready {
-            detail = "Hold the dictation hotkey and speak"
+            detail = input.dictationInsertsAtCursor
+                ? "Use the dictation shortcut to insert text"
+                : "Dictated text is copied to the clipboard"
         } else if !input.localSTTReady {
             detail = "Waiting for the speech model"
-        } else if !input.pastePermissionReady {
+        } else if needsAccess {
             detail = "Needs Accessibility to insert text"
         } else {
             detail = "Set a dictation hotkey in Settings"
@@ -310,7 +342,7 @@ public enum CaptureReadinessResolver {
             title: "Dictation",
             detail: detail,
             level: ready ? .ready : .optionalOff,
-            action: (!ready && input.localSTTReady && !input.pastePermissionReady) ? .openAccessibility : nil
+            action: (input.localSTTReady && needsAccess) ? .openAccessibility : nil
         )
     }
 }
@@ -353,6 +385,9 @@ struct LocalStackHealthInput: Equatable {
     var destinationText: String
     var captureReady: Bool
     var captureText: String
+    var systemAudioEnabled: Bool = true
+    var dictationInsertsAtCursor: Bool = true
+    var autoPasteEnabled: Bool = true
     var systemAudioReady: Bool = true
     var systemAudioText: String = "System audio ready"
     var sttReady: Bool
@@ -472,7 +507,7 @@ enum LocalStackHealthModel {
     }
 
     private static func captureReadinessInput(for input: LocalStackHealthInput) -> CaptureReadinessInput {
-        CaptureReadinessInput(
+        var result = CaptureReadinessInput(
             destinationReady: input.destinationReady,
             destinationText: input.destinationText,
             microphone: input.captureReady ? .allowed : .denied,
@@ -493,6 +528,10 @@ enum LocalStackHealthModel {
             dictationHotkeySet: input.dictationHotkeySet,
             pendingRecoveryCount: input.pendingRecoveryCount
         )
+        result.systemAudioEnabled = input.systemAudioEnabled
+        result.dictationInsertsAtCursor = input.dictationInsertsAtCursor
+        result.autoPasteEnabled = input.autoPasteEnabled
+        return result
     }
 
     private static func localID(for id: CaptureReadinessItem.ID) -> LocalStackHealthItem.ID {

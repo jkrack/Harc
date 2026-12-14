@@ -68,7 +68,24 @@ public final class LibraryViewModel: ObservableObject {
         guard let load = loadOriginDeviceLabels else { return }
         if let labels = try? await load() { originDeviceLabels = labels }
     }
-    @Published public var searchText: String = ""
+    @Published public private(set) var isSearching = false
+    @Published public var searchText: String = "" {
+        didSet {
+            // Match the debounced stream's duplicate check. Cosmetic edits
+            // must not cancel a search that won't be scheduled again.
+            guard searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+                != oldValue.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+            // Start immediately, including during debounce, so old rows and
+            // "No results" cannot be attributed to the new query.
+            searchTask?.cancel()
+            isSearching = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if !isSearching {
+                applyCurrent()
+                hits = []
+                searchError = nil
+            }
+        }
+    }
     @Published public private(set) var recordings: [Recording] = []
     /// Virtual day sessions, newest first, with member counts/durations.
     /// Rendered as peer rows inside the sidebar's day buckets; observation
@@ -110,6 +127,37 @@ public final class LibraryViewModel: ObservableObject {
     private var cancellables: Set<AnyCancellable> = []
 
     private var fullList: [Recording] = []
+
+    func recording(id: Int64) -> Recording? {
+        fullList.first { $0.id == id }
+    }
+
+    /// Only build day counts when the calendar popover is visible.
+    var recordingCountsByDay: [Date: Int] {
+        let calendar = Calendar.current
+        return fullList.reduce(into: [:]) { counts, recording in
+            counts[calendar.startOfDay(for: recording.startedAt), default: 0] += 1
+        }
+    }
+
+    /// Open a known recording even if the first database observation has
+    /// not arrived or the user is looking at a different day.
+    func revealRecording(id: Int64) async throws -> Recording {
+        if recording(id: id) == nil {
+            let revision = observedListRevision
+            let list = try await fetchAllRecordings()
+            try Task.checkCancellation()
+            if revision == observedListRevision {
+                guard list.contains(where: { $0.id == id }) else { throw StoreError.notFound }
+                fullList = list
+                applyCurrent()
+            }
+        }
+        guard let result = recording(id: id) else { throw StoreError.notFound }
+        searchText = ""
+        if !filter.matches(result) { filter = .all }
+        return result
+    }
     /// The day overview describes the Library inventory, independently of
     /// the sidebar's date scope and search results. Zero-length rows count.
     public func recordings(on day: Date, calendar: Calendar = .current) -> [Recording] {
@@ -288,6 +336,12 @@ public final class LibraryViewModel: ObservableObject {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         searchTask = Task { [weak self, store] in
             guard let self else { return }
+            defer {
+                if !Task.isCancelled,
+                   self.searchText.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed {
+                    self.isSearching = false
+                }
+            }
             do {
                 if trimmed.isEmpty {
                     while !Task.isCancelled {
@@ -480,5 +534,56 @@ private actor LibraryFileSizes {
         }
         cache = next
         return bytes
+    }
+}
+
+/// A recording's title is independent of its transcript editor. Keep edits
+/// until their own write succeeds, including after a selection change.
+@MainActor
+final class RecordingTitleEdits: ObservableObject {
+    private struct Draft {
+        let version = UUID()
+        let text: String
+        var failure: String?
+    }
+
+    @Published private var drafts: [Int64: Draft] = [:]
+    private var writes: [Int64: (version: UUID, task: Task<Void, Never>)] = [:]
+
+    func title(for recording: Recording) -> String {
+        recording.id.flatMap { drafts[$0]?.text } ?? recording.title ?? ""
+    }
+
+    func edit(_ text: String, for recording: Recording) {
+        guard let id = recording.id else { return }
+        drafts[id] = Draft(text: text)
+    }
+
+    func failure(for id: Int64) -> String? { drafts[id]?.failure }
+
+    @discardableResult
+    func commit(id: Int64, save: @escaping @MainActor (Int64, String?) async throws -> Void,
+                onFailure: @escaping @MainActor () -> Void = {}) -> Task<Void, Never>? {
+        guard let draft = drafts[id] else { return nil }
+        let previous = writes[id]
+        if previous?.version == draft.version { return previous?.task }
+        let trimmed = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        drafts[id]?.failure = nil
+        let task = Task {
+            await previous?.task.value
+            defer {
+                if writes[id]?.version == draft.version { writes[id] = nil }
+            }
+            do {
+                try await save(id, trimmed.isEmpty ? nil : trimmed)
+                if drafts[id]?.version == draft.version { drafts[id] = nil }
+            } catch {
+                guard drafts[id]?.version == draft.version else { return }
+                drafts[id]?.failure = error.localizedDescription
+                onFailure()
+            }
+        }
+        writes[id] = (draft.version, task)
+        return task
     }
 }

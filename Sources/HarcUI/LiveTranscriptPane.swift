@@ -22,6 +22,8 @@ struct LiveTranscriptPane: View {
     /// Seconds since the last chunk landed, from the bridge's transcript
     /// clock. Nil when nothing has landed yet.
     let lastUpdateAge: String?
+    var sttReady: Bool = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var transcript: String {
         recordingState.livePreviewText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -60,7 +62,9 @@ struct LiveTranscriptPane: View {
                 }
             }
             Spacer()
-            if let lastUpdateAge {
+            if !sttReady && !recordingState.isStopping {
+                Text("Transcription pending").font(.harcCaption).foregroundStyle(.secondary)
+            } else if let lastUpdateAge {
                 Text(lastUpdateAge)
                     .font(.harcCaption)
                     .foregroundStyle(.secondary)
@@ -82,11 +86,13 @@ struct LiveTranscriptPane: View {
                 audioLevel: audioLevel
             )
             .accessibilityHidden(true)
-            Text(recordingState.isStopping ? "Finishing your recording" : "Transcribing as you record")
+            Text(recordingState.isStopping ? "Finishing your recording" : (sttReady ? "Listening for speech" : "Recording audio"))
                 .font(.harcTitle.weight(.semibold))
             Text(recordingState.isStopping
                 ? "Completing audio and transcript processing. Your recording will appear in the Library when ready."
-                : "Text appears within a few seconds and firms up as each chunk finishes. The full transcript is saved when you stop.")
+                : (sttReady
+                    ? "Text appears in sections as speech is processed. Audio continues recording between updates."
+                    : "Transcription will retry when speech processing is available."))
                 .font(.harcBody)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -111,7 +117,7 @@ struct LiveTranscriptPane: View {
             // Follow the text as it grows; the interesting end of a live
             // transcript is always the newest one.
             .onChange(of: recordingState.livePreviewText) {
-                withAnimation(.easeOut(duration: 0.2)) {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
                     proxy.scrollTo(Self.bottomAnchor, anchor: .bottom)
                 }
             }

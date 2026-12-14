@@ -3,9 +3,7 @@ import ServiceManagement
 
 public struct GeneralSettingsView: View {
     @EnvironmentObject private var prefs: HarcPreferences
-    /// Mirrors `SMAppService.mainApp.status` — refreshed on appear because the
-    /// user can also change it in System Settings → Login Items.
-    @State private var launchAtLogin = false
+    @EnvironmentObject private var bridge: HarcAppBridge
 
     public init() {}
 
@@ -16,33 +14,76 @@ public struct GeneralSettingsView: View {
                     Text(option.displayName).tag(option)
                 }
             }
+            .settingsAnchor(.appearance)
             .pickerStyle(.segmented)
-            Toggle("Launch at login", isOn: $launchAtLogin)
-                .onChange(of: launchAtLogin) { _, enabled in
-                    setLaunchAtLogin(enabled)
-                }
-                .onAppear {
-                    launchAtLogin = SMAppService.mainApp.status == .enabled
-                }
+            LaunchAtLoginControl(title: "Launch at login")
         } header: {
             Text("Appearance & startup")
         } footer: {
-            Text("Manage pairing and connection settings in Devices & Sync.")
-                .font(.harcCaption)
-                .foregroundStyle(.secondary)
+            Button("Manage pairing in Devices & Sync") { bridge.onOpenSettingsPane(.hostSync) }
+                .buttonStyle(.link)
+        }
+    }
+}
+
+/// Read the status when returning from System Settings. Only an explicit
+/// toggle writes it. Observing the status must never register a login item.
+struct LaunchAtLoginControl: View {
+    let title: String
+    @State private var state = LaunchAtLoginState(actual: .notRegistered)
+
+    var body: some View {
+        Toggle(title, isOn: Binding(get: { state.enabled }, set: change))
+            .settingsAnchor(.login)
+            .onAppear(perform: refresh)
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                refresh()
+            }
+        if let error = state.message {
+            VStack(alignment: .leading, spacing: HarcSpacing.xs) {
+                Text(error).font(.harcCaption).foregroundStyle(.secondary)
+                Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }
+                    .controlSize(.small)
+            }
         }
     }
 
-    private func setLaunchAtLogin(_ enabled: Bool) {
+    private func refresh() {
+        state = LaunchAtLoginState(actual: SMAppService.mainApp.status)
+    }
+
+    private func change(_ requested: Bool) {
         do {
-            if enabled {
+            if requested {
                 try SMAppService.mainApp.register()
             } else {
                 try SMAppService.mainApp.unregister()
             }
+            state = LaunchAtLoginState(actual: SMAppService.mainApp.status, requested: requested)
         } catch {
-            // Revert the toggle if the system refused (e.g. managed Mac).
-            launchAtLogin = SMAppService.mainApp.status == .enabled
+            state = LaunchAtLoginState(
+                actual: SMAppService.mainApp.status,
+                requested: requested,
+                registrationError: error.localizedDescription
+            )
+        }
+    }
+}
+
+struct LaunchAtLoginState {
+    let enabled: Bool
+    let message: String?
+
+    init(actual: SMAppService.Status, requested: Bool? = nil, registrationError: String? = nil) {
+        enabled = actual == .enabled
+        if actual == .requiresApproval {
+            message = "Allow Harc in Login Items to finish setting this up."
+        } else if let registrationError {
+            message = "Couldn’t change Launch at login. \(registrationError)"
+        } else if let requested, enabled != requested {
+            message = "macOS did not apply this change. Check whether Login Items are managed on this Mac."
+        } else {
+            message = nil
         }
     }
 }

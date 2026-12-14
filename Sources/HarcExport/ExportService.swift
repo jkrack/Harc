@@ -23,17 +23,51 @@ public enum ExportFormat: Sendable {
 /// Thin façade over renderers + filesystem. UI calls these; renderers stay
 /// pure and testable.
 public enum ExportService {
-    /// Default destination: same folder and stem as the recording's .wav,
-    /// with the format's extension.
+    /// Reserve the adjacent <stem>.md for the Library’s regenerated document.
     public static func defaultDestination(for recording: Recording, format: ExportFormat) -> URL {
         let wav = URL(fileURLWithPath: recording.wavPath)
         let stem = wav.deletingPathExtension().lastPathComponent
         let folder = wav.deletingLastPathComponent()
         switch format {
-        case .markdown, .docx, .srt, .vtt:
+        case .markdown:
+            return folder.appendingPathComponent("\(stem).export.md")
+        case .docx, .srt, .vtt:
             return folder.appendingPathComponent("\(stem).\(format.filenameExtension)")
         case .prompt:
             return folder.appendingPathComponent("\(stem).prompt.md")
+        }
+    }
+
+    /// Check the path even if the Library has not projected the file yet.
+    /// Compare filesystem identities too, to cover hard links and volume aliases.
+    static func validateDestination(_ url: URL, for recording: Recording) throws {
+        guard url.isFileURL else { throw ExportError.permissionDenied(url: url) }
+        let wav = URL(fileURLWithPath: recording.wavPath)
+        let sources = [wav, OKFProjection.markdownURL(for: recording)]
+            + [recording.txtPath, recording.jsonPath].compactMap { $0.map { URL(fileURLWithPath: $0) } }
+        // Finder aliases are regular bookmark files, distinct from POSIX links.
+        // Inspect their targets without mounting volumes or showing new dialogs.
+        let target: URL
+        if (try? url.resourceValues(forKeys: [.isAliasFileKey]).isAliasFile) == true {
+            guard let resolved = try? URL(resolvingAliasFileAt: url, options: [.withoutUI, .withoutMounting]) else {
+                throw ExportError.recordingSource
+            }
+            target = resolved
+        } else {
+            target = url
+        }
+        let destination = target.resolvingSymlinksInPath().standardizedFileURL.path
+        let identifier = try? target.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
+        for source in sources {
+            let path = source.resolvingSymlinksInPath().standardizedFileURL.path
+            if destination.caseInsensitiveCompare(path) == .orderedSame {
+                throw ExportError.recordingSource
+            }
+            if let identifier,
+               let sourceID = try? source.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier,
+               identifier.isEqual(sourceID) {
+                throw ExportError.recordingSource
+            }
         }
     }
 
@@ -42,18 +76,19 @@ public enum ExportService {
         recording: Recording,
         format: ExportFormat,
         to url: URL,
-        includeSummary: Bool = true
+        includeSummary: Bool = true,
+        visibleTranscript: String? = nil
     ) throws {
-        let input = ExportInputBuilder.build(from: recording)
         let data: Data
         switch format {
         case .markdown:
-            data = Data(markdownString(for: recording, includeSummary: includeSummary).utf8)
+            data = Data(markdownString(for: recording, includeSummary: includeSummary, visibleTranscript: visibleTranscript).utf8)
         case .docx:
+            let input = ExportInputBuilder.documentInput(from: recording, visibleTranscript: visibleTranscript)
             let summary = includeSummary ? PromptSummaryBlock.make(from: recording) : nil
             data = try DocxExporter.render(input, summary: summary)
         case .prompt:
-            data = Data(ExportService.promptString(for: recording, includeSummary: includeSummary).utf8)
+            data = Data(ExportService.promptString(for: recording, includeSummary: includeSummary, visibleTranscript: visibleTranscript).utf8)
         case .srt, .vtt:
             // Subtitles need the raw word timings, not collapsed segments.
             guard let transcript = ExportInputBuilder.loadTranscript(from: recording),
@@ -70,6 +105,7 @@ public enum ExportService {
                 : SubtitleExporter.vtt(cues: cues, speakerNames: recording.speakerNames)
             data = Data(rendered.utf8)
         }
+        try validateDestination(url, for: recording)
         do {
             try data.write(to: url, options: .atomic)
         } catch let error as NSError {
@@ -93,9 +129,10 @@ public enum ExportService {
     /// `promptString` or plain-text segment join).
     public static func markdownString(
         for recording: Recording,
-        includeSummary: Bool = true
+        includeSummary: Bool = true,
+        visibleTranscript: String? = nil
     ) -> String {
-        let input = ExportInputBuilder.build(from: recording)
+        let input = ExportInputBuilder.documentInput(from: recording, visibleTranscript: visibleTranscript)
         let body = MarkdownExporter.render(input)
         guard includeSummary, let summary = PromptSummaryBlock.make(from: recording) else {
             return body
@@ -108,8 +145,12 @@ public enum ExportService {
     /// prepends `## Summary` + `## Action Items` above a `## Transcript` heading
     /// and the body. Falls back to today's byte-identical output when summary
     /// is absent or excluded. Pure.
-    public static func promptString(for recording: Recording, includeSummary: Bool = true) -> String {
-        let input = ExportInputBuilder.build(from: recording)
+    public static func promptString(
+        for recording: Recording,
+        includeSummary: Bool = true,
+        visibleTranscript: String? = nil
+    ) -> String {
+        let input = ExportInputBuilder.documentInput(from: recording, visibleTranscript: visibleTranscript)
         let summary = includeSummary ? PromptSummaryBlock.make(from: recording) : nil
         let header = PromptFrontMatter.render(input, summary: summary)
         let body = MarkdownExporter.render(input)

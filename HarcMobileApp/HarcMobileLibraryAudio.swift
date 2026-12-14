@@ -303,7 +303,8 @@ final class HarcMobileRecordingAudioController: NSObject {
     #endif
     private var playbackGeneration: UInt64 = 0
 
-    var currentTime: TimeInterval { player?.currentTime ?? 0 }
+    private var cueTime: TimeInterval = 0
+    var currentTime: TimeInterval { player?.currentTime ?? cueTime }
     var duration: TimeInterval {
         player?.duration ?? Double(summary.canonicalAudio.totalFrames ?? 0) / 16_000
     }
@@ -337,8 +338,9 @@ final class HarcMobileRecordingAudioController: NSObject {
     }
 
     func seek(to time: TimeInterval) {
-        guard time.isFinite, let player else { return }
-        player.currentTime = min(player.duration, max(0, time))
+        guard time.isFinite else { return }
+        cueTime = min(duration, max(0, time))
+        player?.currentTime = cueTime
     }
 
     init(
@@ -350,14 +352,18 @@ final class HarcMobileRecordingAudioController: NSObject {
     }
 
     func playOrPause() async {
+        guard state != .downloading else { return }
         if let player {
+            let generation = playbackGeneration
             if player.isPlaying {
                 player.pause()
                 state = .paused
             } else {
                 do {
                     #if os(iOS)
-                    try HarcMobilePlaybackSession.shared.reactivate(sessionOwner)
+                    state = .downloading
+                    try await HarcMobilePlaybackSession.shared.reactivate(sessionOwner)
+                    guard generation == playbackGeneration else { return }
                     #endif
                     guard player.play() else { throw HarcMobileLibraryAudioError.playbackFailed }
                     state = .playing
@@ -365,6 +371,7 @@ final class HarcMobileRecordingAudioController: NSObject {
                     HarcMobileHaptics.emit(.playbackStarted)
                     #endif
                 } catch {
+                    guard generation == playbackGeneration else { return }
                     stopAndRelease()
                     state = .failed(Self.playbackFailureMessage(for: error))
                 }
@@ -387,14 +394,24 @@ final class HarcMobileRecordingAudioController: NSObject {
                 if generation == playbackGeneration { stopAndRelease() }
                 return
             }
-            sessionOwner = try HarcMobilePlaybackSession.shared.acquire {
+            sessionOwner = try await HarcMobilePlaybackSession.shared.acquire(
+                isCurrent: { generation == self.playbackGeneration }
+            ) {
                 [weak self] in self?.stopAndRelease()
             }
-            #endif
+            let player = try await HarcMobilePlaybackSession.preparePlayer {
+                try AVAudioPlayer(contentsOf: url)
+            }
+            guard generation == playbackGeneration else { return }
+            try Task.checkCancellation()
+            #else
             let player = try AVAudioPlayer(contentsOf: url)
+            player.prepareToPlay()
+            #endif
             player.delegate = self
             self.player = player
-            player.prepareToPlay()
+            player.currentTime = cueTime < player.duration ? cueTime : 0
+            cueTime = 0
             guard player.play() else {
                 throw HarcMobileLibraryAudioError.playbackFailed
             }

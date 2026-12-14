@@ -1,6 +1,5 @@
 import SwiftUI
 import KeyboardShortcuts
-import ServiceManagement
 
 public struct WelcomeFlowStep: Identifiable {
     public let id: String
@@ -70,11 +69,21 @@ public final class WelcomeFlowModel: ObservableObject {
 
     public static let defaultSteps: [WelcomeFlowStep] = [
         WelcomeFlowStep(
+            id: "setup",
+            eyebrow: "Set up",
+            title: "Record your first meeting",
+            body: "Choose a folder and allow microphone access. Play saved audio in Library. You can record while speech recognition prepares. In Standalone mode, audio stays on this Mac. In Client mode, new recordings go to your paired Host.",
+            primaryPoint: "Optional AI models download from Hugging Face. Pairing with a Host is a separate choice.",
+            secondaryPoint: "You can skip any of this — each item is also reachable from Settings.",
+            symbolName: "arrow.down.circle",
+            tint: .indigo
+        ),
+        WelcomeFlowStep(
             id: "canvas",
-            eyebrow: "The canvas",
-            title: "A workspace for captured thinking",
-            body: "Harc opens to a focused Library canvas where recordings and people stay connected. Search across everything, jump into the transcript, then copy the context you need for an LLM.",
-            primaryPoint: "Recordings are durable source material, not disposable clips.",
+            eyebrow: "Library",
+            title: "Find a recording in Library",
+            body: "Search by title or transcript, jump to a passage, then use Copy for Prompt to share the context you choose with an LLM.",
+            primaryPoint: "Play the audio beside your transcript, summary or notes.",
             secondaryPoint: "Speaker labels and search make an hour of audio easy to navigate.",
             symbolName: "rectangle.3.group",
             tint: .blue
@@ -92,22 +101,12 @@ public final class WelcomeFlowModel: ObservableObject {
         WelcomeFlowStep(
             id: "dictation",
             eyebrow: "Dictation",
-            title: "Speak anywhere, type nowhere",
+            title: "Try dictation inside Harc",
             body: "Hold the dictation hotkey (⌃⌥D out of the box), speak, then release to get text. For a first try, practice inside Harc so you can review the text before copying it. Optional modes can clean it up or turn it into an email with a local model.",
             primaryPoint: "Automatic paste is optional and needs Accessibility permission. You can try dictation inside Harc without it.",
-            secondaryPoint: "Change the hotkey below; modes live in Settings.",
+            secondaryPoint: "Change the hotkey below. Manage modes in Settings.",
             symbolName: "mic.badge.plus",
             tint: .purple
-        ),
-        WelcomeFlowStep(
-            id: "setup",
-            eyebrow: "Set up",
-            title: "Prepare for your first capture",
-            body: "Allow microphone access and choose a recording folder. You can record audio while the speech engine prepares. Audio is not uploaded for transcription. Summaries and dictation modes use a separate, optional model you can download now or later.",
-            primaryPoint: "Optional AI models download from Hugging Face. Standalone recording and processing stay on this Mac; pairing with a Host is a separate choice.",
-            secondaryPoint: "You can skip any of this — each item is also reachable from Settings.",
-            symbolName: "arrow.down.circle",
-            tint: .indigo
         ),
         WelcomeFlowStep(
             id: "start",
@@ -140,7 +139,6 @@ public struct WelcomeFlowView: View {
     /// Live state behind the "Set up" step (models, folder, permissions).
     /// Nil (previews/tests) renders the step as informational only.
     public let setup: WelcomeSetupModel?
-    @State private var launchAtLogin = false
 
     public init(
         onFinish: @escaping () -> Void,
@@ -303,11 +301,15 @@ public struct WelcomeFlowView: View {
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
 
-            VStack(alignment: .leading, spacing: HarcSpacing.md) {
-                pointRow(model.selectedStep.primaryPoint, icon: "checkmark.circle.fill")
-                pointRow(model.selectedStep.secondaryPoint, icon: "arrow.triangle.branch")
+            if model.selectedStep.id == WelcomeFlowModel.setupStepID, let setup {
+                WelcomeSetupSection(model: setup)
+            } else {
+                VStack(alignment: .leading, spacing: HarcSpacing.md) {
+                    pointRow(model.selectedStep.primaryPoint, icon: "checkmark.circle.fill")
+                    pointRow(model.selectedStep.secondaryPoint, icon: "arrow.triangle.branch")
+                }
+                .padding(.top, HarcSpacing.xs)
             }
-            .padding(.top, HarcSpacing.xs)
 
             if model.selectedStep.id == WelcomeFlowModel.dictationStepID {
                 VStack(alignment: .leading, spacing: HarcSpacing.md) {
@@ -326,21 +328,8 @@ public struct WelcomeFlowView: View {
                 }
             }
 
-            if model.selectedStep.id == WelcomeFlowModel.setupStepID, let setup {
-                WelcomeSetupSection(model: setup)
-            }
-
             if model.selectedStep.id == WelcomeFlowModel.startStepID {
-                Toggle("Launch Harc at login", isOn: $launchAtLogin)
-                    .onChange(of: launchAtLogin) { _, enabled in
-                        setLaunchAtLogin(enabled)
-                    }
-                    .onAppear {
-                        launchAtLogin = SMAppService.mainApp.status == .enabled
-                    }
-                Text("A meeting recorder that isn't running misses the meeting.")
-                    .font(.harcCaption)
-                    .foregroundStyle(.secondary)
+                LaunchAtLoginControl(title: "Launch Harc at login")
             }
         }
         .padding(HarcSpacing.xxl)
@@ -375,7 +364,7 @@ public struct WelcomeFlowView: View {
             // The window is also resizable now, but that's the second guard;
             // this one holds even at the minimum size.
             ScrollView {
-                stepContent
+                stepContent.id(model.selectedStep.id)
             }
 
             HStack(spacing: HarcSpacing.md) {
@@ -390,7 +379,10 @@ public struct WelcomeFlowView: View {
 
                 Spacer()
 
-                if model.isLastStep {
+                if model.selectedStep.id == WelcomeFlowModel.setupStepID {
+                    Button("Take the tour") { model.goForward() }
+                        .accessibilityIdentifier("harc.welcome.tour")
+                } else if model.isLastStep {
                     Button {
                         onOpenSettings()
                     } label: {
@@ -401,17 +393,17 @@ public struct WelcomeFlowView: View {
                 }
 
                 Button {
-                    if model.isLastStep {
+                    if offersCapture {
                         onFinish()
                     } else {
                         model.goForward()
                     }
                 } label: {
-                    Label(model.isLastStep ? "Choose First Capture" : "Next", systemImage: model.isLastStep ? "arrow.right" : "chevron.right")
+                    Label(offersCapture ? "Choose First Capture" : "Next", systemImage: offersCapture ? "arrow.right" : "chevron.right")
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
-                .accessibilityLabel(model.isLastStep ? "Choose First Capture" : "Next")
+                .accessibilityLabel(offersCapture ? "Choose First Capture" : "Next")
                 .accessibilityIdentifier("harc.welcome.next")
             }
             .padding([.horizontal, .top], 28)
@@ -425,16 +417,8 @@ public struct WelcomeFlowView: View {
         }
     }
 
-    private func setLaunchAtLogin(_ enabled: Bool) {
-        do {
-            if enabled {
-                try SMAppService.mainApp.register()
-            } else {
-                try SMAppService.mainApp.unregister()
-            }
-        } catch {
-            launchAtLogin = SMAppService.mainApp.status == .enabled
-        }
+    private var offersCapture: Bool {
+        model.selectedStep.id == WelcomeFlowModel.setupStepID || model.isLastStep
     }
 
     private func pointRow(_ text: String, icon: String) -> some View {

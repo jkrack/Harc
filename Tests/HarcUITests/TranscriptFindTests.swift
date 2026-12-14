@@ -4,6 +4,15 @@ import Testing
 
 @Suite("TranscriptFind")
 struct TranscriptFindTests {
+    @Test("Search hits prefer an exact phrase and fall back to a marked token")
+    func revealMarkedTerm() {
+        let text = "The café needs an estimate. The budget is final."
+        #expect(TranscriptFind.searchTerm(in: text, query: "the cafe", snippet: "<mark>estimate</mark>") == "the cafe")
+        #expect(TranscriptFind.searchTerm(in: text, query: "estimate budget", snippet: "<mark>bad</mark> <mark>budget</mark>") == "budget")
+        #expect(TranscriptFind.searchTerm(in: text, query: "unknown", snippet: "<mark>unfinished") == nil)
+        #expect(TranscriptFind.searchTerm(in: text, query: "title", snippet: "title only") == nil)
+    }
+
     @Test("tracks multiple occurrences within one segment")
     func tracksMultipleOccurrencesWithinSegment() {
         let segmentID = UUID()
