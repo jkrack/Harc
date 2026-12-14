@@ -12,6 +12,44 @@ import Testing
 @Suite("Host Library refresh presentation")
 @MainActor
 struct HarcMobileLibraryRefreshPresentationTests {
+    @Test("closing a pairing window rejects delayed scanner results and cannot cancel its replacement")
+    func cancelledPairingWindow() async throws {
+        try await withTemporaryRoot(prefix: "HarcPairingWindow") { root in
+            let keys = InMemorySoftwareInstallationKeyStore(initialKey: SoftwareP256SigningKey())
+            let result = try await InstallationIdentityManager(keyStore: keys)
+                .resolve(evidence: .cleanInstallation)
+            guard case .available(let identity, _) = result else {
+                Issue.record("Synthetic identity unavailable")
+                return
+            }
+            let store = try HarcTransferStore(rootDirectory: root, installationDeviceID: identity.deviceID)
+            let route = root.appendingPathComponent("no-route.json")
+            let pairing = HarcMobilePairingCoordinator(identity: identity, store: store,
+                routeURL: route, hasActiveAdoption: false)
+            pairing.beginReplacement()
+            let first = try #require(pairing.window)
+            pairing.cancelPairing(first)
+            #expect(pairing.window == nil)
+            pairing.beginReplacement()
+            let second = try #require(pairing.window)
+            #expect(first != second)
+            await pairing.begin(scannedURI: "invalid", in: first)
+            pairing.scannerFailed("late error", in: first)
+            pairing.cancelPairing(first)
+            #expect(pairing.state == .unpaired)
+            #expect(pairing.window == second)
+            await pairing.begin(scannedURI: "invalid", in: second)
+            guard case .failed = pairing.state else {
+                Issue.record("Replacement scan was ignored")
+                return
+            }
+            pairing.cancelPairing(second)
+            #expect(pairing.state == .unpaired)
+            #expect(try store.activeAdoption() == nil)
+            #expect(!FileManager.default.fileExists(atPath: route.path))
+        }
+    }
+
     @Test("zero-row presentation distinguishes loading, empty, unpaired, denied, cancelled and failure")
     func emptyLibraryStates() {
         let states: [HarcMobileLibraryCoordinator.State] = [

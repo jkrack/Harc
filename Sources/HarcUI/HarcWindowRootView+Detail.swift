@@ -93,14 +93,14 @@ extension HarcWindowRootView {
             PersonDetailView(
                 personID: id,
                 store: store,
-                onSelectRecording: { recID, _ in
-                    // Swap to the recording's detail pane when the user taps an utterance.
-                    if let rec = libraryVM.recordings.first(where: { $0.id == recID }) {
-                        selection = .recording(wavPath: rec.wavPath)
-                    }
+                recordingForID: { libraryVM.recording(id: $0) },
+                onSelectRecording: { recID, speaker, time in
+                    voiceRequest = (recID, speaker, time)
+                    bridge.requestedLibraryRecordingID = recID
                 },
                 onPersonDeleted: { selection = nil }
             )
+            .id(id)
         case .session(let id):
             SessionDetailView(
                 sessionID: id,
@@ -113,6 +113,7 @@ extension HarcWindowRootView {
                     pendingDissolveSession = session
                 }
             )
+            .id(id)
         case .live:
             // The in-progress recording is a real destination now, not a
             // fallback for having nothing selected. If it stops while
@@ -122,7 +123,8 @@ extension HarcWindowRootView {
                 LiveTranscriptPane(
                     recordingState: recordingState,
                     audioLevel: { bridge.recordingMeters.audioActivityLevel },
-                    lastUpdateAge: bridge.activeCaptureStatus?.transcriptAgeText()
+                    lastUpdateAge: bridge.activeCaptureStatus?.transcriptAgeText(),
+                    sttReady: bridge.sttReady
                 )
             } else {
                 ContentUnavailableView(
@@ -141,12 +143,21 @@ extension HarcWindowRootView {
                                 .onAppear { hasPresentedInspector = true }
                         }
                     }
-            } else {
+            } else if let day = selectedFilterDay, libraryVM.recordings.isEmpty {
                 ContentUnavailableView {
-                    Label(libraryVM.recordings.isEmpty ? "Ready for your first recording" : "Choose a recording", systemImage: "waveform")
+                    Label("No recordings on \(formatFilterDay(day))", systemImage: "calendar")
+                } actions: {
+                    Button("Show all dates") { libraryVM.filter = .all }
+                }
+            } else {
+                let firstUse = libraryVM.recordings.isEmpty
+                let blocker = FirstCaptureGuideView.blocker(bridge: bridge)
+                ContentUnavailableView {
+                    Label(firstUse ? (blocker == nil ? "Ready for your first recording" : "Set up recording")
+                                   : "Choose a recording", systemImage: "waveform")
                 } description: {
-                    Text(libraryVM.recordings.isEmpty
-                         ? emptyStateSubtitle : "Pick a person or recording from the sidebar.")
+                    Text(firstUse ? (blocker?.message ?? emptyStateSubtitle)
+                         : "Pick a person or recording from the sidebar.")
                 } actions: {
                     Button("First Capture Guide", systemImage: "sparkles") {
                         bridge.showsFirstCaptureGuide = true
@@ -225,10 +236,11 @@ extension HarcWindowRootView {
 
                     Spacer(minLength: 0)
 
-                    if recordingDetailSection == .transcript {
+                    if recordingDetailSection == .transcript, !transcriptIsLoading,
+                       detailDocument?.recordingID == recording.id, hasTranscriptContent {
                         Text("Click any line to edit")
                             .font(.harcCaption)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondary)
                             .accessibilityIdentifier("harc.transcript.editHint")
                     }
                 }
@@ -330,6 +342,7 @@ extension HarcWindowRootView {
             async let inspectorData: Void = loadInspectorSummaryData(for: recording)
             _ = await (observation, inspectorData)
         }
+        .onChange(of: playerModel.audioState) { _, _ in seekToVoiceIfReady() }
         .onChange(of: transcriptSearchText) { _, _ in
             updateTranscriptSearch()
         }
@@ -351,6 +364,7 @@ extension HarcWindowRootView {
             activeSummarizerID: prefs.activeSummarizerID,
             hasTranscript: hasTranscriptContent,
             showActionItems: showActionItems,
+            onOpenModels: { bridge.onOpenSettingsPane(.ai) },
             onClearSummary: { id in
                 Task {
                     do {
@@ -411,16 +425,26 @@ extension HarcWindowRootView {
             // recording's name.
             // A time-based display fallback identifies an unnamed recording
             // without storing an automatic rename.
-            TextField("Recording title", text: $titleDraft,
-                      prompt: Text(LibraryRecordingPresentation.title(for: recording))
+            TextField("Recording title", text: Binding(
+                get: { titleEdits.title(for: recording) },
+                set: { titleEdits.edit($0, for: recording) }
+            ), prompt: Text(LibraryRecordingPresentation.title(for: recording))
                         .foregroundStyle(.primary))
                 .accessibilityIdentifier("harc.recording.title")
                 .textFieldStyle(.plain)
                 .font(HarcLibraryStyle.title)
                 .help("Name this recording")
-                .onSubmit { commitTitle(for: recording) }
+                .focused($titleFocused)
+                .onSubmit { commitTitle(id: recording.id) }
+                .onChange(of: titleFocused) { _, focused in
+                    if !focused { commitTitle(id: recording.id) }
+                }
             Spacer(minLength: 8)
-            if let error = editorSaveError {
+            if let id = recording.id, let error = titleEdits.failure(for: id) {
+                Button("Title not saved · Retry") { commitTitle(id: id) }
+                    .font(.harcCaption)
+                    .help(error)
+            } else if let error = editorSaveError {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .font(.harcCaption)
                     .foregroundStyle(Color.harc(.attention))
@@ -520,7 +544,6 @@ extension HarcWindowRootView {
             case .success(let receipt):
                 detailDocument = receipt.document
                 speakerBoundaries = receipt.boundaries
-                transcriptText = saved.text
                 editorDirty = false
                 editorSaveError = nil
                 lastSavedEditorText = saved.text
@@ -573,11 +596,11 @@ extension HarcWindowRootView {
                 Text("Always replace \u{201C}\(candidate.from)\u{201D} with \u{201C}\(candidate.to)\u{201D} in future transcripts?")
                     .font(.harcCaption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Button("Add") { addVocabularyCandidate(candidate) }
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Add to Vocabulary") { addVocabularyCandidate(candidate) }
                     .buttonStyle(.link)
                     .font(.harcCaption)
-                Button("No Thanks") { dismissVocabularyCandidate(candidate) }
+                Button("This recording only") { dismissVocabularyCandidate(candidate) }
                     .buttonStyle(.link)
                     .font(.harcCaption)
                     .foregroundStyle(.secondary)
@@ -587,20 +610,27 @@ extension HarcWindowRootView {
     }
 
     func flushPendingDetailEdits(previousSelection: LibrarySelection?) {
-        guard case .recording(let wavPath) = previousSelection, editorDirty else { return }
+        guard case .recording = previousSelection else { return }
+        commitTitle(id: titleOwner)
         saveDetailNow()
-        if let rec = libraryVM.recordings.first(where: { $0.wavPath == wavPath }) {
-            commitTitle(for: rec)
-        }
     }
 
-    func commitTitle(for recording: Recording) {
-        guard let id = recording.id else { return }
-        let trimmed = titleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let current = recording.title ?? ""
-        guard trimmed != current else { return }
+    func commitTitle(id: Int64?) {
+        guard let id else { return }
+        titleEdits.commit(id: id, save: { id, title in
+            try await libraryVM.rename(id: id, title: title)
+        }, onFailure: {
+            if titleOwner != id { showNotice("A recording title couldn’t be saved. Reopen it to retry.") }
+        })
+    }
+
+    func seekToVoiceIfReady() {
+        guard let target = voiceSeekTime, selectedRecording?.wavPath == target.path,
+              playerModel.isReady(for: URL(fileURLWithPath: target.path)) else { return }
+        voiceSeekTime = nil
         Task {
-            try? await libraryVM.rename(id: id, title: trimmed.isEmpty ? nil : trimmed)
+            guard selectedRecording?.wavPath == target.path else { return }
+            await playerModel.seek(to: Double(target.milliseconds) / 1_000, andPlay: false)
         }
     }
 
@@ -658,7 +688,7 @@ extension HarcWindowRootView {
                     }
                 }
                 .buttonStyle(.plain)
-                .help("Rename speakers in the inspector")
+                .help("Review speakers in Recording Details")
             }
             Spacer(minLength: 0)
         }

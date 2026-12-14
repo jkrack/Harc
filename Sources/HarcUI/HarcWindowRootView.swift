@@ -80,9 +80,12 @@ public struct HarcWindowRootView: View {
     @State var hasPresentedInspector = false
     @State var showingAddPerson = false
 
-    // Transcript text is loaded lazily on selection change to avoid
-    // synchronous disk I/O in the view body.
-    @State var transcriptText: String = ""
+    @State var libraryNotice: String?
+    @State private var noticeExpiry: Task<Void, Never>?
+    @State var copyRequest = UUID()
+    @State var voiceRequest: (recordingID: Int64, speaker: Int, time: Int?)?
+    @State var voiceSeekTime: (path: String, milliseconds: Int)?
+    @FocusState var titleFocused: Bool
     /// Set when the user picks Delete from a sidebar context menu — drives
     /// the destructive confirmation alert.
     @State var pendingDeleteRecording: Recording? = nil
@@ -130,7 +133,8 @@ public struct HarcWindowRootView: View {
     /// Character offsets where a speaker turn begins ("Name: …" lines),
     /// computed at load for the boundary-jump commands.
     @State var speakerBoundaries: [Int] = []
-    @State var titleDraft: String = ""
+    @State var titleOwner: Int64?
+    @StateObject var titleEdits = RecordingTitleEdits()
     @State var librarySearchFocusToken = 0
     @State var recordingDetailSection: RecordingDetailSection = .transcript
     /// The one playback transport for the pane — the transcript's
@@ -166,7 +170,8 @@ public struct HarcWindowRootView: View {
     @State var allPeopleByID: [Int64: String] = [:]
     @State var allPeople: [Person] = []
     @State var restoredSelection: LibrarySelection?
-    @State var exportRecording: Recording?
+    @State var exportSelection: RecordingExportSelection?
+    @State var exportRequest = UUID()
     @State var exportDraft = RecordingExportDraft(includeSummary: true)
     /// True while a drag with file URLs hovers over the window.
     @State var importDropTargeted = false
@@ -279,6 +284,8 @@ public struct HarcWindowRootView: View {
             ActivityView(
                 bridge: bridge,
                 importState: importState,
+                onCancelImport: onCancelImport,
+                onImportFiles: onImportFiles,
                 onDismiss: { showActivity = false }
             )
         }
@@ -287,9 +294,17 @@ public struct HarcWindowRootView: View {
         }
         .onAppear(perform: handleAppear)
         .onDisappear(perform: handleDisappear)
+        .task(id: bridge.requestedLibraryRecordingID) {
+            guard let id = bridge.requestedLibraryRecordingID else { return }
+            await openRequestedRecording(id)
+        }
         .onChange(of: selection) { old, _ in
             flushPendingDetailEdits(previousSelection: old)
             recordingDetailSection = .transcript
+            transcriptFindVisible = false
+            transcriptSearchText = ""
+            if voiceRequest?.recordingID != selectedRecording?.id { voiceRequest = nil }
+            voiceSeekTime = nil
             persistNavigationSnapshot()
             resolvedSpeakerLabels = [:]
             resolvedSpeakerLabelRecordingID = nil
@@ -298,11 +313,11 @@ public struct HarcWindowRootView: View {
         }
         .onChange(of: navigationValidationToken) { _, _ in restoreOrValidateSelection() }
         .alert(
-            "Delete recording?",
+            "Move recording to Trash?",
             isPresented: pendingDeleteRecordingBinding,
             presenting: pendingDeleteRecording
         ) { rec in
-            Button("Delete", role: .destructive) {
+            Button("Move to Trash", role: .destructive) {
                 let target = rec
                 pendingDeleteRecording = nil
                 Task {
@@ -317,12 +332,11 @@ public struct HarcWindowRootView: View {
             }
             Button("Cancel", role: .cancel) { pendingDeleteRecording = nil }
         } message: { rec in
-            Text("\u{201C}\(rec.displayTitle)\u{201D} will be removed from the library and the audio + transcript files will be deleted from disk.")
+            Text("\u{201C}\(rec.displayTitle)\u{201D} will leave the Library. Harc will move its audio and transcript files to Trash.")
         }
         .sheet(isPresented: $bridge.showsFirstCaptureGuide, onDismiss: finishFirstCaptureChoice) {
             FirstCaptureGuideView(
-                canStartRecording: !recordingState.isActiveOrPreparing
-                    && !bridge.recordingStopInFlight && bridge.selectedMicrophoneAvailable,
+                blocker: FirstCaptureGuideView.blocker(bridge: bridge),
                 offersThoughts: quickThoughts != nil && quickThoughtDictation != nil,
                 choose: { choice in
                     pendingFirstCaptureChoice = choice
@@ -376,12 +390,13 @@ public struct HarcWindowRootView: View {
                 }
             }
         }
-        .sheet(item: $exportRecording) { recording in
+        .sheet(item: $exportSelection) { snapshot in
             RecordingExportSheet(
-                recording: recording,
+                recording: snapshot.recording,
+                visibleTranscript: snapshot.transcript,
                 draft: $exportDraft,
-                onCancel: { exportRecording = nil },
-                onExported: { exportRecording = nil }
+                onCancel: { exportSelection = nil },
+                onExported: { exportSelection = nil }
             )
         }
         .sheet(item: $combineSessionContext) { context in
@@ -460,7 +475,9 @@ public struct HarcWindowRootView: View {
     }
 
     func handleDisappear() {
-        if let editorKey { bridge.transcriptSaves.flush(editorKey) }
+        copyRequest = UUID()
+        exportRequest = UUID()
+        flushPendingDetailEdits(previousSelection: selection)
         speakerRewriteTask?.cancel()
         transcriptSearchTask?.cancel()
         transcriptLoadTask?.cancel()
@@ -479,13 +496,12 @@ public struct HarcWindowRootView: View {
         case .recording:
             // A shortcut can start capture while the sheet is dismissing.
             // Never let a queued start become a toggle that stops that capture.
-            guard !recordingState.isActiveOrPreparing,
-                  !bridge.recordingStopInFlight, bridge.selectedMicrophoneAvailable else { return }
+            guard FirstCaptureGuideView.blocker(bridge: bridge) == nil else { return }
             bridge.onStartRecording()
         case .quickThought, .dictation:
             quickThoughtPresentation = choice == .dictation ? .dictationPractice : .regular
         case .setup:
-            bridge.onOpenActivity()
+            FirstCaptureGuideView.openRepair(bridge: bridge)
         case nil:
             break
         }
@@ -558,8 +574,13 @@ public struct HarcWindowRootView: View {
                         if let rec = currentRecording { presentExport(rec) }
                     }
                     .disabled(currentRecording == nil)
-                    if let onReprocessRecording {
-                        Divider()
+                } label: {
+                    Label("Share", systemImage: "square.and.arrow.up")
+                }
+                .disabled(currentRecording == nil)
+
+                if let onReprocessRecording {
+                    Menu("Processing", systemImage: "waveform.badge.arrow.up") {
                         Button("Reprocess for Host") {
                             if let rec = currentRecording {
                                 onReprocessRecording(rec)
@@ -573,17 +594,17 @@ public struct HarcWindowRootView: View {
                             .disabled(reprocessState.isRunning)
                         }
                     }
-                } label: {
-                    Label("Share", systemImage: "square.and.arrow.up")
+                    .disabled(currentRecording == nil && onReprocessAll == nil)
                 }
-                .disabled(currentRecording == nil && onReprocessAll == nil)
 
                 Button {
                     inspectorOpen.toggle()
                 } label: {
                     Label(inspectorToolbarTitle, systemImage: "sidebar.right")
                 }
-                .help("Toggle inspector panel")
+                .disabled(currentRecording == nil)
+                .accessibilityIdentifier("harc.library.recordingDetails")
+                .help("Show or hide Recording Details")
             }
             .sharedBackgroundVisibility(.hidden)
         }
@@ -591,11 +612,11 @@ public struct HarcWindowRootView: View {
 
     var inspectorToolbarTitle: String {
         let count = inspectorAttentionCount
-        return count > 0 ? "Inspector (\(count))" : "Inspector"
+        return count > 0 ? "Recording Details (\(count) to review)" : "Recording Details"
     }
 
     var inspectorAttentionCount: Int {
-        inspectorPendingSuggestions.count
+        inspectorConfirmationRecordingID == currentRecording?.id ? inspectorPendingSuggestions.count : 0
     }
 
     // MARK: - Library footer (status bar)
@@ -605,6 +626,18 @@ public struct HarcWindowRootView: View {
             Text(footerCountAndStorage)
                 .font(.harcMono)
                 .foregroundStyle(Color.secondary)
+            Spacer(minLength: 16)
+            if let countdown = bridge.discardCountdown {
+                Button("Undo discard (\(countdown.secondsRemaining)s)") { bridge.onUndoDiscard() }
+                    .accessibilityIdentifier("harc.library.undoDiscard")
+                    .controlSize(.small)
+            } else if let libraryNotice {
+                Text(libraryNotice)
+                    .font(.harcCaption)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .accessibilityIdentifier("harc.library.copyStatus")
+            }
             Spacer(minLength: 16)
             footerStatus
         }
@@ -645,6 +678,9 @@ public struct HarcWindowRootView: View {
         guard !candidates.isEmpty else { return false }
 
         let collector = DropURLCollector(expected: candidates.count) { urls in
+            for url in urls where !MediaImportService.isSupported(url) {
+                importState.skip(source: url, message: "Unsupported file type.", canRetry: false)
+            }
             let supported = urls.filter(MediaImportService.isSupported)
             if !supported.isEmpty { onImportFiles(supported) }
         }
@@ -709,6 +745,11 @@ public struct HarcWindowRootView: View {
         if case .identifying = postProcessing.current?.phase {
             return "Identifying speakers…"
         }
+        if !importState.outcomes.isEmpty {
+            let count = importState.outcomes.filter { !$0.imported }.count
+            if count > 0 { return "\(count) not imported · Review" }
+            return "\(importState.outcomes.count) imported · Review"
+        }
         return reprocessState.statusText
     }
 
@@ -720,7 +761,7 @@ public struct HarcWindowRootView: View {
 
     var footerStatusOpensActivity: Bool {
         !reprocessState.isRunning && (
-            importState.current != nil
+            importState.current != nil || !importState.outcomes.isEmpty
                 || postProcessingIsIdentifying
         )
     }
@@ -758,9 +799,19 @@ public struct HarcWindowRootView: View {
             RecordCardView(
                 bridge: bridge,
                 recordingState: recordingState,
-                postProcessing: postProcessing
+                postProcessing: postProcessing,
+                showsTimer: selection != .live
             )
-            dateScopeBar
+            if libraryVM.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                dateScopeBar
+            } else {
+                Text("Searching all dates")
+                    .font(.harcCaption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, HarcSpacing.md)
+                    .padding(.vertical, HarcSpacing.sm)
+            }
             Group {
                 if libraryVM.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     groupedList
@@ -772,6 +823,24 @@ public struct HarcWindowRootView: View {
             .scrollContentBackground(.hidden)
             .scrollEdgeEffectHidden()
             .clipped()
+            Divider()
+            Menu {
+                ForEach(peopleVM.people) { item in
+                    Button(item.person.displayName) {
+                        libraryVM.searchText = ""
+                        selection = .person(id: item.person.id)
+                    }
+                }
+                Divider()
+                Button("Add Person…") { showingAddPerson = true }
+            } label: {
+                Label("People", systemImage: "person.2")
+            }
+            .menuStyle(.borderlessButton)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, HarcSpacing.md)
+            .padding(.vertical, HarcSpacing.sm)
+            .help("Go to a person or add someone")
         }
         .background(HarcLibraryStyle.sidebar)
         .navigationTitle("Library")
@@ -791,6 +860,8 @@ public struct HarcWindowRootView: View {
                 // Hand off to the finished file once it exists; the library
                 // observer will deliver the row moments after stop.
                 if let finished = recordingState.lastResult?.wavURL.path {
+                    libraryVM.searchText = ""
+                    libraryVM.filter = .all
                     selection = .recording(wavPath: finished)
                 } else {
                     selection = nil
@@ -848,6 +919,7 @@ public struct HarcWindowRootView: View {
                     month: libraryVM.calendarMonth,
                     selectedDay: selectedFilterDay,
                     daysWithRecordings: libraryVM.daysWithRecordings,
+                    counts: libraryVM.recordingCountsByDay,
                     onPrevMonth: { libraryVM.advanceMonth(by: -1) },
                     onNextMonth: { libraryVM.advanceMonth(by: 1) },
                     onSelectDay: { day in
@@ -916,37 +988,27 @@ public struct HarcWindowRootView: View {
         .tint(HarcTideStyle.cyan)
     }
 
-    /// The saturated row is reserved for this — the one place urgency is
-    /// real. Everything else uses the system's quiet selection.
+    /// The live detail and the capture card already show elapsed time.
     var liveRecordingRow: some View {
         HStack(spacing: HarcSpacing.sm) {
             Circle()
-                .fill(.white)
+                .fill(HarcBrand.live)
                 .frame(width: 8, height: 8)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(recordingState.isStopping ? "Finishing…" : "Recording")
-                    .font(.harcBody.weight(.semibold))
-                    .foregroundStyle(.white)
-                if recordingState.recordingStartedAt != nil {
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                        Text(recordingState.elapsedText(at: context.date))
-                            .font(.harcCaption.monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.85))
-                    }
-                }
-            }
+            Text(recordingState.isStopping ? "Finishing…" : "Recording")
+                .font(.harcBody.weight(.semibold))
+                .foregroundStyle(.primary)
             Spacer(minLength: 4)
             RecordingMeterWaveform(
                 meters: bridge.recordingMeters,
                 size: .pill,
                 isActive: !recordingState.isStopping,
-                tint: .white
+                tint: HarcBrand.live
             )
             .frame(width: 44, height: 14)
         }
         .padding(.vertical, HarcSpacing.sm)
         .padding(.horizontal, HarcSpacing.sm)
-        .background(HarcBrand.live, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .background(HarcBrand.live.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         .background(TideSidebarSelectionStyle().allowsHitTesting(false))
         .tag(LibrarySelection.live)
         .accessibilityIdentifier("harc.library.liveRow")
@@ -1068,23 +1130,26 @@ public struct HarcWindowRootView: View {
         return "Start a capture with the Record button or the menu bar icon."
     }
 
+    @ViewBuilder
     var recordingsEmptyState: some View {
-        VStack(alignment: .leading, spacing: HarcSpacing.md) {
-            Text("Your recordings will appear here.")
-                .font(.harcCaption)
-                .foregroundStyle(.secondary)
-            HStack(spacing: HarcSpacing.sm) {
-                Button("Record") { bridge.onStartStop() }
-                    .buttonStyle(.borderedProminent)
-                if onImportFiles != nil {
-                    Button("Import…") { presentImportPanel() }
-                        .buttonStyle(.bordered)
-                }
-                Button("Settings") { openSettings() }
-                    .buttonStyle(.bordered)
+        if let day = selectedFilterDay {
+            VStack(alignment: .leading, spacing: HarcSpacing.sm) {
+                Text("No recordings on \(formatFilterDay(day))")
+                    .font(.harcCaption)
+                    .foregroundStyle(.secondary)
+                Button("Show all dates") { libraryVM.filter = .all }
+                    .buttonStyle(.link)
             }
-            .controlSize(.small)
-            .frame(maxWidth: .infinity)
+        } else if !recordingState.isActiveOrPreparing && !bridge.recordingStopInFlight {
+            VStack(alignment: .leading, spacing: HarcSpacing.md) {
+                Text("Your recordings will appear here.")
+                    .font(.harcCaption)
+                    .foregroundStyle(.secondary)
+                if onImportFiles != nil {
+                    Button("Import audio or video…") { presentImportPanel() }
+                        .controlSize(.small)
+                }
+            }
         }
     }
 
@@ -1150,6 +1215,9 @@ public struct HarcWindowRootView: View {
         // contents — imports or deletes mid-recording must not yank the user
         // off the in-progress view. The stop handoff re-routes it.
         if selection == .live, recordingState.isRecording { return }
+        if let path = selectedRecording?.wavPath,
+           !libraryVM.searchText.isEmpty,
+           libraryVM.hits.contains(where: { $0.recording.wavPath == path }) { return }
         let candidate = restoredSelection ?? selection
         let resolved = LibraryNavigationResolver.resolvedSelection(
             restored: candidate,
@@ -1169,7 +1237,10 @@ public struct HarcWindowRootView: View {
     // Search-results list: uses TranscriptHitRow for snippet highlighting.
     @ViewBuilder
     var searchResultsList: some View {
-        if let searchError = libraryVM.searchError {
+        if libraryVM.isSearching {
+            ProgressView("Searching…")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let searchError = libraryVM.searchError {
             List {
                 EmptyStateView(
                     icon: "exclamationmark.magnifyingglass",
@@ -1190,13 +1261,11 @@ public struct HarcWindowRootView: View {
                 Section("Recordings") {
                     ForEach(libraryVM.hits) { hit in
                         TranscriptHitRow(hit: hit, onEdit: {
-                            // "Edit" from search means: open it — the pane
-                            // edits in place.
-                            selection = .recording(wavPath: hit.recording.wavPath)
+                            revealSearchHit(hit)
                         })
                         .tag(LibrarySelection.recording(wavPath: hit.recording.wavPath))
                         .onTapGesture {
-                            selection = .recording(wavPath: hit.recording.wavPath)
+                            revealSearchHit(hit)
                         }
                         .contextMenu { contextMenu(for: hit.recording) }
                     }
@@ -1320,32 +1389,61 @@ public struct HarcWindowRootView: View {
         Button("Show in Finder") {
             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: rec.wavPath)])
         }
-        Button("Delete", role: .destructive) {
+        Button("Move to Trash", role: .destructive) {
             pendingDeleteRecording = rec
         }
     }
 
     func presentExport(_ recording: Recording) {
-        exportDraft = RecordingExportDraft(includeSummary: prefs.includeSummaryInPrompt)
-        exportRecording = recording
+        let request = UUID()
+        exportRequest = request
+        let editor = visibleTranscript(for: recording)
+        Task {
+            guard let snapshot = await RecordingExportSelection.resolve(recording, store: store, editor: editor) else {
+                if exportRequest == request { showNotice("This recording is no longer available.") }
+                return
+            }
+            guard exportRequest == request else { return }
+            exportDraft = RecordingExportDraft(includeSummary: prefs.includeSummaryInPrompt)
+            exportSelection = snapshot
+        }
     }
 
     // MARK: - Inspector
 
     func inspectorContent(recording: Recording) -> some View {
-        Form {
+        let labels = resolvedSpeakerLabels.isEmpty ? recording.speakerNames : resolvedSpeakerLabels
+        return Form {
+            if inspectorAttentionCount > 0 {
+                Label(Pluralize.count(inspectorAttentionCount, "speaker suggestion") + " to review",
+                      systemImage: "person.crop.circle.badge.questionmark")
+                    .font(.harcLabel)
+            }
             SpeakerInspectorSection(
                 speakerIndices: speakerIndices(for: recording),
                 // Use resolvedSpeakerLabels so Person-linked display names
                 // appear in the inspector menu labels. Falls back to
                 // recording.speakerNames (via the resolver) for recordings
                 // without People links.
-                initialNames: resolvedSpeakerLabels.isEmpty ? recording.speakerNames : resolvedSpeakerLabels,
+                initialNames: labels,
                 onCommit: { newNames in
                     guard let id = recording.id else { return }
                     Task {
                         do {
-                            try await store.updateSpeakerNames(id: id, names: newNames)
+                            // Project only the edited label. Resolved People names
+                            // must never become an unrelated recording override.
+                            let links = try await store.fetchPersonSpeakerLinks(recordingID: id)
+                            guard let latest = try await store.fetch(id: id), latest.deletedAt == nil,
+                                  latest.canonicalID == recording.canonicalID else { throw StoreError.notFound }
+                            var saved = latest.speakerNames
+                            for (index, label) in newNames where labels[index] != label {
+                                guard !links.contains(where: { $0.speakerIndex == index }),
+                                      latest.speakerNames[index] == recording.speakerNames[index] else {
+                                    throw StoreError.invalidData("The speaker changed. Review the recording and try again.")
+                                }
+                                saved[index] = label
+                            }
+                            try await store.updateSpeakerNames(id: id, names: saved)
                             await loadResolvedLabels()
                             mutationFailure = nil
                         } catch {
@@ -1447,22 +1545,29 @@ public struct HarcWindowRootView: View {
                     }
                 }
             )
+            .id(recording.id)
 
             if let speakers = detailDocument?.speakers, !speakers.isEmpty {
                 inspectorTalkTimeSection(speakers)
             }
 
-            if let nerdStats {
-                NerdStatsSection(stats: nerdStats, speakerLabels: resolvedSpeakerLabels)
-            }
-
-            FileInspectorSection(recording: recording)
             if let deviceID = recording.originID?.deviceID {
                 Section("Recording origin") {
                     LabeledContent("Device", value: libraryVM.originDeviceLabel(for: deviceID))
-                    LabeledContent("Device ID", value: deviceID.description)
-                        .textSelection(.enabled)
+                    if bridge.hostRuntimeReady {
+                        Button("Inspect Receipt…") {
+                            bridge.hostReceiptInspectionUsesUploadID = false
+                            bridge.hostReceiptInspectionInput = recording.canonicalID.description
+                            bridge.requestsReceiptInspection = true
+                            bridge.onOpenSettingsPane(.hostSync)
+                        }
+                        .disabled(bridge.hostReceiptInspectionInProgress)
+                    }
                 }
+            }
+            FileInspectorSection(recording: recording)
+            if let nerdStats {
+                NerdStatsSection(stats: nerdStats, speakerLabels: resolvedSpeakerLabels)
             }
         }
         .formStyle(.grouped)
@@ -1598,7 +1703,8 @@ public struct HarcWindowRootView: View {
         guard case .recording(let wavPath) = selection else { return nil }
         // Check search hits first (they carry the same Recording), then the
         // main recordings list.
-        if let hit = libraryVM.hits.first(where: { $0.recording.wavPath == wavPath }) {
+        if !libraryVM.searchText.isEmpty,
+           let hit = libraryVM.hits.first(where: { $0.recording.wavPath == wavPath }) {
             return hit.recording
         }
         return libraryVM.recordings.first { $0.wavPath == wavPath }
@@ -1607,23 +1713,109 @@ public struct HarcWindowRootView: View {
     /// Alias used by the toolbar buttons; identical to `selectedRecording`.
     var currentRecording: Recording? { selectedRecording }
 
-    /// Copies the currently loaded transcript text to the system pasteboard.
-    /// The headline copy action: prompt-formatted, ready for an LLM — the
-    /// same blob the post-stop tray pastes. Plain transcript stays available
-    /// in the share menu.
-    func copyForPrompt(_ recording: Recording) {
-        let blob = ExportService.promptString(
-            for: recording,
-            includeSummary: prefs.includeSummaryInPrompt
-        )
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(blob, forType: .string)
+    func openRequestedRecording(_ id: Int64) async {
+        do {
+            let filter = libraryVM.filter
+            let wasSearching = !libraryVM.searchText.isEmpty
+            let recording = try await libraryVM.revealRecording(id: id)
+            guard !Task.isCancelled, bridge.requestedLibraryRecordingID == id else { return }
+            restoredSelection = nil
+            selection = .recording(wavPath: recording.wavPath)
+            recordingDetailSection = .transcript
+            if filter != libraryVM.filter {
+                showNotice(wasSearching ? "Cleared search and switched to all dates." : "Switched to all dates to show this recording.")
+            } else if wasSearching {
+                showNotice("Cleared search to show this recording.")
+            }
+        } catch {
+            guard !Task.isCancelled, bridge.requestedLibraryRecordingID == id else { return }
+            voiceRequest = nil
+            showNotice("That recording couldn’t be opened. Check the Library and try again.")
+        }
+        bridge.requestedLibraryRecordingID = nil
     }
 
-    func copyTranscript(_ recording: Recording) {
-        let text = transcriptText.isEmpty ? (recording.transcriptText ?? "") : transcriptText
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+    func revealSearchHit(_ hit: TranscriptHit) {
+        selection = .recording(wavPath: hit.recording.wavPath)
+        if detailDocument?.recordingID == hit.recording.id {
+            highlightSearchMatch(for: hit.recording)
+        }
+    }
+
+    func highlightSearchMatch(for recording: Recording) {
+        guard !libraryVM.searchText.isEmpty,
+              let hit = libraryVM.hits.first(where: { $0.recording.id == recording.id }) else { return }
+        recordingDetailSection = .transcript
+        let query = libraryVM.searchText
+        let generation = transcriptLoadGeneration
+        let revision = editorRevision
+        transcriptSearchTask?.cancel()
+        transcriptSearchTask = Task { [text = editorText, snippet = hit.snippet] in
+            let term = await TranscriptFind.resolveSearchTerm(in: text, query: query, snippet: snippet)
+            guard let term, !Task.isCancelled, generation == transcriptLoadGeneration,
+                  revision == editorRevision, query == libraryVM.searchText else { return }
+            transcriptFindVisible = true
+            if transcriptSearchText == term {
+                updateTranscriptSearch()
+            } else {
+                transcriptSearchText = term
+            }
+        }
+    }
+
+    func showNotice(_ message: String) {
+        noticeExpiry?.cancel()
+        libraryNotice = message
+        noticeExpiry = Task {
+            try? await Task.sleep(for: .seconds(5))
+            if !Task.isCancelled { libraryNotice = nil }
+        }
+    }
+
+    func visibleTranscript(for recording: Recording) -> RecordingExportSelection.Editor? {
+        guard let id = recording.id, detailDocument?.recordingID == id,
+              selectedRecording?.id == id else { return nil }
+        return .init(recordingID: id, text: editorText)
+    }
+
+    func copyForPrompt(_ recording: Recording) {
+        copyTranscript(recording, asPrompt: true)
+    }
+
+    func copyTranscript(_ recording: Recording, asPrompt: Bool = false) {
+        let request = UUID()
+        copyRequest = request
+        let visible = visibleTranscript(for: recording)
+        let clipboardRevision = NSPasteboard.general.changeCount
+        let includeSummary = prefs.includeSummaryInPrompt
+        Task {
+            guard let snapshot = await RecordingExportSelection.resolve(recording, store: store, editor: visible) else {
+                if copyRequest == request { showNotice("This recording is no longer available.") }
+                return
+            }
+            guard copyRequest == request else { return }
+            let current = snapshot.recording
+            guard !snapshot.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                showNotice("No transcript to copy for \(current.displayTitle).")
+                return
+            }
+            let text = await Task.detached(priority: .userInitiated) {
+                asPrompt ? ExportService.promptString(for: current, includeSummary: includeSummary,
+                    visibleTranscript: snapshot.transcript) : snapshot.transcript
+            }.value
+            guard copyRequest == request else { return }
+            let board = NSPasteboard.general
+            guard board.changeCount == clipboardRevision else {
+                showNotice("The clipboard changed. Copy again to replace it.")
+                return
+            }
+            board.clearContents()
+            if board.setString(text, forType: .string) {
+                showNotice("Copied \(asPrompt ? "prompt" : "transcript") for \(current.displayTitle)")
+            } else {
+                showNotice("Couldn’t copy \(current.displayTitle). Please try again.")
+            }
+        }
     }
 
     /// True when there is any transcript source available for this recording.
@@ -1721,7 +1913,6 @@ public struct HarcWindowRootView: View {
         transcriptSearchMatches = []
         transcriptIsLoading = false
         transcriptLoadError = nil
-        transcriptText = ""
         transcriptSegments = []
         transcriptTurnSpeakerIndices = []
         detailDocument = nil
@@ -1736,8 +1927,11 @@ public struct HarcWindowRootView: View {
         speakerBoundaries = []
         renderedSpeakerLabels = [:]
         vocabCandidates = []
-        guard let recording else { return }
-        titleDraft = recording.title ?? ""
+        guard let recording else {
+            titleOwner = nil
+            return
+        }
+        titleOwner = recording.id
         transcriptIsLoading = true
         transcriptLoadingRecording = recording
         let labels = resolvedSpeakerLabels
@@ -1788,8 +1982,6 @@ public struct HarcWindowRootView: View {
                 editorSaveError = "Couldn't save: \(failure.error.localizedDescription)"
             }
             renderedSpeakerLabels = recording.speakerNames
-            transcriptText = draft?.text ?? recording.transcriptText.flatMap { $0.isEmpty ? nil : $0 }
-                ?? document.initialText
             transcriptSegments = segments
             transcriptTurnSpeakerIndices = turnSpeakers
             if document.initialText.isEmpty, failure == nil {
@@ -1802,6 +1994,18 @@ public struct HarcWindowRootView: View {
             }
             if let id = recording.id, resolvedSpeakerLabelRecordingID == id {
                 applyResolvedSpeakerLabels(from: recording.speakerNames)
+            }
+            highlightSearchMatch(for: recording)
+            if let request = voiceRequest, request.recordingID == recording.id {
+                voiceRequest = nil
+                let start = request.time ?? document.speakers.first { $0.speaker == request.speaker }?.startMs
+                if let start {
+                    voiceSeekTime = (recording.wavPath, start)
+                    editorHighlight = document.wordIndex.wordAt(timeMs: start)?.range
+                    seekToVoiceIfReady()
+                } else {
+                    showNotice("No timestamp for this speaker. Review the recording before confirming.")
+                }
             }
         }
     }
@@ -1847,7 +2051,6 @@ public struct HarcWindowRootView: View {
             guard let (updated, boundaries) = prepared else { return }
             detailDocument = updated
             editorText = updated.initialText
-            transcriptText = updated.initialText
             speakerBoundaries = boundaries
             if editorDirty {
                 editorTextDidChange()
@@ -1997,9 +2200,6 @@ public struct HarcWindowRootView: View {
                detailDocument == nil || detailDocument?.initialText.isEmpty == true,
                hasTranscriptSource(latest) {
                 loadTranscript(recording: latest)
-            }
-            if transcriptText.isEmpty, let cached = latest.transcriptText, !cached.isEmpty {
-                transcriptText = cached
             }
             // libraryVM.recordings is driven by ValueObservation, so the list
             // updates automatically; selectedRecording re-derives from it.

@@ -19,6 +19,8 @@ struct QuickThoughtsView: View {
     @State private var exportThought: QuickThought?
     @State private var confirmingExport = false
     @State private var showingExporter = false
+    @State private var pendingDelete: QuickThought?
+    @State private var practiceID: UUID?
     @State private var exportError: String?
 
     private var selected: QuickThought? {
@@ -53,8 +55,8 @@ struct QuickThoughtsView: View {
                 .disabled(speaking)
             }
             .padding(HarcSpacing.lg)
-            if isDictationPractice {
-                Text("Choose Speak, say a sentence, then Stop and Add. Review the text and choose Copy. Your practice is saved in Quick Thoughts; nothing is pasted into another app.")
+            if let practiceID, practiceID == selection {
+                Text("Choose Speak, say a sentence, then Stop and Add. Review the text and choose Copy. Practice stays in Quick Thoughts on this Mac until you delete it.")
                     .font(.harcCaption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -106,7 +108,7 @@ struct QuickThoughtsView: View {
                         .font(.harcCaption)
                         .foregroundStyle(Color.harc(.failure))
                     Spacer()
-                    Button("Retry Save") { store.flush() }
+                    if store.hasUnsavedChanges { Button("Retry Save") { store.flush() } }
                 }
                 .padding(HarcSpacing.md)
             }
@@ -118,6 +120,7 @@ struct QuickThoughtsView: View {
         .onAppear {
             if store.loadError == nil {
                 selection = isDictationPractice ? store.newThought() : (store.thoughts.first?.id ?? store.newThought())
+                practiceID = isDictationPractice ? selection : nil
                 editorFocused = selected?.hasContent == false
             }
         }
@@ -138,6 +141,19 @@ struct QuickThoughtsView: View {
             }
         }
         .onDisappear { store.flush() }
+        .confirmationDialog("Delete this thought from this Mac?", isPresented: Binding(
+            get: { pendingDelete != nil },
+            set: { if !$0 { pendingDelete = nil } }
+        ), titleVisibility: .visible, presenting: pendingDelete) { thought in
+            Button("Delete Thought", role: .destructive) {
+                guard !speaking, store.remove(thought) else { return }
+                if practiceID == thought.id { practiceID = nil }
+                selection = store.thoughts.first?.id ?? store.newThought()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { thought in
+            Text("Only “\(thought.displayTitle)” will be deleted. This cannot be undone.")
+        }
         .confirmationDialog("Export thought?", isPresented: $confirmingExport) {
             Button("Choose Location…") { showingExporter = true }
             Button("Cancel", role: .cancel) {}
@@ -217,10 +233,13 @@ struct QuickThoughtsView: View {
                 }
             if let voiceError {
                 Text(voiceError).font(.harcCaption)
+            } else if !speaking && (recordingState.isActiveOrPreparing || dictationState.isActive) {
+                Text("Finish the current recording or dictation to use Speak. You can still type.")
+                    .font(.harcCaption)
             }
             HStack {
                 if store.saveError == nil {
-                    Text(store.hasUnsavedChanges ? "Saving…" : thought.hasContent ? "Saved on this Mac" : "Draft")
+                    Text(store.hasUnsavedChanges ? "Saving…" : thought.hasContent ? "Saved on this Mac in Quick Thoughts" : "Draft")
                         .font(.harcCaption)
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("harc.thought.saveStatus")
@@ -231,6 +250,11 @@ struct QuickThoughtsView: View {
             HStack(spacing: HarcSpacing.sm) {
                 voiceButton(for: thought.id)
                 Spacer()
+                Button(role: .destructive) { pendingDelete = thought } label: {
+                    Label(thought.id == practiceID ? "Delete Practice" : "Delete", systemImage: "trash")
+                }
+                .disabled(!thought.hasContent || speaking)
+                .accessibilityIdentifier("harc.thought.delete")
                 Button("Copy", systemImage: "doc.on.doc") {
                     FrontmostAppPaster.copyOnly(thought.plainText)
                 }

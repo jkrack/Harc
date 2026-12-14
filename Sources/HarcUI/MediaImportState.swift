@@ -17,6 +17,37 @@ public final class MediaImportState: ObservableObject {
         }
     }
 
+    public struct Outcome: Identifiable, Equatable {
+        public let id = UUID()
+        public let filename: String
+        public let detail: String
+        public let retrySource: URL?
+        public let imported: Bool
+    }
+
+    @Published public private(set) var outcomes: [Outcome] = []
+    private var currentSource: URL?
+
+    public func begin(source: URL, queued: Int) {
+        begin(filename: source.lastPathComponent, queued: queued)
+        currentSource = source
+    }
+
+    public func skip(source: URL, message: String, canRetry: Bool = true) {
+        outcomes.append(Outcome(filename: source.lastPathComponent, detail: "Skipped · " + message,
+                                retrySource: canRetry ? source : nil, imported: false))
+    }
+
+    public func dismissOutcomes() {
+        outcomes.removeAll()
+        dismissError()
+        dismissCompleted()
+    }
+
+    public func clearOutcome(id: UUID) {
+        outcomes.removeAll { $0.id == id }
+    }
+
     @Published public private(set) var current: Job?
     @Published public private(set) var queuedCount: Int = 0
     /// Most recent failure, shown until dismissed or the next import starts.
@@ -30,6 +61,7 @@ public final class MediaImportState: ObservableObject {
     public var isActive: Bool { current != nil || queuedCount > 0 }
 
     public func begin(filename: String, queued: Int) {
+        currentSource = nil
         lastError = nil
         lastCompletedFilename = nil
         current = Job(filename: filename, phaseText: "Preparing", fraction: 0)
@@ -44,11 +76,18 @@ public final class MediaImportState: ObservableObject {
     }
 
     public func finish() {
+        if let current {
+            outcomes.append(Outcome(filename: current.filename, detail: "Imported", retrySource: nil, imported: true))
+        }
+        currentSource = nil
         lastCompletedFilename = current?.filename
         current = nil
     }
 
-    public func fail(message: String) {
+    public func fail(message: String, canRetry: Bool = true) {
+        outcomes.append(Outcome(filename: current?.filename ?? "Import", detail: message,
+                                retrySource: canRetry ? currentSource : nil, imported: false))
+        currentSource = nil
         lastError = message
         current = nil
     }
@@ -60,6 +99,11 @@ public final class MediaImportState: ObservableObject {
     /// The user cancelled the batch — clear everything without an error or
     /// a completion banner.
     public func cancelAll() {
+        if let current {
+            outcomes.append(Outcome(filename: current.filename, detail: "Cancelled",
+                                    retrySource: currentSource, imported: false))
+        }
+        currentSource = nil
         current = nil
         queuedCount = 0
         lastError = nil

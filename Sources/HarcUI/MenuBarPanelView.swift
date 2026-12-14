@@ -13,7 +13,8 @@ public struct MenuBarPanelView: View {
     @ObservedObject private var meters: RecordingMeterState
     private var amplitudeHistory: [Float] { meters.amplitudeHistory }
     let todayRecordingIntervals: [DateInterval]?
-    let onStartStop: () -> Void
+    @ObservedObject private var bridge: HarcAppBridge
+    let isClient: Bool
     let onOpenWindow: () -> Void
     let onCopy: () -> Void
     let onPasteIntoFrontmost: () -> Void
@@ -28,41 +29,15 @@ public struct MenuBarPanelView: View {
     let autoStopSystemDb: Float
     let autoStopLastDurationText: String?
     let stopRecovery: StopRecoveryInfo?
-    let activeCaptureStatus: ActiveCaptureStatus?
-    /// State of the idle pre-roll ring, or nil when the feature is off.
-    /// Non-nil means Harc is holding the mic open while it sits idle — or
-    /// meant to and couldn't, which the row has to say out loud.
-    let preRollStatus: PreRollStatus?
-    let onClearPreRoll: (() -> Void)?
     let onKeepRecording: () -> Void
     let onStopNow: () -> Void
     let onOpenSettings: () -> Void
     /// Opens the Library's Activity surface — the destination for every
     /// conditional detail this panel no longer renders inline.
     let onOpenActivity: () -> Void
-    let onRevealStopRecovery: () -> Void
-    let onRetryStopRecovery: () -> Void
-    let onDismissStopRecovery: () -> Void
-    let destinationReady: Bool
-    let destinationPath: String
-    let captureReadinessText: String
-    let captureReadinessWarning: Bool
-    let captureIntegrityWarning: String?
-    let sttReadinessText: String
-    let sttReady: Bool
-    let summarizerReadinessText: String
-    let summarizerReady: Bool
-    let summarizerInstalled: Bool
-    let speakerIDReadinessText: String
-    let speakerIDReady: Bool
-    let notificationsReadinessText: String
-    let notificationsReady: Bool
-    let accessibilityReadinessText: String
-    let accessibilityReady: Bool
-    let recoveryArtifacts: [RecoveryArtifact]
-    let onRecoverRecoveryArtifact: (String) -> Void
-    let onRevealRecoveryArtifact: (String) -> Void
-    let onDiscardRecoveryArtifact: (String) -> Void
+    private var captureReadinessText: String { bridge.captureReadinessText }
+    private var captureIntegrityWarning: String? { bridge.captureIntegrityWarning }
+    private var preRollStatus: PreRollStatus? { bridge.preRollStatus }
     let dictationActive: Bool
     let dictationStatusText: String?
     let onStartDictation: (() -> Void)?
@@ -85,56 +60,8 @@ public struct MenuBarPanelView: View {
     @State private var modePickerHovering = false
 
     public init(
-        recordingState: RecordingState,
-        trayState: PostStopTrayState,
-        amplitudeHistory: [Float] = [],
-        recordingMeters: RecordingMeterState? = nil,
-        todayRecordingIntervals: [DateInterval]? = nil,
-        onStartStop: @escaping () -> Void,
-        onOpenWindow: @escaping () -> Void,
-        onCopy: @escaping () -> Void,
-        onPasteIntoFrontmost: @escaping () -> Void,
-        onOpenLastRecording: @escaping () -> Void,
-        frontmostAppName: String?,
-        frontmostPasteDenied: Bool = false,
-        pasteStatusMessage: String? = nil,
-        autoStopPhase: AutoStopController.Phase = .idle,
-        autoStopWarningSeconds: Int = AutoStopController.Config.defaults.warningSeconds,
-        autoStopThresholdMinutes: Int = 5,
-        autoStopMicDb: Float = -.infinity,
-        autoStopSystemDb: Float = -.infinity,
-        autoStopLastDurationText: String? = nil,
-        stopRecovery: StopRecoveryInfo? = nil,
-        activeCaptureStatus: ActiveCaptureStatus? = nil,
-        preRollStatus: PreRollStatus? = nil,
-        onClearPreRoll: (() -> Void)? = nil,
-        onKeepRecording: @escaping () -> Void = {},
-        onStopNow: @escaping () -> Void = {},
-        onOpenSettings: @escaping () -> Void = {},
-        onOpenActivity: @escaping () -> Void = {},
-        onRevealStopRecovery: @escaping () -> Void = {},
-        onRetryStopRecovery: @escaping () -> Void = {},
-        onDismissStopRecovery: @escaping () -> Void = {},
-        destinationReady: Bool = true,
-        destinationPath: String = "",
-        captureReadinessText: String = "Mic + system audio",
-        captureReadinessWarning: Bool = false,
-        captureIntegrityWarning: String? = nil,
-        sttReadinessText: String = "Local STT ready",
-        sttReady: Bool = true,
-        summarizerReadinessText: String = "Summary unavailable",
-        summarizerReady: Bool = false,
-        summarizerInstalled: Bool = true,
-        speakerIDReadinessText: String = "Speaker ID ready",
-        speakerIDReady: Bool = true,
-        notificationsReadinessText: String = "Notifications off",
-        notificationsReady: Bool = false,
-        accessibilityReadinessText: String = "Paste permission unknown",
-        accessibilityReady: Bool = false,
-        recoveryArtifacts: [RecoveryArtifact] = [],
-        onRecoverRecoveryArtifact: @escaping (String) -> Void = { _ in },
-        onRevealRecoveryArtifact: @escaping (String) -> Void = { _ in },
-        onDiscardRecoveryArtifact: @escaping (String) -> Void = { _ in },
+        bridge: HarcAppBridge,
+        isClient: Bool,
         dictationActive: Bool = false,
         dictationStatusText: String? = nil,
         onStartDictation: (() -> Void)? = nil,
@@ -150,55 +77,30 @@ public struct MenuBarPanelView: View {
         availableUpdate: AvailableUpdate? = nil,
         onInstallUpdate: (() -> Void)? = nil
     ) {
-        self.recordingState = recordingState
-        self.trayState = trayState
-        self.meters = recordingMeters ?? RecordingMeterState(amplitudeHistory: amplitudeHistory)
-        self.todayRecordingIntervals = todayRecordingIntervals
-        self.onStartStop = onStartStop
-        self.onOpenWindow = onOpenWindow
-        self.onCopy = onCopy
-        self.onPasteIntoFrontmost = onPasteIntoFrontmost
-        self.onOpenLastRecording = onOpenLastRecording
-        self.frontmostAppName = frontmostAppName
-        self.frontmostPasteDenied = frontmostPasteDenied
-        self.pasteStatusMessage = pasteStatusMessage
-        self.autoStopPhase = autoStopPhase
-        self.autoStopWarningSeconds = autoStopWarningSeconds
-        self.autoStopThresholdMinutes = autoStopThresholdMinutes
-        self.autoStopMicDb = autoStopMicDb
-        self.autoStopSystemDb = autoStopSystemDb
-        self.autoStopLastDurationText = autoStopLastDurationText
-        self.stopRecovery = stopRecovery
-        self.activeCaptureStatus = activeCaptureStatus
-        self.preRollStatus = preRollStatus
-        self.onClearPreRoll = onClearPreRoll
-        self.onKeepRecording = onKeepRecording
-        self.onStopNow = onStopNow
-        self.onOpenSettings = onOpenSettings
-        self.onOpenActivity = onOpenActivity
-        self.onRevealStopRecovery = onRevealStopRecovery
-        self.onRetryStopRecovery = onRetryStopRecovery
-        self.onDismissStopRecovery = onDismissStopRecovery
-        self.destinationReady = destinationReady
-        self.destinationPath = destinationPath
-        self.captureReadinessText = captureReadinessText
-        self.captureReadinessWarning = captureReadinessWarning
-        self.captureIntegrityWarning = captureIntegrityWarning
-        self.sttReadinessText = sttReadinessText
-        self.sttReady = sttReady
-        self.summarizerReadinessText = summarizerReadinessText
-        self.summarizerReady = summarizerReady
-        self.summarizerInstalled = summarizerInstalled
-        self.speakerIDReadinessText = speakerIDReadinessText
-        self.speakerIDReady = speakerIDReady
-        self.notificationsReadinessText = notificationsReadinessText
-        self.notificationsReady = notificationsReady
-        self.accessibilityReadinessText = accessibilityReadinessText
-        self.accessibilityReady = accessibilityReady
-        self.recoveryArtifacts = recoveryArtifacts
-        self.onRecoverRecoveryArtifact = onRecoverRecoveryArtifact
-        self.onRevealRecoveryArtifact = onRevealRecoveryArtifact
-        self.onDiscardRecoveryArtifact = onDiscardRecoveryArtifact
+        self.bridge = bridge
+        self.isClient = isClient
+        self.recordingState = bridge.recordingState
+        self.trayState = bridge.trayState
+        self.meters = bridge.recordingMeters
+        self.todayRecordingIntervals = bridge.todayRecordingIntervals
+        self.onOpenWindow = bridge.onOpenWindow
+        self.onCopy = bridge.onCopyLastTranscript
+        self.onPasteIntoFrontmost = bridge.onPasteIntoFrontmost
+        self.onOpenLastRecording = bridge.onOpenLastRecording
+        self.frontmostAppName = bridge.frontmostAppName
+        self.frontmostPasteDenied = bridge.frontmostPasteDenied
+        self.pasteStatusMessage = bridge.pasteStatusMessage
+        self.autoStopPhase = bridge.autoStopPhase
+        self.autoStopWarningSeconds = bridge.autoStopWarningSeconds
+        self.autoStopThresholdMinutes = bridge.autoStopThresholdMinutes
+        self.autoStopMicDb = bridge.autoStopMicDb
+        self.autoStopSystemDb = bridge.autoStopSystemDb
+        self.autoStopLastDurationText = bridge.autoStopLastDurationText
+        self.stopRecovery = bridge.stopRecovery
+        self.onKeepRecording = bridge.onKeepRecording
+        self.onStopNow = bridge.onStopNow
+        self.onOpenSettings = bridge.onOpenSettings
+        self.onOpenActivity = bridge.onOpenActivity
         self.dictationActive = dictationActive
         self.dictationStatusText = dictationStatusText
         self.onStartDictation = onStartDictation
@@ -215,32 +117,39 @@ public struct MenuBarPanelView: View {
         self.onInstallUpdate = onInstallUpdate
     }
 
-    /// The panel's two jobs, given the panel's two biggest targets:
-    /// equal-width Record/Stop and Dictate buttons.
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var clearedBuffer = false
+
+    private var blocked: Bool {
+        !bridge.captureInputState.canCapture || !bridge.destinationReady
+    }
+
+    private var startTitle: String {
+        if recordingState.isPreparing { return "Starting…" }
+        if !bridge.captureInputState.permissionGranted { return "Allow microphone access" }
+        if !bridge.captureInputState.micAvailable { return "Choose a microphone" }
+        if !bridge.destinationReady { return "Choose a recording folder" }
+        return "Record"
+    }
+
     private var primaryControls: some View {
         HStack(spacing: HarcSpacing.sm) {
-            Button {
-                onStartStop()
-            } label: {
-                Label(recordingState.isStopping ? "Finishing…" : (recordingState.isRecording ? "Stop and save" : "Record"),
-                      systemImage: recordingState.isRecording ? "stop.fill" : "record.circle")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(recordingState.isRecording ? HarcBrand.live : .accentColor)
-            .controlSize(.large)
-            .disabled(recordingState.isStopping)
-
-            if let onStartDictation {
-                Button {
-                    onStartDictation()
-                } label: {
-                    Label("Dictate", systemImage: "mic.fill")
+            if recordingState.isRecording && !recordingState.isStopping && !showsAutoStopSurface {
+                Button(action: bridge.onStopRecording) {
+                    Label("Stop and save", systemImage: "stop.fill")
                         .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(HarcBrand.captureAction)
+                .controlSize(.large)
+            }
+            if let onStartDictation, !recordingState.isActiveOrPreparing && !dictationActive {
+                Button(action: onStartDictation) {
+                    Label("Dictate", systemImage: "mic.fill").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.large)
-                .disabled(recordingState.isRecording || dictationActive)
+                .disabled(!bridge.captureInputState.canCapture)
             }
         }
     }
@@ -264,7 +173,7 @@ public struct MenuBarPanelView: View {
                 if let onStopDictation {
                     Button("Stop") { onStopDictation() }
                         .buttonStyle(.borderedProminent)
-                        .tint(HarcBrand.live)
+                        .tint(HarcBrand.captureAction)
                 }
             }
         }
@@ -379,72 +288,13 @@ public struct MenuBarPanelView: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: HarcSpacing.lg) {
-                // Hero: Harc's presence, capture state, and the two primary
-                // actions. The level meter stays diagnostic rather than
-                // carrying the app's personality by itself.
-                VStack(alignment: .leading, spacing: HarcSpacing.md) {
-                    presenceHero
-                    primaryControls
-                    if onStartDictation != nil, dictationActive || dictationStatusText != nil {
-                        dictationStatusRow
-                    }
-                    if !dictationActive {
-                        secondaryControlsRow
-                    }
-                }
-
-                // The budget: everything below is always visible, nothing
-                // scrolls. Conditional detail — readiness rows, recovery,
-                // capture paths, countdowns — lives behind the status row,
-                // which opens the Library's Activity surface. A menu-bar
-                // panel that scrolls is a window in denial.
-                statusRow
-
-                if !recordingState.isRecording, !dictationActive,
-                   let intervals = todayRecordingIntervals {
-                    Button(action: onOpenWindow) {
-                        VStack(alignment: .leading, spacing: HarcSpacing.xs) {
-                            HStack {
-                                Text("Today").font(.harcTitle)
-                                Spacer()
-                                Text(intervals.count == 1 ? "1 recording" : "\(intervals.count) recordings")
-                                    .font(.harcCaption)
-                            }
-                            HarcTideDayTimeline(intervals: intervals)
-                                .frame(height: 40) // token-exempt: compact panel day map.
-                        }
-                        .padding(HarcSpacing.sm)
-                        .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
-                    }
-                    .buttonStyle(.plain)
-                    .help("Open today's Library")
-                }
-
-                if recordingState.isRecording {
-                    durabilityLine
-                }
-
-                if hasLastCapture {
-                    Divider()
-                    if trayState.isVisible {
-                        tray
-                            .transition(.opacity)
-                    } else {
-                        compactLastCapture
-                            .transition(.opacity)
-                    }
-                }
-
-                Divider()
-                footer
-            }
-        .padding(.horizontal, HarcSpacing.md)
-        .padding(.top, HarcSpacing.md)
-        .padding(.bottom, HarcSpacing.sm)
+        ViewThatFits(in: .vertical) {
+            panelContent(compact: false).fixedSize(horizontal: false, vertical: true)
+            panelContent(compact: true)
+        }
         .frame(width: 360)
+        .frame(maxHeight: max(320, min(710, (NSScreen.main?.visibleFrame.height ?? 760) - 60)))
         .background { HarcTideBackground() }
-        .animation(.easeInOut(duration: 0.2), value: trayState.isVisible)
         .onAppear { startTicker() }
         .onDisappear { stopTicker() }
         .onChange(of: recordingState.stopRequestedAt) { _, _ in
@@ -453,8 +303,8 @@ public struct MenuBarPanelView: View {
                 updateElapsed()
             }
         }
-        .onChange(of: recordingState.isRecording) { _, isRecording in
-            if isRecording {
+        .onChange(of: recordingState.isRecording) { _, recording in
+            if recording {
                 startTicker()
             } else {
                 stopTicker()
@@ -463,14 +313,105 @@ public struct MenuBarPanelView: View {
         }
     }
 
+    /// Keep the panel stationary on short screens. The compact arrangement
+    /// drops the decorative trace and day map, never recovery or stop actions.
+    private func panelContent(compact: Bool) -> some View {
+        let gap = compact ? HarcSpacing.sm : HarcSpacing.md
+        return VStack(alignment: .leading, spacing: gap) {
+            VStack(alignment: .leading, spacing: gap) {
+                if !showsAutoStopSurface || recordingState.isActiveOrPreparing {
+                    presenceHero(compact: compact)
+                }
+                primaryControls
+                if onStartDictation != nil, dictationActive || dictationStatusText != nil {
+                    dictationStatusRow
+                }
+                if !dictationActive {
+                    secondaryControlsRow
+                }
+            }
+
+            if case .warning(let seconds, let reason) = autoStopPhase,
+               recordingState.isRecording, !recordingState.isStopping {
+                CountdownWarningPanel(
+                    secondsLeft: seconds, totalSeconds: autoStopWarningSeconds, reason: reason,
+                    thresholdMinutes: autoStopThresholdMinutes, micDb: autoStopMicDb,
+                    systemDb: autoStopSystemDb, onKeepRecording: onKeepRecording,
+                    onStopNow: onStopNow, onOpenSettings: { bridge.onOpenSettingsPane(.recording) }
+                )
+            } else if case .stoppedBanner(let reason, let at) = autoStopPhase {
+                autoStoppedBanner(reason: reason, at: at)
+            }
+            HStack {
+                statusRow
+                if case .listening = preRollStatus {
+                    Button("Clear") {
+                        bridge.onClearPreRoll()
+                        clearedBuffer = true
+                    }
+                    .help("Clear buffered audio without starting a recording")
+                    .task(id: clearedBuffer) {
+                        guard clearedBuffer else { return }
+                        try? await Task.sleep(for: .seconds(3))
+                        if !Task.isCancelled { clearedBuffer = false }
+                    }
+                }
+            }
+
+            if !compact, !recordingState.isActiveOrPreparing, !dictationActive, !showsAutoStopSurface,
+               !hasLastCapture, availableUpdate == nil,
+               let intervals = todayRecordingIntervals {
+                Button(action: onOpenWindow) {
+                    VStack(alignment: .leading, spacing: HarcSpacing.xs) {
+                        HStack {
+                            Text("Today").font(.harcTitle)
+                            Spacer()
+                            Text(intervals.count == 1 ? "1 recording" : "\(intervals.count) recordings")
+                                .font(.harcCaption)
+                        }
+                        HarcTideDayTimeline(intervals: intervals)
+                            .frame(height: 40) // token-exempt: compact panel day map.
+                    }
+                    .padding(HarcSpacing.sm)
+                    .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+                }
+                .buttonStyle(.plain)
+                .help("Open today's Library")
+            }
+
+            if recordingState.isRecording {
+                durabilityLine
+            }
+
+            if hasLastCapture && !showsAutoStopSurface && !recordingState.isActiveOrPreparing {
+                Divider()
+                if trayState.isVisible && !compact {
+                    tray
+                        .transition(.opacity)
+                } else {
+                    compactLastCapture
+                        .transition(.opacity)
+                }
+            }
+
+            Divider()
+            footer(compact: compact)
+        }
+        .padding(.horizontal, HarcSpacing.md)
+        .padding(.top, HarcSpacing.md)
+        .padding(.bottom, HarcSpacing.sm)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: trayState.isVisible)
+    }
+
     // MARK: - Sub-views
 
-    private var presenceHero: some View {
-        VStack(spacing: HarcSpacing.md) {
-            HarcTideConditions {
+    private func presenceHero(compact: Bool) -> some View {
+        VStack(spacing: compact ? HarcSpacing.xs : HarcSpacing.md) {
+            if !blocked || recordingState.isRecording {
                 Text(captureReadinessText)
+                    .font(.harcCaption)
                     .lineLimit(2)
-                Text("LOCAL")
+                    .multilineTextAlignment(.center)
             }
             if recordingState.isStopping {
                 Text(recordingState.elapsedText())
@@ -496,46 +437,32 @@ public struct MenuBarPanelView: View {
                 }
                 Text(presenceTitle)
                     .font(.harcLabel)
-                    .foregroundStyle(Color.harc(microphoneIsSilent ? .attention : .live))
-                HarcTideEnergyTrace(samples: amplitudeHistory, isLive: true)
-                    .frame(height: 64)
-                Text("Recent audio activity")
-                    .font(.harcCaption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(microphoneIsSilent ? Color.harc(.attention) : .primary)
+                if !compact {
+                    HarcTideEnergyTrace(samples: amplitudeHistory, isLive: true)
+                        .frame(height: 64)
+                        .accessibilityLabel("Recent audio activity")
+                }
             } else {
-                Button(action: onStartStop) {
-                    HarcPresenceBlob(
-                        state: presenceState,
-                        size: .standard,
-                        audioLevel: { currentAmplitude }
-                    )
+                Button(action: blocked ? bridge.onFixCapture : bridge.onStartRecording) {
+                    VStack(spacing: HarcSpacing.sm) {
+                        HarcPresenceBlob(
+                            state: presenceState,
+                            size: compact ? .compact : .standard,
+                            audioLevel: { currentAmplitude }
+                        )
+                            .accessibilityHidden(true)
+                        Text(startTitle).font(.harcTitle)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Start recording")
-                .help("Start recording")
-                Text(recordingState.isPreparing ? "Starting…" : "Click to record")
-                    .font(.harcTitle)
-                Text(presenceSubtitle)
-                    .font(.harcCaption)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
+                .disabled(recordingState.isPreparing || dictationActive || bridge.recordingStopInFlight)
+                .accessibilityLabel(startTitle)
             }
         }
         .frame(maxWidth: .infinity)
-    }
-
-    private var stateLine: some View {
-        HStack(spacing: HarcSpacing.sm) {
-            Text(presenceTitle)
-                .font(.harcLabel)
-            Spacer()
-            if recordingState.isRecording {
-                Text(elapsedText)
-                    .font(.system(.subheadline, design: .monospaced)) // token-exempt: sized mono readout
-                    .monospacedDigit()
-            }
-        }
     }
 
     private var presenceState: HarcPresenceState {
@@ -566,19 +493,6 @@ public struct MenuBarPanelView: View {
         }
     }
 
-    private var presenceSubtitle: String {
-        switch presenceState {
-        case .ready:
-            "Here when you're ready"
-        case .preparing:
-            "Opening a durable capture"
-        case .attention, .failure:
-            statusSummary
-        case .recording, .recordingAttention, .saving, .saved:
-            statusSummary
-        }
-    }
-
     private var currentAmplitude: Double {
         Double(amplitudeHistory.last ?? 0)
     }
@@ -592,8 +506,8 @@ public struct MenuBarPanelView: View {
 
     /// Footer as proper menu rows: every action a full-width,
     /// hover-highlighted target — no more bare text links.
-    private var footer: some View {
-        VStack(alignment: .leading, spacing: 2) {
+    private func footer(compact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: HarcSpacing.xs) {
             if let availableUpdate {
                 MenuPanelRowButton(
                     icon: "arrow.down.circle.fill",
@@ -622,11 +536,13 @@ public struct MenuBarPanelView: View {
             }
             .keyboardShortcut("q", modifiers: .command)
 
-            Text(appVersionText)
-                .font(.harcCaption.monospacedDigit())
-                .foregroundStyle(.tertiary)
-                .frame(maxWidth: .infinity)
-                .padding(.top, HarcSpacing.sm)
+            if !compact {
+                Text(appVersionText)
+                    .font(.harcCaption.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, HarcSpacing.sm)
+            }
         }
     }
 
@@ -647,11 +563,16 @@ public struct MenuBarPanelView: View {
     // MARK: - Status row (the panel's one line of system state)
 
     private var healthItems: [LocalStackHealthItem] {
-        LocalStackHealthModel.items(for: localStackInput)
+        LocalStackHealthModel.items(for: bridge.localStackHealthInput())
     }
 
     private var statusSummary: String {
         if captureIntegrityWarning != nil { return "Audio capture needs review" }
+        if recordingState.isRecording && !bridge.sttReady { return "Recording audio · Transcription will retry" }
+        if recordingState.isRecording && bridge.captureInputState.systemAudioUnavailable {
+            return "Recording · Microphone only"
+        }
+        if recordingState.isRecording && statusSubtitle == nil { return "Recording audio" }
         return LocalStackHealthModel.summary(for: healthItems)
     }
 
@@ -660,7 +581,7 @@ public struct MenuBarPanelView: View {
     private var statusTone: StatusTone {
         switch statusSummary {
         case "Recording blocked": return .broken
-        case "Ready to record", "Capture ready": return .ready
+        case "Ready to record", "Capture ready", "Recording audio": return .ready
         default: return .attention
         }
     }
@@ -670,10 +591,11 @@ public struct MenuBarPanelView: View {
     private var statusSubtitle: String? {
         if let captureIntegrityWarning { return captureIntegrityWarning }
         if let stopRecovery { return stopRecovery.title }
-        let pending = RecoveryInboxModel.unresolvedCount(in: recoveryArtifacts)
+        let pending = RecoveryInboxModel.unresolvedCount(in: bridge.recoveryArtifacts)
         if pending > 0 { return "\(Pluralize.count(pending, "recording")) awaiting recovery" }
         if case .failed(let reason) = preRollStatus { return "Retroactive record isn't running — \(reason)" }
-        if showsAutoStopSurface { return "Auto-stop countdown running" }
+        if clearedBuffer { return "Buffered audio cleared" }
+        if !bridge.captureInputState.canCapture { return captureReadinessText }
         if case .listening(let banked) = preRollStatus {
             return "Holding the last \(Self.formatBanked(banked)) in memory"
         }
@@ -694,7 +616,7 @@ public struct MenuBarPanelView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(statusSummary)
                         .font(.harcCaption)
-                        .foregroundStyle(statusTone == .ready ? .secondary : .primary)
+                        .foregroundStyle(.primary)
                     if let statusSubtitle {
                         Text(statusSubtitle)
                             .font(.harcCaption)
@@ -704,14 +626,6 @@ public struct MenuBarPanelView: View {
                     }
                 }
                 Spacer(minLength: 8)
-                // The privacy escape hatch stays one tap deep: wiping the
-                // retroactive buffer must not require opening a window.
-                if case .listening = preRollStatus, let onClearPreRoll {
-                    Button("Clear", action: onClearPreRoll)
-                        .font(.harcCaption)
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
-                }
                 Image(systemName: "chevron.right")
                     .font(.harcCaption)
                     .foregroundStyle(.tertiary)
@@ -731,56 +645,11 @@ public struct MenuBarPanelView: View {
             Image(systemName: "internaldrive")
                 .font(.harcCaption)
                 .foregroundStyle(.secondary)
-            Text("\(destinationDisplayText) — safe through a crash.")
+            Text(isClient ? "Saved here first · Sends to your paired Mac" : "Saving on this Mac")
                 .font(.harcCaption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
-    }
-
-    private var localStackInput: LocalStackHealthInput {
-        LocalStackHealthInput(
-            destinationReady: destinationReady,
-            destinationText: destinationReady ? destinationDisplayText : "Destination missing",
-            captureReady: !captureReadinessWarning,
-            captureText: captureReadinessText,
-            sttReady: sttReady,
-            sttText: sttReadinessText,
-            summarizerReady: summarizerReady,
-            summarizerInstalled: summarizerInstalled,
-            summarizerText: summarizerReadinessText,
-            speakerIDReady: speakerIDReady,
-            speakerIDText: speakerIDReadinessText,
-            notificationsReady: notificationsReady,
-            notificationsText: notificationsReadinessText,
-            accessibilityReady: accessibilityReady,
-            accessibilityText: accessibilityReadinessText,
-            dictationHotkeySet: KeyboardShortcuts.getShortcut(for: .pushToTalkDictation) != nil,
-            // Honest count. The zeroing hack that lived here — nine lines of
-            // comment explaining why the panel had to lie to itself to avoid
-            // stating recovery twice — died with the second renderer.
-            pendingRecoveryCount: RecoveryInboxModel.unresolvedCount(in: recoveryArtifacts)
-        )
-    }
-
-    private func readinessRow(
-        icon: String,
-        text: String,
-        status: ReadinessStatus,
-        help: String? = nil
-    ) -> some View {
-        HStack(spacing: HarcSpacing.sm) {
-            Image(systemName: icon)
-                .font(.harcCaption.weight(.semibold))
-                .foregroundStyle(status.color)
-                .frame(width: 14)
-            Text(text)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .foregroundStyle(status.textStyle)
-            Spacer(minLength: 0)
-        }
-        .help(help ?? text)
     }
 
     private var tray: some View {
@@ -805,10 +674,10 @@ public struct MenuBarPanelView: View {
                         Button {
                             onPasteIntoFrontmost()
                         } label: {
-                            Text("Paste")
+                            Text("Paste in \(frontmostAppName)")
                                 .lineLimit(1)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.bordered)
                         .disabled(frontmostPasteDenied || (trayState.lastTranscript ?? "").isEmpty)
                         .help(pasteHelpText(for: frontmostAppName))
                     }
@@ -830,63 +699,53 @@ public struct MenuBarPanelView: View {
         }
     }
 
-    @ViewBuilder
-
     private func autoStoppedBanner(reason: AutoStopController.StopReason, at: Date) -> some View {
         NativeStatusCallout(intent: .warning) {
-            HStack(spacing: HarcSpacing.sm) {
-                Image(systemName: "clock.badge.checkmark")
-                    .foregroundStyle(Color.harc(.attention))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Auto-stopped")
-                        .font(.harcLabel.weight(.semibold))
-                    Text(autoStopSummary(reason: reason, at: at))
-                        .font(.harcCaption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
+            VStack(alignment: .leading, spacing: HarcSpacing.sm) {
+                HStack(spacing: HarcSpacing.sm) {
+                    Image(systemName: "clock.badge.checkmark")
+                        .foregroundStyle(Color.harc(.attention))
+                    VStack(alignment: .leading, spacing: HarcSpacing.xs) {
+                        Text("Auto-stopped")
+                            .font(.harcLabel.weight(.semibold))
+                        Text(autoStopSummary(reason: reason, at: at))
+                            .font(.harcCaption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
                 }
-            }
-            HStack(spacing: HarcSpacing.sm) {
-                Button("Open") { onOpenLastRecording() }
-                    .buttonStyle(.bordered)
-                Button("Resume") { onStartStop() }
-                    .buttonStyle(.borderedProminent)
+                HStack(spacing: HarcSpacing.sm) {
+                    Button("Open", action: bridge.onOpenAutoStop)
+                        .buttonStyle(.bordered)
+                    Button("Dismiss", action: bridge.onDismissAutoStop)
+                        .buttonStyle(.bordered)
+                    Button("Resume", action: bridge.onStartRecording)
+                        .disabled(blocked || recordingState.isActiveOrPreparing || dictationActive)
+                        .buttonStyle(.borderedProminent)
+                }
             }
         }
     }
 
-
-
     private var compactLastCapture: some View {
         VStack(alignment: .leading, spacing: HarcSpacing.sm) {
+            if trayState.isVisible, let outcome = trayState.lastOutcome {
+                stopOutcomeView(outcome)
+            }
+            Text(trayState.lastTitle ?? "Last recording")
+                .font(.harcLabel)
+                .lineLimit(1)
             HStack(spacing: HarcSpacing.sm) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Last capture")
-                        .font(.harcCaption)
-                        .foregroundStyle(.secondary)
-                    Text(trayState.lastTitle ?? "Last recording")
-                        .font(.harcLabel)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                Spacer(minLength: 8)
-                if canOpenLastRecording {
-                    Button("Open") { onOpenLastRecording() }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                }
-                Button("Copy") { onCopy() }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled((trayState.lastTranscript ?? "").isEmpty)
+                if canOpenLastRecording { Button("Open", action: onOpenLastRecording) }
+                Button("Copy", action: onCopy).disabled((trayState.lastTranscript ?? "").isEmpty)
                 if let frontmostAppName {
-                    Button("Paste") { onPasteIntoFrontmost() }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
+                    Button("Paste in \(frontmostAppName)", action: onPasteIntoFrontmost)
+                        .lineLimit(1)
                         .disabled(frontmostPasteDenied || (trayState.lastTranscript ?? "").isEmpty)
                         .help(pasteHelpText(for: frontmostAppName))
                 }
             }
+            .controlSize(.small)
             if let pasteStatusMessage {
                 pasteStatus(pasteStatusMessage)
             } else if frontmostPasteDenied, let frontmostAppName {
@@ -908,7 +767,7 @@ public struct MenuBarPanelView: View {
         HStack(alignment: .top, spacing: HarcSpacing.sm) {
             Image(systemName: stopOutcomeIcon(outcome.kind))
                 .foregroundStyle(stopOutcomeColor(outcome.kind))
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: HarcSpacing.xs) {
                 Text(outcome.title)
                     .font(.harcLabel.weight(.semibold))
                 Text(outcome.detail)
@@ -944,11 +803,6 @@ public struct MenuBarPanelView: View {
         trayState.lastRecordingID != nil || trayState.lastWavPath != nil
     }
 
-    private var destinationDisplayText: String {
-        guard !destinationPath.isEmpty else { return "Destination ready" }
-        return "Saving to \(URL(fileURLWithPath: destinationPath).lastPathComponent)"
-    }
-
     private var showsAutoStopSurface: Bool {
         switch autoStopPhase {
         case .warning, .stoppedBanner:
@@ -973,7 +827,7 @@ public struct MenuBarPanelView: View {
         case .hardCap:
             return "\(duration)Stopped \(recency) at the hard duration cap."
         case .captureStalled:
-            return "\(duration)Stopped \(recency) — audio capture ended. What was captured is saved."
+            return "\(duration)Stopped \(recency) because the audio input stopped responding."
         }
     }
 

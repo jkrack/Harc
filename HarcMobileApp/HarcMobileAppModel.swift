@@ -139,7 +139,6 @@ enum HarcMobileCaptureQualificationConfiguration {
 @MainActor
 @Observable
 final class HarcMobileAppModel {
-    let libraryActions = HarcMobileLibraryActionPresenter()
 
     enum Readiness: Equatable {
         case starting
@@ -150,6 +149,7 @@ final class HarcMobileAppModel {
     }
 
     private(set) var readiness: Readiness = .starting
+    private(set) var recoveredIDs: Set<UUID> = []
     private(set) var bootstrapCompleted = false
     private(set) var rejectedCaptureMetadataFiles: [URL] = []
     private(set) var localTranscription: HarcMobileLocalTranscriptionCoordinator?
@@ -386,6 +386,7 @@ final class HarcMobileAppModel {
             localTranscription?.setForeground(
                 UIApplication.shared.applicationState == .active && UIApplication.shared.isProtectedDataAvailable
             )
+            recoveredIDs = Set(recovered.map { $0.originRecordingID.recordingUUID })
             readiness = .ready(
                 deviceID: identity.deviceID,
                 recoveredRecordings: recovered.count
@@ -483,6 +484,9 @@ final class HarcMobileAppModel {
         protectionGeneration &+= 1
         captureCoordinator?.invalidatePendingStart()
         localTranscription?.setForeground(false)
+        if let pairingCoordinator {
+            pairingCoordinator.cancelPairing(pairingCoordinator.window)
+        }
         protectedLibraryCache.protectedDataWillBecomeUnavailable()
         libraryCoordinator?.setForeground(false)
         recordingEdits?.setForeground(false)

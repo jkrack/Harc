@@ -133,7 +133,7 @@ final class HarcMobileReleaseReadinessUITests: XCTestCase {
             app.staticTexts.matching(
                 NSPredicate(
                     format: "label CONTAINS %@",
-                    "Saved on this iPhone first, then sent to your Mac"
+                    "Recordings stay on this iPhone. Pair a Mac later if you like."
                 )
             ).firstMatch.exists
         )
@@ -329,8 +329,7 @@ final class HarcMobileReleaseReadinessUITests: XCTestCase {
         expectation(for: unpairedStatus, evaluatedWith: transferStatus)
         waitForExpectations(timeout: 10)
         let sendNow = app.buttons["harc.mobile.sync.retry-transfers"]
-        XCTAssertTrue(sendNow.exists)
-        XCTAssertFalse(sendNow.isEnabled)
+        XCTAssertFalse(sendNow.exists, "A transfer action needs a queued recording and an authorized Mac.")
 
         XCTAssertFalse(app.staticTexts["Everything is up to date"].exists)
         let libraryStatus = app.descendants(matching: .any)["harc.mobile.library.refresh-status"]
@@ -847,7 +846,7 @@ final class HarcMobileReleaseReadinessUITests: XCTestCase {
                 .waitForExistence(timeout: 15)
         )
         XCTAssertTrue(
-            app.staticTexts["Recording stopped when storage ran out. Harc saved the durable portion. Check free space before recording again."]
+            app.staticTexts["Recording stopped when storage ran out. Audio up to the last save is on this iPhone. Check free space before recording again."]
                 .waitForExistence(timeout: 30)
         )
         XCTAssertTrue(app.staticTexts["Saved on this iPhone"].exists)
@@ -896,10 +895,16 @@ final class HarcMobileReleaseReadinessUITests: XCTestCase {
         )
         app.launch()
         XCTAssertTrue(
-            app.staticTexts["Recovered 1 durable recording"]
+            app.buttons["harc.mobile.recovered"]
                 .waitForExistence(timeout: 15)
         )
         XCTAssertTrue(app.staticTexts["Tap to record"].exists)
+        let recovery = app.buttons["harc.mobile.recovered"]
+        XCTAssertTrue(recovery.label.contains("1 recovered recording"))
+        recovery.tap()
+        XCTAssertTrue(app.navigationBars["Recovered"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@",
+            "harc.mobile.local.recording.")).firstMatch.waitForExistence(timeout: 10))
         XCTAssertEqual(app.state, .runningForeground)
 #endif
     }
@@ -1063,7 +1068,7 @@ final class HarcMobileReleaseReadinessUITests: XCTestCase {
                     XCTAssertTrue(sync.waitForExistence(timeout: 10))
                     XCTAssertEqual(sync.label, "Sync status")
                 } else {
-                    XCTAssertEqual(host.label, "Mac connection")
+                    XCTAssertEqual(host.label, "Settings")
                     XCTAssertEqual(host.value as? String, "\(name), unavailable")
                 }
                 let shot = XCTAttachment(screenshot: app.screenshot())
@@ -1138,7 +1143,7 @@ final class HarcMobileReleaseReadinessUITests: XCTestCase {
         try app.performAccessibilityAudit(for: .contrast) { issue in
             if let element = issue.element,
                identifiers.contains(element.identifier)
-                || ["Refresh Library", "Setup & Sync", "All"].contains(element.label) {
+                || ["Refresh Library", "Setup & Sync", "All dates"].contains(element.label) {
                 actionFindings.append("\(element.identifier) \(element.label): \(issue.compactDescription)")
             }
             return true

@@ -33,7 +33,8 @@ struct WelcomeFlowModelTests {
     func defaultStepsCoverProductConcepts() {
         let ids = WelcomeFlowModel.defaultSteps.map(\.id)
 
-        #expect(ids == ["canvas", "local", "dictation", "setup", "start"])
+        #expect(WelcomeFlowModel().selectedStep.id == WelcomeFlowModel.setupStepID)
+        #expect(ids == ["setup", "canvas", "local", "dictation", "start"])
         #expect(WelcomeFlowModel.defaultSteps.contains { $0.body.localizedCaseInsensitiveContains("local") })
         #expect(WelcomeFlowModel.defaultSteps.contains { $0.body.localizedCaseInsensitiveContains("LLM") })
     }
@@ -42,9 +43,8 @@ struct WelcomeFlowModelTests {
     func setupStepMentionsDownloads() {
         let setup = WelcomeFlowModel.defaultSteps.first { $0.id == WelcomeFlowModel.setupStepID }
         #expect(setup != nil)
-        // The audit's headline gap: onboarding must actually say a model
-        // downloads, its rough size, and where the bytes come from.
-        #expect(setup?.body.contains("Audio is not uploaded for transcription") == true)
+        #expect(setup?.body.contains("audio stays on this Mac") == true)
+        #expect(setup?.body.contains("new recordings go to your paired Host") == true)
         #expect(setup?.primaryPoint.localizedCaseInsensitiveContains("Hugging Face") == true)
     }
 }

@@ -23,9 +23,13 @@ public final class LibraryMaintenanceStore: ObservableObject {
 
     @Published public private(set) var job: Job = .idle
     /// Recordings whose transcript came from an older engine.
-    @Published public private(set) var reprocessBacklog: Int = 0
+    @Published public private(set) var reprocessBacklog: Int?
     /// Recordings with a transcript but no search index.
-    @Published public private(set) var indexBacklog: Int = 0
+    @Published public private(set) var indexBacklog: Int?
+    @Published public private(set) var checking = false
+    @Published public private(set) var failedIndexCount = 0
+    private var refreshID = UUID()
+    static let batchLimit = 1000
     /// Outcome of the last reprocess run, for a result line in Settings.
     @Published public private(set) var lastOutcome: String?
 
@@ -52,35 +56,46 @@ public final class LibraryMaintenanceStore: ObservableObject {
 
     /// Recompute both backlogs. Cheap enough to call whenever Settings appears.
     public func refreshBacklogs() async {
-        guard let store else { return }
-        if let transcriber = transcriberProvider() {
-            reprocessBacklog = (try? await store.reprocessBacklogCount(
-                currentModelID: transcriber.modelID
-            )) ?? 0
-        } else {
-            reprocessBacklog = 0
+        let request = UUID()
+        refreshID = request
+        checking = true
+        var stale: Int?
+        var unindexed: Int?
+        if let store {
+            if let transcriber = transcriberProvider() {
+                stale = try? await store.reprocessBacklogCount(currentModelID: transcriber.modelID)
+            }
+            unindexed = try? await store.recordingsNeedingIndex().count
         }
-        indexBacklog = ((try? await store.recordingsNeedingIndex()) ?? []).count
+        guard refreshID == request else { return }
+        reprocessBacklog = stale
+        indexBacklog = unindexed
+        checking = false
     }
 
     // MARK: - Reprocess
 
     public func startReprocess() {
-        guard !job.isRunning, let store, let transcriber = transcriberProvider() else { return }
-
+        guard !job.isRunning, !checking, let store, let reprocessBacklog, reprocessBacklog > 0 else { return }
+        guard let transcriber = transcriberProvider() else {
+            self.reprocessBacklog = nil
+            lastOutcome = "The speech engine is unavailable. Check again when it’s ready."
+            return
+        }
+        let limit = min(Self.batchLimit, reprocessBacklog)
         let reprocessor = ArchiveReprocessor(store: store)
         self.reprocessor = reprocessor
-        job = .reprocessing(.init(completed: 0, total: reprocessBacklog, failed: 0, currentTitle: nil))
+        job = .reprocessing(.init(completed: 0, total: limit, failed: 0, currentTitle: nil))
         lastOutcome = nil
 
         activeTask = Task { [weak self] in
             let outcome = await reprocessor.reprocessStale(
-                using: transcriber,
+                using: transcriber, limit: limit,
                 onProgress: { progress in
                     // Hop to the main actor to publish; the callback arrives on
                     // the reprocessor's executor.
                     Task { @MainActor in
-                        guard let store = self, store.job.isRunning else { return }
+                        guard let store = self, store.reprocessor === reprocessor else { return }
                         store.job = .reprocessing(progress)
                     }
                 }
@@ -92,9 +107,11 @@ public final class LibraryMaintenanceStore: ObservableObject {
     }
 
     private func finishReprocess(_ outcome: ArchiveReprocessor.Outcome) {
+        checking = true
         job = .idle
         reprocessor = nil
         var parts: [String] = []
+        if outcome.queryFailed { parts.append("Couldn’t read the recording list. Please try again.") }
         if outcome.reprocessed > 0 {
             parts.append("\(outcome.reprocessed) re-transcribed")
         }
@@ -108,49 +125,49 @@ public final class LibraryMaintenanceStore: ObservableObject {
     // MARK: - Search index
 
     public func startIndexing() {
-        guard !job.isRunning, store != nil else { return }
+        guard !job.isRunning, !checking, let store, let indexBacklog, indexBacklog > 0 else { return }
         job = .indexing(completed: 0, total: indexBacklog)
+        failedIndexCount = 0
         lastOutcome = nil
 
         activeTask = Task { [weak self] in
             guard let self else { return }
-            guard let store = self.store else { return }
-            let pending = (try? await store.recordingsNeedingIndex()) ?? []
-            var done = 0
-            for recording in pending {
-                if Task.isCancelled { break }
-                guard let id = recording.id,
-                      let text = recording.transcriptText,
-                      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                else { continue }
-
-                let durationMs = recording.endedAt.map {
-                    Int($0.timeIntervalSince(recording.startedAt) * 1000)
-                }
-                // Per-recording failure is survivable: skip and keep going
-                // rather than abandoning the rest of the library.
-                _ = try? await store.indexTranscript(
-                    recordingID: id,
-                    text: text,
-                    durationMs: durationMs,
-                    embedder: self.embedder
-                )
-                done += 1
-                let snapshot = done
-                let total = pending.count
-                await MainActor.run { [weak self] in
-                    guard let self, self.job.isRunning else { return }
-                    self.job = .indexing(completed: snapshot, total: total)
-                }
-            }
-            await MainActor.run { [weak self] in
-                guard let self else { return }
+            defer {
+                self.checking = true
                 self.job = .idle
-                self.lastOutcome = done > 0
-                    ? "\(done) recording\(done == 1 ? "" : "s") indexed for search."
-                    : "Everything was already indexed."
                 Task { await self.refreshBacklogs() }
             }
+            let pending: [Recording]
+            do {
+                pending = try await store.recordingsNeedingIndex()
+            } catch {
+                self.indexBacklog = nil
+                self.lastOutcome = "Couldn’t read the search backlog. Please try again."
+                return
+            }
+            var indexed = 0
+            for (offset, recording) in pending.enumerated() {
+                if Task.isCancelled { break }
+                defer { self.job = .indexing(completed: offset + 1, total: pending.count) }
+                guard let id = recording.id, let text = recording.transcriptText,
+                      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    self.failedIndexCount += 1
+                    continue
+                }
+                let durationMs = recording.endedAt.map { Int($0.timeIntervalSince(recording.startedAt) * 1000) }
+                do {
+                    let count = try await store.indexTranscript(
+                        recordingID: id, text: text, durationMs: durationMs, embedder: self.embedder
+                    )
+                    if count > 0 { indexed += 1 } else { self.failedIndexCount += 1 }
+                } catch {
+                    self.failedIndexCount += 1
+                }
+            }
+            var parts = ["\(indexed) indexed for search"]
+            if self.failedIndexCount > 0 { parts.append("\(self.failedIndexCount) failed") }
+            if Task.isCancelled { parts.append("stopped early") }
+            self.lastOutcome = parts.joined(separator: " · ")
         }
     }
 
@@ -176,13 +193,8 @@ public final class LibraryMaintenanceStore: ObservableObject {
         if let reprocessor {
             Task { await reprocessor.cancel() }
         }
-        // `.indexing` has no in-flight callback to land the final state, so
-        // settle here; reprocess finishes through its own completion path.
-        if case .indexing = job {
-            job = .idle
-            lastOutcome = "Stopped early."
-            Task { await refreshBacklogs() }
-        }
+        // The in-flight database call still owns its result. Keep the job
+        // occupied until its task exits, so it cannot finish over a new job.
     }
 
     /// The embedder search should use, so the query is embedded by the same

@@ -62,6 +62,8 @@ public actor ArchiveReprocessor {
         public var missingAudio: Int
         /// True when the run ended early because it was cancelled.
         public var cancelled: Bool
+        /// An unreadable inventory must never be presented as an empty one.
+        public var queryFailed: Bool = false
 
         public init(reprocessed: Int, failed: Int, missingAudio: Int, cancelled: Bool) {
             self.reprocessed = reprocessed
@@ -110,7 +112,9 @@ public actor ArchiveReprocessor {
                 limit: limit
             )
         } catch {
-            return Outcome(reprocessed: 0, failed: 0, missingAudio: 0, cancelled: false)
+            var outcome = Outcome(reprocessed: 0, failed: 0, missingAudio: 0, cancelled: false)
+            outcome.queryFailed = true
+            return outcome
         }
 
         var reprocessed = 0
@@ -119,7 +123,7 @@ public actor ArchiveReprocessor {
         let total = work.count
 
         for recording in work {
-            if cancelled {
+            if cancelled || Task.isCancelled {
                 return Outcome(
                     reprocessed: reprocessed,
                     failed: failed,
@@ -127,7 +131,7 @@ public actor ArchiveReprocessor {
                     cancelled: true
                 )
             }
-            guard let id = recording.id else { continue }
+            guard recording.id != nil else { continue }
 
             onProgress?(Progress(
                 completed: reprocessed + failed + missing,

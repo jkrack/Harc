@@ -10,7 +10,29 @@ enum FirstCaptureChoice: Equatable {
 /// Entry points only. Capture, permissions, persistence and recovery remain
 /// owned by the existing recording and Quick Thoughts controllers.
 struct FirstCaptureGuideView: View {
-    let canStartRecording: Bool
+    let blocker: FirstCaptureBlocker?
+
+    static func blocker(bridge: HarcAppBridge) -> FirstCaptureBlocker? {
+        FirstCaptureBlocker.resolve(
+            busy: bridge.recordingState.isActiveOrPreparing || bridge.recordingStopInFlight,
+            destination: bridge.destinationReady,
+            microphoneAccess: bridge.captureInputState.permissionGranted
+                || RecordingPermissionService.microphone.canPromptInProcess,
+            input: bridge.captureInputState.micAvailable
+        )
+    }
+
+    static func openRepair(bridge: HarcAppBridge) {
+        switch blocker(bridge: bridge) {
+        case .microphoneAccess:
+            RecordingPermissionRepair.openSettings(for: .microphone)
+        case .busy:
+            return
+        case .destination, .microphone, nil:
+            bridge.onOpenSettingsPane(.recording)
+        }
+    }
+
     let offersThoughts: Bool
     let choose: (FirstCaptureChoice) -> Void
     let openSetup: () -> Void
@@ -31,9 +53,17 @@ struct FirstCaptureGuideView: View {
                         .font(.harcBody)
                     choice(
                         "Record a meeting", symbol: "waveform",
-                        detail: "Start, speak a few sentences, then choose Stop in the sidebar. Open the saved recording in the Library to play it back. The transcript can finish later; use Copy for Prompt when text is ready.",
-                        action: "Start Recording", id: "recording", enabled: canStartRecording
+                        detail: "Start, speak a few sentences, then choose Stop in the sidebar. Open the saved recording in the Library to play it back. Use Copy for Prompt once the transcript is ready.",
+                        action: "Start Recording", id: "recording", enabled: blocker == nil
                     ) { choose(.recording) }
+                    if let blocker {
+                        Label(blocker.message, systemImage: "exclamationmark.circle")
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let action = blocker.action {
+                            Button(action, action: openSetup)
+                                .accessibilityIdentifier("harc.firstCapture.setup")
+                        }
+                    }
                     if offersThoughts {
                         choice(
                             "Quick Thought", symbol: "text.bubble",
@@ -42,15 +72,17 @@ struct FirstCaptureGuideView: View {
                         ) { choose(.quickThought) }
                         choice(
                             "Try dictation here", symbol: "mic",
-                            detail: "Practice in a new Quick Thought: choose Speak, say a sentence, then Stop and Add. Review the text and copy it. This trial needs no Accessibility permission or other app.",
+                            detail: "In a new Quick Thought, choose Speak, say a sentence, then Stop and Add. Review the text and copy it. This trial needs no Accessibility permission or other app.",
                             action: "Try Dictation", id: "dictation", enabled: true
                         ) { choose(.dictation) }
                     }
                     Text("Microphone access and a recording folder are needed for recordings. Speech models prepare separately. Summaries and automatic paste are optional.")
                         .font(.harcCaption)
                         .foregroundStyle(.secondary)
-                    Button("Check Setup", systemImage: "checklist", action: openSetup)
-                        .accessibilityIdentifier("harc.firstCapture.setup")
+                    if blocker == nil {
+                        Button("Recording Settings", systemImage: "gearshape", action: openSetup)
+                            .accessibilityIdentifier("harc.firstCapture.setup")
+                    }
                 }
             }
             .accessibilityIdentifier("harc.firstCapture.content")
@@ -72,5 +104,36 @@ struct FirstCaptureGuideView: View {
                 .accessibilityIdentifier("harc.firstCapture.\(id)")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+
+enum FirstCaptureBlocker: Equatable {
+    case busy, destination, microphoneAccess, microphone
+
+    static func resolve(busy: Bool, destination: Bool, microphoneAccess: Bool, input: Bool) -> Self? {
+        if busy { return .busy }
+        if !destination { return .destination }
+        if !microphoneAccess { return .microphoneAccess }
+        if !input { return .microphone }
+        return nil
+    }
+
+    var message: String {
+        switch self {
+        case .busy: "Finish the current recording and save it first."
+        case .destination: "Choose an available folder for your recordings."
+        case .microphoneAccess: "Allow microphone access to record your voice."
+        case .microphone: "Connect a microphone or select another input."
+        }
+    }
+
+    var action: String? {
+        switch self {
+        case .busy: nil
+        case .destination: "Choose Folder…"
+        case .microphoneAccess: "Open Microphone Settings"
+        case .microphone: "Choose Microphone…"
+        }
     }
 }

@@ -7,6 +7,11 @@ struct CombineSessionContext: Identifiable, Equatable {
     let day: Date
     let preselectedRecordingID: Int64?
 
+    func initialSelection(eligible: Set<Int64>) -> Set<Int64> {
+        guard let id = preselectedRecordingID, eligible.contains(id) else { return [] }
+        return [id]
+    }
+
     var id: String { "\(day.timeIntervalSince1970)-\(preselectedRecordingID ?? -1)" }
 }
 
@@ -27,11 +32,10 @@ struct CombineSessionSheet: View {
     @State private var loading = true
     @State private var creationError: String?
 
-    private var selectableCount: Int {
-        dayRecordings.filter { rec in
-            guard let id = rec.id else { return false }
-            return !alreadyGrouped.contains(id)
-        }.count
+    @State private var creating = false
+
+    private var eligible: Set<Int64> {
+        Set(dayRecordings.compactMap(\.id)).subtracting(alreadyGrouped)
     }
 
     var body: some View {
@@ -46,11 +50,20 @@ struct CombineSessionSheet: View {
                 ProgressView()
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.vertical, HarcSpacing.xl)
-            } else if selectableCount < 2 {
+            } else if eligible.count < 2 {
                 Text("A session needs at least two recordings from the same day that aren't already grouped.")
                     .font(.harcBody)
                     .foregroundStyle(.secondary)
             } else {
+                HStack {
+                    Text(context.day, style: .date)
+                    Spacer()
+                    Button("Select all") { checked = eligible }
+                        .disabled(checked == eligible)
+                    Button("Clear") { checked.removeAll() }
+                        .disabled(checked.isEmpty)
+                }
+                .controlSize(.small)
                 List {
                     ForEach(dayRecordings) { rec in
                         recordingRow(rec)
@@ -69,11 +82,13 @@ struct CombineSessionSheet: View {
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { onCancel() }
-                Button("Create Session") { create() }
+                Button("Create session with \(Pluralize.count(checked.count, "recording"))") { create() }
                     .buttonStyle(.borderedProminent)
                     .disabled(checked.count < 2)
             }
         }
+        .disabled(creating)
+        .interactiveDismissDisabled(creating)
         .padding(HarcSpacing.xl)
         .frame(width: 440)
         .task { await load() }
@@ -105,22 +120,25 @@ struct CombineSessionSheet: View {
     }
 
     private func load() async {
-        let recs = (try? await store.recordings(onDay: context.day)) ?? []
-        let grouped = (try? await store.sessionMemberRecordingIDs()) ?? []
-        // Chronological reads better than the store's pinned-first ordering
-        // when the user is assembling a day.
-        dayRecordings = recs.sorted { $0.startedAt < $1.startedAt }
-        alreadyGrouped = grouped
-        // Pre-check everything available; the menu's origin row is included
-        // by construction. Unchecking is one click, re-finding rows isn't.
-        checked = Set(dayRecordings.compactMap(\.id)).subtracting(grouped)
-        loading = false
+        defer { loading = false }
+        do {
+            let recs = try await store.recordings(onDay: context.day)
+            let grouped = try await store.sessionMemberRecordingIDs()
+            dayRecordings = recs.sorted { $0.startedAt < $1.startedAt }
+            alreadyGrouped = grouped
+            checked = context.initialSelection(eligible: eligible)
+        } catch {
+            creationError = "Couldn’t load the day’s recordings. Please reopen this sheet."
+        }
     }
 
     private func create() {
         let ids = dayRecordings.compactMap(\.id).filter { checked.contains($0) }
         let title = titleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard ids.count >= 2, !creating else { return }
+        creating = true
         Task {
+            defer { creating = false }
             do {
                 let sessionID = try await store.createSession(
                     recordingIDs: ids,

@@ -33,6 +33,7 @@ final class HarcMobileLibraryActionPresenter {
 /// The Library row owns quick actions; Notes stays focused on writing.
 struct HarcMobileLibraryRecordingActions: ViewModifier {
     @Environment(HarcMobileAppModel.self) private var model
+    @Environment(HarcMobileLibraryActionPresenter.self) private var actions
     let reference: HarcMobileRecordingReference
     let host: LibraryRecordingSummary?
     let local: HarcMobileLocalRecording?
@@ -58,11 +59,6 @@ struct HarcMobileLibraryRecordingActions: ViewModifier {
                 removeAction
             }
             .accessibilityAction(named: pinned ? "Unpin recording" : "Pin recording") { togglePin() }
-            .onChange(of: model.recordingEdits?.status(for: reference)) { _, status in
-                if status == .saveFailed {
-                    model.libraryActions.message = "Couldn’t save this change on iPhone. Open the recording and try saving again."
-                }
-            }
     }
 
     private var pinAction: some View {
@@ -81,12 +77,15 @@ struct HarcMobileLibraryRecordingActions: ViewModifier {
         }.tint(.blue)
     }
     private var removeAction: some View {
-        Button("Remove", systemImage: "trash", role: .destructive) {
+        // A destructive swipe button tells List to animate a deletion before
+        // confirmation. Keep the row until the verified removal succeeds.
+        Button("Remove", systemImage: "trash") {
             requestRemoval()
         }
+        .tint(.red)
     }
     private func requestRemoval() {
-        model.libraryActions.requestRemoval(
+        actions.requestRemoval(
             local: local,
             captureIsActive: model.captureCoordinator?.isRecording == true
         )
@@ -101,9 +100,69 @@ struct HarcMobileLibraryRecordingActions: ViewModifier {
                 requestedValue,
                 for: reference
             ) else {
-                model.libraryActions.message = "Pin changes aren’t available while protected Library data is locked. Unlock your iPhone and try again."
+                actions.message = "Pin changes aren’t available while protected Library data is locked. Unlock your iPhone and try again."
                 return
+            }
+            await model.recordingEdits?.flushNotes()
+            if model.recordingEdits?.status(for: reference) == .saveFailed {
+                actions.message = "Couldn’t save this change on iPhone. Open the recording and try saving again."
             }
         }
     }
+}
+
+/// Each navigation surface has its own stable presenter. An action on a
+/// transient swipe row never leaks into a different tab or sheet.
+struct HarcMobileLibraryActionPresentation: ViewModifier {
+    @Environment(HarcMobileAppModel.self) private var model
+    @State private var actions = HarcMobileLibraryActionPresenter()
+
+    func body(content: Content) -> some View {
+        content.environment(actions)
+        .confirmationDialog(
+            "Remove iPhone copy?",
+            isPresented: libraryRemovalIsPresented,
+            titleVisibility: .visible,
+            presenting: actions.pendingRemoval
+        ) { recording in
+            Button("Remove iPhone copy", role: .destructive) {
+                actions.pendingRemoval = nil
+                do {
+                    guard let transfer = model.transferCoordinator,
+                          model.captureCoordinator?.isRecording != true else {
+                        actions.message = "Wait until recording finishes and try again."
+                        return
+                    }
+                    try transfer.removeVerifiedLocalCopy(recording)
+                } catch {
+                    actions.message = "Couldn’t remove the iPhone copy. Your Mac recording is unchanged."
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                actions.pendingRemoval = nil
+            }
+        } message: { _ in
+            Text("Your Mac has confirmed a verified copy. This removes local playback audio from this iPhone. Notes and the Mac recording stay in your Library.")
+        }
+        .alert("Recording", isPresented: libraryMessageIsPresented) {
+            Button("OK") { actions.message = nil }
+        } message: {
+            Text(actions.message ?? "")
+        }
+    }
+
+    private var libraryRemovalIsPresented: Binding<Bool> {
+        Binding(
+            get: { actions.pendingRemoval != nil },
+            set: { if !$0 { actions.pendingRemoval = nil } }
+        )
+    }
+
+    private var libraryMessageIsPresented: Binding<Bool> {
+        Binding(
+            get: { actions.message != nil },
+            set: { if !$0 { actions.message = nil } }
+        )
+    }
+
 }

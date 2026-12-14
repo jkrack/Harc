@@ -114,7 +114,7 @@ final class HarcMobileRecordingEdits {
             case .saving: "Saving on iPhone…"
             case .savedOnPhone: "Saved on iPhone"
             case .waitingForMac: "Saved on iPhone · Waiting for Mac"
-            case .synced: "Synced"
+            case .synced: "Saved on iPhone · Synced with Mac"
             case .conflict: "Saved on iPhone · Review Mac changes"
             case .differentMac: "Saved on iPhone · Paired Mac changed"
             case .saveFailed: "Couldn’t save on iPhone. Keep this recording open and try again."
@@ -214,16 +214,18 @@ final class HarcMobileRecordingEdits {
 
     /// Explicit conflict choice. Keeping the phone text authorizes a new edit
     /// against the displayed Mac revision, without losing subsequent typing.
-    func resolveNotes(_ reference: HarcMobileRecordingReference, useMac: Bool) {
-        guard let host = conflicts[reference], var entry = entries[reference], let coordinator else { return }
+    @discardableResult
+    func resolveNotes(_ reference: HarcMobileRecordingReference, useMac: Bool) -> Bool {
+        guard foreground, let host = conflicts[reference], var entry = entries[reference],
+              let coordinator, statuses[reference] == .conflict else { return false }
         do {
-            guard entry.binding == (try coordinator.recordingEditBinding()) else { return }
+            guard entry.binding == (try coordinator.recordingEditBinding()) else { return false }
             for conflict in coordinator.conflicts where conflict.canonicalRecordingID == host.summary.canonicalID {
                 if try coordinator.mutationKind(for: conflict) == .setNotes {
                     try coordinator.acceptHostValue(for: conflict)
                 }
             }
-        } catch { return }
+        } catch { return false }
         conflicts.removeValue(forKey: reference)
         let local = entry.notes.text
         entry.notes = .init(text: host.notesMarkdown ?? "")
@@ -232,6 +234,7 @@ final class HarcMobileRecordingEdits {
         entries[reference] = entry
         statuses[reference] = .saving
         persistPending(); synchronize()
+        return true
     }
 
     @discardableResult

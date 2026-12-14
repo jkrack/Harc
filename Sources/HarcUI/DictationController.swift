@@ -278,6 +278,13 @@ public final class DictationController {
         state.setPendingDeepLink(nil)
     }
 
+    /// If the requester could not be identified, the only verifiable
+    /// destination is the clipboard. Preview and delivery use the same rule.
+    private func isLinkRequester(_ target: String?, origin: Origin?) -> Bool {
+        guard let origin else { return false }
+        return origin.bundleID == nil || target == nil || target == origin.bundleID
+    }
+
     /// A short line for the HUD pill.
     ///
     /// The pill renders two lines of caption text, so a full
@@ -375,6 +382,19 @@ public final class DictationController {
         // prompt can't race the push-to-talk key-hold.
         let current = Attempt(mode: mode, context: capturedContext, origin: origin, quickThought: quickThought)
         attempt = current
+        state.setSessionPresentation(mode: mode) { [weak self, weak current] in
+            guard let self, let current, self.attempt === current else { return "Stop dictation" }
+            if current.quickThought != nil { return "Stop and add to Quick Thoughts" }
+            let target = self.paster.frontmostBundleID()
+            let decision = AutoPasteGuard.decide(
+                enabled: self.prefs.dictationInsertsAtCursor, shiftHeld: false,
+                frontmostBundleID: target, deniedBundleIDs: self.prefs.pasteDenyListBundleIDs
+            )
+            guard decision == .paste, !self.isLinkRequester(target, origin: current.origin), self.paster.canInsert else {
+                return "Stop and copy"
+            }
+            return "Stop and insert into \(self.paster.frontmostAppName() ?? "the frontmost app")"
+        }
         state.setPhase(.requestingMic)
         state.setContext(capturedContext)
         let permission = await micPermission()
@@ -572,12 +592,22 @@ public final class DictationController {
         let output = await applyMode(to: trimmed, current: current)
         guard attempt === current else { return }
         state.setPhase(.inserting)
+        // Transcription can outlive a switch to a different app. Do not send
+        // the text to an app the user did not see at Stop.
+        if prefs.dictationInsertsAtCursor, paster.frontmostBundleID() != frontmost {
+            paster.copyOnly(output)
+            onDelivered(DictationHistoryEntry(
+                text: output, rawText: output == trimmed ? nil : trimmed,
+                modeName: mode.name, targetAppName: frontmostName, delivery: .copied
+            ))
+            state.setNotice(nil)
+            state.setPhase(.done(DictationDeliveryOutcome(kind: .copied, message: "App changed. Copied to clipboard.")))
+            return
+        }
         // Link-initiated sessions never insert into the app that delivered
         // the link — a webpage that triggered dictation must not receive the
         // transcript. Copy-only with an explicit notice instead.
-        if let origin = current.origin,
-           let originID = origin.bundleID,
-           frontmost == originID {
+        if let origin = current.origin, isLinkRequester(frontmost, origin: origin) {
             paster.copyOnly(output)
             onDelivered(DictationHistoryEntry(
                 text: output,

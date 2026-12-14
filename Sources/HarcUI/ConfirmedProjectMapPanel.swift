@@ -10,7 +10,7 @@ struct ConfirmedProjectMapPanel: View {
         ScrollView {
             VStack(alignment: .leading, spacing: HarcSpacing.lg) {
                 Text("Accepted connections").font(.harcTitle).accessibilityAddTraits(.isHeader)
-                Text("Snapshot of connections you accepted, not independently verified facts.")
+                Text("These links reflect your review. Check the original excerpt for context.")
                     .font(.harcCaption)
                 VStack(alignment: .leading, spacing: HarcSpacing.sm) {
                     Label("Selected recording", systemImage: "waveform").font(.harcLabel)
@@ -21,7 +21,7 @@ struct ConfirmedProjectMapPanel: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .overlay(RoundedRectangle(cornerRadius: HarcSpacing.md).stroke(.secondary))
                 if snapshot.connections.isEmpty {
-                    Text("No accepted project connections in this snapshot. Possible connections may still exist.")
+                    Text("No links accepted for this recording yet.")
                         .font(.harcBody)
                 }
                 ForEach(snapshot.connections) { connection in
@@ -31,11 +31,11 @@ struct ConfirmedProjectMapPanel: View {
                             Text(verbatim: connection.projectName).font(.harcLabel)
                             Text("Accepted association").font(.harcCaption)
                             Text(connection.evidenceIsCurrent
-                                ? "Supporting source unchanged since review. This does not verify meaning."
-                                : "Source or project changed since review. Your accepted connection is retained; its evidence needs review.")
+                                ? "The supporting excerpt is unchanged since your review."
+                                : "The source or project changed. The link remains. Review its original excerpt.")
                                 .font(.harcCaption)
                             DisclosureGroup("Original supporting excerpt") {
-                                Text("Partial historical context, not a current factual claim.").font(.harcCaption)
+                                Text("This excerpt shows part of the source at the time of review.").font(.harcCaption)
                                 Text(verbatim: connection.originalQuote).font(.harcBody).textSelection(.enabled)
                             }
                         }

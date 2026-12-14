@@ -14,8 +14,39 @@ struct ExportServiceTests {
         )
         let md = ExportService.defaultDestination(for: rec, format: .markdown)
         let dx = ExportService.defaultDestination(for: rec, format: .docx)
-        #expect(md.path == "/tmp/harc/2026/2026-04-19/10-00-00.md")
+        #expect(md.path == "/tmp/harc/2026/2026-04-19/10-00-00.export.md")
         #expect(dx.path == "/tmp/harc/2026/2026-04-19/10-00-00.docx")
+    }
+
+    @Test("Library documents survive exports through direct, symlink and hard-linked destinations")
+    func protectsRecordingSources() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("session.md")
+        let rec = Recording(wavPath: directory.appendingPathComponent("session.wav").path,
+                            startedAt: Date(), transcriptText: "Transcript")
+        #expect(throws: ExportError.self) { try ExportService.write(recording: rec, format: .markdown, to: source) }
+        let original = Data("Library source".utf8)
+        try original.write(to: source)
+        let symlink = directory.appendingPathComponent("link.md")
+        let hardlink = directory.appendingPathComponent("alias.md")
+        try FileManager.default.createSymbolicLink(at: symlink, withDestinationURL: source)
+        try FileManager.default.linkItem(at: source, to: hardlink)
+        for url in [source, symlink, hardlink] {
+            #expect(throws: ExportError.self) { try ExportService.write(recording: rec, format: .prompt, to: url) }
+            #expect(try Data(contentsOf: url) == original)
+        }
+        let alias = directory.appendingPathComponent("Finder alias.md")
+        let bookmark = try source.bookmarkData(options: .suitableForBookmarkFile,
+                                               includingResourceValuesForKeys: nil, relativeTo: nil)
+        try URL.writeBookmarkData(bookmark, to: alias)
+        #expect(throws: ExportError.self) { try ExportService.write(recording: rec, format: .markdown, to: alias) }
+        #expect(try Data(contentsOf: source) == original)
+        let copy = ExportService.defaultDestination(for: rec, format: .markdown)
+        try ExportService.write(recording: rec, format: .markdown, to: copy)
+        try Data("New title".utf8).write(to: source, options: .atomic)
+        #expect(try String(contentsOf: copy, encoding: .utf8).contains("Transcript"))
     }
 
     @Test("writes a Markdown file to the given url")
@@ -30,7 +61,7 @@ struct ExportServiceTests {
             startedAt: Date(),
             transcriptText: "hello world"
         )
-        let target = tmp.appendingPathComponent("x.md")
+        let target = tmp.appendingPathComponent("x.export.md")
         try ExportService.write(recording: rec, format: .markdown, to: target)
         let contents = try String(contentsOf: target, encoding: .utf8)
         #expect(contents.contains("hello world"))
@@ -54,7 +85,7 @@ struct ExportServiceTests {
             summaryGeneratedAt: date,
             summarySourceWordCount: 2
         )
-        let target = tmp.appendingPathComponent("x.md")
+        let target = tmp.appendingPathComponent("x.export.md")
         try ExportService.write(recording: rec, format: .markdown, to: target)
         let contents = try String(contentsOf: target, encoding: .utf8)
 
@@ -89,7 +120,7 @@ struct ExportServiceTests {
             summaryGeneratedAt: date,
             summarySourceWordCount: 2
         )
-        let target = tmp.appendingPathComponent("x.md")
+        let target = tmp.appendingPathComponent("x.export.md")
         try ExportService.write(recording: rec, format: .markdown, to: target, includeSummary: false)
         let contents = try String(contentsOf: target, encoding: .utf8)
         #expect(!contents.contains("## Summary"))

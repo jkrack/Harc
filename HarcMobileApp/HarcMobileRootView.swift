@@ -69,9 +69,19 @@ struct HarcMobileRootView: View {
         .tint(recordTabTint)
         .accessibilityIdentifier(HarcMobileAccessibilityID.root)
         .harcMobileCaptureAccessory(isEnabled: showsCaptureAccessory) {
-            if showsCaptureAccessory,
-               let coordinator = model.captureCoordinator,
-               let startedAt = captureAccessoryStartedAt {
+            if showsCaptureAccessory, let outcome = captureOutcome {
+                Button {
+                    presentFinishedRecording(model.captureCoordinator?.state, requested: true)
+                    if presentedRecording == nil { selectedTab = .record }
+                } label: {
+                    Label(outcome, systemImage: "chevron.right.circle")
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .accessibilityIdentifier("harc.mobile.capture.outcome")
+            } else if showsCaptureAccessory,
+                      let coordinator = model.captureCoordinator,
+                      let startedAt = captureAccessoryStartedAt {
                 HarcMobileCaptureAccessory(
                     startedAt: startedAt,
                     title: captureAccessoryTitle(startedAt: startedAt),
@@ -135,6 +145,10 @@ struct HarcMobileRootView: View {
             )
         ) { _ in
             model.applicationDidBecomeActive()
+            if model.captureCoordinator?.state == .microphoneDenied,
+               AVAudioApplication.shared.recordPermission == .granted {
+                model.captureCoordinator?.resetTerminalState()
+            }
         }
         .onReceive(
             NotificationCenter.default.publisher(
@@ -148,6 +162,9 @@ struct HarcMobileRootView: View {
                 for: UIApplication.didEnterBackgroundNotification
             )
         ) { _ in
+            if let coordinator = model.pairingCoordinator {
+                coordinator.cancelPairing(coordinator.window)
+            }
             model.applicationWillResignActive()
         }
         .sheet(isPresented: $showsSetupAndSync) {
@@ -176,10 +193,21 @@ struct HarcMobileRootView: View {
         Task { await capture.start() }
     }
 
-    private func presentFinishedRecording(_ state: HarcMobileCaptureCoordinator.State?) {
+    private var captureOutcome: String? {
+        switch model.captureCoordinator?.state {
+        case .saved: "Saved · Open"
+        case .storageExhausted: "Part saved · Open"
+        case .failed: "Recording issue · Review"
+        default: nil
+        }
+    }
+
+    private func presentFinishedRecording(
+        _ state: HarcMobileCaptureCoordinator.State?, requested: Bool = false
+    ) {
         guard presentedRecording == nil, let state,
               let id = HarcMobilePostRecordingDecision.autoOpenSavedRecording(
-                state: state, isRecordTab: selectedTab == .record
+                state: state, isRecordTab: requested || selectedTab == .record
               ) else { return }
         if case .storageExhausted = state { presentedRecordingWasPartial = true }
         else { presentedRecordingWasPartial = false }
@@ -233,7 +261,7 @@ struct HarcMobileRootView: View {
             return false
         }
         switch state {
-        case .recording, .stopping:
+        case .recording, .stopping, .saved, .storageExhausted, .failed:
             return true
         default:
             return false
@@ -258,7 +286,9 @@ struct HarcMobileRootView: View {
                             "Find a moment",
                             systemImage: "magnifyingglass",
                             description: Text(
-                                "Search titles, tags, and transcripts on your Mac."
+                                model.pairingCoordinator?.pairedHostDisplayName == nil
+                                    ? "Search recording titles on this iPhone."
+                                    : "Search titles on this iPhone and titles, tags and transcripts on your Mac."
                             )
                         )
                         .listRowBackground(HarcTideStyle.cardFill)
@@ -266,7 +296,7 @@ struct HarcMobileRootView: View {
                         librarySearchView(coordinator)
                     }
                 } else {
-                    ProgressView("Opening protected Host Library cache…")
+                    ProgressView("Opening your saved Library…")
                 }
             } footer: {
                 Text(
@@ -276,6 +306,7 @@ struct HarcMobileRootView: View {
         }
         .scrollContentBackground(.hidden)
         .background { HarcTideBackground() }
+        .modifier(HarcMobileLibraryActionPresentation())
         .searchable(
             text: $libraryQuery,
             placement: .navigationBarDrawer(displayMode: .always),
@@ -290,36 +321,17 @@ struct HarcMobileRootView: View {
     }
 
     private var libraryView: some View {
-        List {
-            libraryDayPicker
-                .listRowBackground(Color.clear)
-            libraryTimeline
-                .listRowBackground(Color.clear)
+        let allGroups = unifiedLibraryGroups
+        return List {
+            if !allGroups.isEmpty {
+                libraryTimeline(groups: allGroups).listRowBackground(Color.clear)
+                libraryDayPicker(groups: allGroups).listRowBackground(Color.clear)
+            }
             if !model.rejectedCaptureMetadataFiles.isEmpty {
                 Section { rejectedCaptureMetadataWarning }
             }
             if let attention = libraryAttention {
-                Section {
-                    NavigationLink {
-                        HarcMobileSendingToMacView(setupDestination: .sheet)
-                    } label: {
-                        Label(
-                            attention.title(macName: adoptedHostName ?? "your Mac"),
-                            systemImage: attention.isSecurityBlocked
-                                ? "lock.trianglebadge.exclamationmark"
-                                : "arrow.up.circle"
-                        )
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(
-                            attention.isSecurityBlocked
-                                ? Color.orange : Color.primary
-                        )
-                        .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .accessibilityIdentifier(
-                        HarcMobileAccessibilityID.libraryAttention
-                    )
-                }
+                Section { libraryAttentionRow(attention) }
             }
 
             if let error = model.transferCoordinator?.localRecordingsError {
@@ -329,14 +341,13 @@ struct HarcMobileRootView: View {
                 }
             }
 
-            if !unifiedLibraryGroups.isEmpty, showsLibraryRefreshStatus {
-                Section("Mac Library") { libraryRefreshStatus }
-            }
-
-            if unifiedLibraryGroups.isEmpty {
-                Section { unifiedLibraryEmptyState.listRowBackground(HarcTideStyle.cardFill) }
+            if allGroups.isEmpty {
+                Section {
+                    Button("Go to Record", systemImage: "mic") { selectedTab = .record }
+                    unifiedLibraryEmptyState.listRowBackground(HarcTideStyle.cardFill)
+                }
             } else {
-                let groups = unifiedLibraryGroups.filter { libraryDay == nil || $0.day == libraryDay }
+                let groups = allGroups.filter { libraryDay == nil || $0.day == libraryDay }
                 let pinned = groups.flatMap(\.recordings).filter(isPinned)
                 if !pinned.isEmpty {
                     Section("Pinned") { ForEach(pinned) { unifiedLibraryRow($0) } }
@@ -353,6 +364,7 @@ struct HarcMobileRootView: View {
         }
         .scrollContentBackground(.hidden)
         .background { HarcTideBackground() }
+        .modifier(HarcMobileLibraryActionPresentation())
         .accessibilityIdentifier("harc.mobile.library.local")
         .tabBarMinimizeBehavior(.onScrollDown)
         .refreshable {
@@ -378,13 +390,58 @@ struct HarcMobileRootView: View {
                 host: model.libraryCoordinator?.recordings ?? []
             ), !Task.isCancelled, libraryRevision == revision else { return }
             unifiedLibraryGroups = groups
+            if let selected = libraryDay, !groups.contains(where: { $0.day == selected }) {
+                libraryDay = nil
+            }
         }
     }
 
-    private var libraryTimeline: some View {
+    @ViewBuilder
+    private func libraryAttentionRow(_ attention: HarcMobileLibraryAttention) -> some View {
+        NavigationLink {
+            if case .conflicts = attention {
+                conflictList
+            } else {
+                HarcMobileSendingToMacView(
+                    initialSection: attention == .offlineCache ? .macLibrary : .status,
+                    setupDestination: .sheet
+                )
+            }
+        } label: {
+            Label(
+                attention == .offlineCache ? "Showing saved recordings"
+                    : attention.title(macName: adoptedHostName ?? "your Mac"),
+                systemImage: attention == .offlineCache ? "wifi.slash"
+                    : (attention.isSecurityBlocked ? "lock.trianglebadge.exclamationmark" : "arrow.up.circle")
+            )
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(.primary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityIdentifier(HarcMobileAccessibilityID.libraryAttention)
+        if attention == .offlineCache {
+            let layout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 20))
+            layout {
+                Button { model.libraryCoordinator?.refresh() } label: {
+                    Text("Refresh Library").frame(minHeight: 44)
+                }
+                .accessibilityIdentifier("harc.mobile.library.refresh-action")
+                Button { showsSetupAndSync = true } label: {
+                    Text("Setup & Sync").frame(minHeight: 44)
+                }
+                .accessibilityIdentifier("harc.mobile.library.refresh-setup")
+            }
+            .buttonStyle(.borderless)
+            .tint(HarcMobilePalette.actionText)
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+        }
+    }
+
+    private func libraryTimeline(groups: [HarcMobileUnifiedLibraryGroup]) -> some View {
         let day = libraryDay ?? Date.now
         let start = Calendar.current.startOfDay(for: day)
-        let recordings = unifiedLibraryGroups.first { $0.day == start }?.recordings ?? []
+        let recordings = groups.first { $0.day == start }?.recordings ?? []
         return VStack(alignment: .leading, spacing: 8) {
             let summaryLayout = dynamicTypeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
@@ -393,7 +450,7 @@ struct HarcMobileRootView: View {
                 Text(Calendar.current.isDateInToday(day) ? "Today" : day.formatted(date: .abbreviated, time: .omitted))
                     .font(.system(.headline, design: .rounded))
                 if !dynamicTypeSize.isAccessibilitySize { Spacer() }
-                Text("\(recordings.count) recordings")
+                Text(recordings.count == 1 ? "1 recording" : "\(recordings.count) recordings")
                     .font(.caption)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -410,11 +467,11 @@ struct HarcMobileRootView: View {
         .background(HarcTideStyle.cardFill, in: RoundedRectangle(cornerRadius: HarcTideStyle.plotRadius))
     }
 
-    private var libraryDayPicker: some View {
-        let days = unifiedLibraryGroups.map(\.day)
+    private func libraryDayPicker(groups: [HarcMobileUnifiedLibraryGroup]) -> some View {
+        let days = groups.map(\.day)
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                Button("All") { libraryDay = nil }
+                Button("All dates") { libraryDay = nil }
                     .buttonStyle(.borderedProminent)
                     .tint(libraryDay == nil ? HarcMobilePalette.action : Color(uiColor: .tertiarySystemFill))
                     .foregroundStyle(libraryDay == nil ? HarcTideStyle.onAccent : Color.primary)
@@ -424,7 +481,7 @@ struct HarcMobileRootView: View {
                         VStack(spacing: 4) {
                             Text(day, format: .dateTime.weekday(.abbreviated))
                                 .font(.caption)
-                            Text(day, format: .dateTime.day())
+                            Text(day, format: .dateTime.month(.abbreviated).day())
                                 .font(.system(.headline, design: .rounded))
                         }
                         .padding(.horizontal, 6)
@@ -437,48 +494,6 @@ struct HarcMobileRootView: View {
                 }
             }
         }
-        .confirmationDialog(
-            "Remove iPhone copy?",
-            isPresented: libraryRemovalIsPresented,
-            titleVisibility: .visible
-        ) {
-            Button("Remove iPhone copy", role: .destructive) {
-                guard let recording = model.libraryActions.pendingRemoval else {
-                    return
-                }
-                model.libraryActions.pendingRemoval = nil
-                do {
-                    try model.transferCoordinator?
-                        .removeVerifiedLocalCopy(recording)
-                } catch {
-                    model.libraryActions.message = "Couldn’t remove the iPhone copy. Your Mac recording is unchanged."
-                }
-            }
-            Button("Cancel", role: .cancel) {
-                model.libraryActions.pendingRemoval = nil
-            }
-        } message: {
-            Text("Your Mac has confirmed a verified copy. This removes local playback audio from this iPhone. Notes and the Mac recording stay in your Library.")
-        }
-        .alert("Recording", isPresented: libraryMessageIsPresented) {
-            Button("OK") { model.libraryActions.message = nil }
-        } message: {
-            Text(model.libraryActions.message ?? "")
-        }
-    }
-
-    private var libraryRemovalIsPresented: Binding<Bool> {
-        Binding(
-            get: { model.libraryActions.pendingRemoval != nil },
-            set: { if !$0 { model.libraryActions.pendingRemoval = nil } }
-        )
-    }
-
-    private var libraryMessageIsPresented: Binding<Bool> {
-        Binding(
-            get: { model.libraryActions.message != nil },
-            set: { if !$0 { model.libraryActions.message = nil } }
-        )
     }
 
     private func libraryDuration(_ item: HarcMobileUnifiedLibraryItem) -> TimeInterval {
@@ -522,15 +537,55 @@ struct HarcMobileRootView: View {
         }()
         return HarcMobileLibraryAttention.make(
             securityBlocked: securityBlocked,
-            conflictCount: model.libraryCoordinator?.conflicts.count ?? 0,
-            pendingCount: syncStatus.pendingCount,
+            conflictCount: conflictingRecordings.count,
+            pendingCount: model.pairingCoordinator?.pairedHostDisplayName == nil ? 0 : syncStatus.pendingCount,
             libraryIsOffline: offline
         )
     }
 
-    private var showsLibraryRefreshStatus: Bool {
-        if let state = model.libraryCoordinator?.state, case .ready = state { return false }
-        return true
+    /// One row per affected recording, including unsubmitted local note conflicts.
+    private var conflictingRecordings: [LibraryRecordingSummary] {
+        guard let coordinator = model.libraryCoordinator else { return [] }
+        var seen = Set<CanonicalRecordingID>()
+        var rows = coordinator.conflicts.map(\.currentValue)
+        rows += coordinator.recordings.filter { recording in
+            let reference = recording.originID.map(HarcMobileRecordingReference.origin)
+                ?? .canonical(recording.canonicalID)
+            return model.recordingEdits?.status(for: reference) == .conflict
+        }
+        return rows.filter { seen.insert($0.canonicalID).inserted }
+    }
+
+    private var conflictList: some View {
+        List {
+            if let coordinator = model.libraryCoordinator {
+                ForEach(conflictingRecordings, id: \.canonicalID) { recording in
+                    let reference = recording.originID.map(HarcMobileRecordingReference.origin)
+                        ?? .canonical(recording.canonicalID)
+                    let hasNotes = model.recordingEdits?.status(for: reference) == .conflict
+                        || coordinator.conflicts.contains {
+                            $0.canonicalRecordingID == recording.canonicalID
+                                && (try? coordinator.mutationKind(for: $0)) == .setNotes
+                        }
+                    NavigationLink {
+                        HarcMobileRecordingDetailView(coordinator: coordinator, summary: recording,
+                            review: hasNotes ? .notes : .metadata)
+                    } label: {
+                        VStack(alignment: .leading) {
+                            Text(HarcMobileUnifiedLibrary.title(recording))
+                            Text(hasNotes ? "Review notes" : "Review recording changes")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Review conflicts")
+        .overlay {
+            if conflictingRecordings.isEmpty {
+                ContentUnavailableView("No conflicts to review", systemImage: "checkmark.circle")
+            }
+        }
     }
 
     private var libraryRefreshStatus: some View {
@@ -581,12 +636,19 @@ struct HarcMobileRootView: View {
                         summary: nil
                     )
                 }
-                .modifier(HarcMobileLibraryRecordingActions(
-                    reference: recording.originID.map(HarcMobileRecordingReference.origin) ?? .canonical(recording.canonicalID),
-                    host: recording,
-                    local: model.transferCoordinator?.localRecordings.first { $0.originID == recording.originID }))
+                .modifier(hostActions(for: recording))
             }
         }
+    }
+
+    private func hostActions(for recording: LibraryRecordingSummary) -> HarcMobileLibraryRecordingActions {
+        let local = recording.originID.flatMap { origin in
+            model.transferCoordinator?.localRecordings.first { $0.originID == origin }
+        }
+        return HarcMobileLibraryRecordingActions(
+            reference: recording.originID.map(HarcMobileRecordingReference.origin) ?? .canonical(recording.canonicalID),
+            host: recording, local: local
+        )
     }
 
     private var syncStatus: HarcMobileSyncStatusPresentation {
@@ -608,33 +670,38 @@ struct HarcMobileRootView: View {
     private func librarySearchView(
         _ coordinator: HarcMobileLibraryCoordinator
     ) -> some View {
-        let hostOrigins = Set(
-            (coordinator.recordings + coordinator.searchResults.map(\.recording))
-                .compactMap(\.originID)
-        )
+        // Suppress the phone row only when its Mac twin is actually shown.
+        let hostOrigins = Set(coordinator.searchResults.compactMap(\.recording.originID))
         let localMatches = HarcMobileUnifiedLibrary.localTitleMatches(
             model.transferCoordinator?.localRecordings ?? [],
             query: libraryQuery,
             excludingHostOrigins: hostOrigins
         )
+        if let message = coordinator.searchMessage {
+            VStack(alignment: .leading, spacing: 8) {
+                Label(message, systemImage: "wifi.slash").font(.footnote)
+                if model.pairingCoordinator?.pairedHostDisplayName != nil {
+                    Button("Retry Mac search") { Task { await coordinator.search(libraryQuery) } }
+                }
+            }
+        }
         if coordinator.isSearching,
            coordinator.searchResults.isEmpty,
            localMatches.isEmpty {
-            ProgressView("Searching Host…")
+            ProgressView("Searching your Mac…")
         } else if coordinator.searchResults.isEmpty, localMatches.isEmpty {
-            ContentUnavailableView.search(text: libraryQuery)
+            if coordinator.searchMessage == nil {
+                ContentUnavailableView.search(text: libraryQuery)
+            } else {
+                Text("No matches on this iPhone").foregroundStyle(.secondary)
+            }
         } else {
             Group {
-                if let message = coordinator.searchMessage {
-                    Label(message, systemImage: "wifi.slash")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
                 ForEach(coordinator.searchResults) { result in
                     NavigationLink {
                         HarcMobileRecordingDetailView(
                             coordinator: coordinator,
-                            summary: result.recording
+                            summary: result.recording, match: result, searchQuery: libraryQuery
                         )
                     } label: {
                         HarcMobileLibrarySearchRow(
@@ -642,6 +709,7 @@ struct HarcMobileRootView: View {
                             query: libraryQuery
                         )
                     }
+                    .modifier(hostActions(for: result.recording))
                 }
                 ForEach(localMatches) { recording in
                     if let transfer = model.transferCoordinator {
@@ -673,13 +741,13 @@ struct HarcMobileRootView: View {
             ContentUnavailableView(
                 "Unlock iPhone to recover recordings",
                 systemImage: "lock.fill",
-                description: Text("Harc will not alter protected capture state before first unlock.")
+                description: Text("Harc can open your saved recordings after you unlock this iPhone.")
             )
         case .keyLoss:
             ContentUnavailableView(
                 "Device identity needs repair",
                 systemImage: "key.slash",
-                description: Text("Harc found prior client state but not its device-only signing key. Existing recordings remain local.")
+                description: Text("The security key for this iPhone is missing. Keep Harc installed to preserve your recordings. Contact support before resetting this iPhone.")
             )
         case .failed(let message):
             ContentUnavailableView(
@@ -715,6 +783,7 @@ struct HarcMobileRootView: View {
                         Spacer(minLength: 32)
 
                         HarcMobileCaptureHeroView(
+                            pairedMac: model.pairingCoordinator?.pairedHostDisplayName,
                             state: coordinator.state,
                             audioLevel: { coordinator.audioActivityLevel },
                             start: { Task { await coordinator.start() } },
@@ -727,13 +796,23 @@ struct HarcMobileRootView: View {
                                 .padding(.top, 18)
                         }
 
-                        if recovered > 0 {
-                            Label(
-                                "Recovered \(recovered) durable recording\(recovered == 1 ? "" : "s")",
-                                systemImage: "checkmark.shield"
-                            )
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(HarcMobilePalette.success)
+                        if recovered > 0, !coordinator.isRecording {
+                            NavigationLink {
+                                HarcMobileLocalRecordingsView(recoveredOnly: true)
+                            } label: {
+                                Label {
+                                    Text("Review \(recovered) recovered recording\(recovered == 1 ? "" : "s")")
+                                        .foregroundStyle(.primary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                } icon: {
+                                    Image(systemName: "checkmark.shield")
+                                        .foregroundStyle(HarcMobilePalette.success)
+                                }
+                                .font(.footnote.weight(.medium))
+                                .frame(minHeight: 44)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("harc.mobile.recovered")
                             .padding(.top, 12)
                         }
 
@@ -743,7 +822,7 @@ struct HarcMobileRootView: View {
                     .padding(.top, 10)
                     .padding(.bottom, 16)
                     .frame(
-                        minHeight: geometry.size.height,
+                        minHeight: max(0, geometry.size.height),
                         alignment: .top
                     )
                 }
@@ -831,6 +910,7 @@ struct HarcMobileRootView: View {
             .foregroundStyle(.secondary)
         }
         .accessibilityElement(children: .combine)
+        .accessibilityHint("This is the amount of audio saved so far. The timer shows elapsed time.")
     }
 
     private var adoptedHostName: String? {
@@ -879,7 +959,7 @@ private struct HarcMobileCaptureAccessory: View {
                 HStack(spacing: 10) {
                     HarcMobileLiveDot()
                     HarcMobileElapsedTime(startedAt: startedAt)
-                        .foregroundStyle(HarcMobilePalette.coral)
+                        .foregroundStyle(.primary)
                     if placement != .inline {
                         Text(title)
                             .font(.subheadline)
@@ -901,7 +981,7 @@ private struct HarcMobileCaptureAccessory: View {
                     .font(.caption.weight(.bold))
                     .foregroundStyle(.white)
                     .frame(width: 44, height: 44)
-                    .background(HarcMobilePalette.coral, in: Circle())
+                    .background(HarcMobilePalette.stopFill, in: Circle())
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
@@ -986,12 +1066,24 @@ private struct HarcMobileLocalRecordingLabel: View {
             )
             .font(.subheadline)
             .foregroundStyle(.secondary)
-            Text("On-device transcript; Mac adds speaker names and summary")
+            Text(transcriptStatus)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
         }
         .padding(.vertical, 3)
+    }
+
+    private var transcriptStatus: String {
+        switch model.localTranscription?.states[recording.id] {
+        case .ready, .available: "Transcript on this iPhone"
+        case .queued: "Transcription queued"
+        case .transcribing: "Transcribing on this iPhone…"
+        case .needsModel: "Download speech model to transcribe"
+        case .unavailable: "On-device speech unavailable"
+        case .failed: "Transcription needs another try"
+        case nil: "Audio saved"
+        }
     }
 
     private var title: AttributedString {
@@ -1008,11 +1100,14 @@ private struct HarcMobileLocalRecordingLabel: View {
 
 struct HarcMobileLocalRecordingExportView: View {
     let recording: HarcMobileLocalRecording
+    let title: String
     @Binding var isPresented: Bool
 
     var body: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: 20) {
+            ScrollView {
+              VStack(alignment: .leading, spacing: 20) {
+                Text(title).font(.headline)
                 Label(
                     "Export outside Harc",
                     systemImage: "shield.lefthalf.filled"
@@ -1031,9 +1126,9 @@ struct HarcMobileLocalRecordingExportView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier(HarcMobileAccessibilityID.exportShare)
-                Spacer()
+              }
+              .padding()
             }
-            .padding()
             .navigationTitle("Export Recording")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1042,7 +1137,7 @@ struct HarcMobileLocalRecordingExportView: View {
                 }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
     }
 }
 
@@ -1064,7 +1159,7 @@ private struct HarcMobileHostRecordingRow: View {
                         .accessibilityLabel("Pinned")
                 }
             }
-            Text(hostMetadata)
+            Text("Mac Library · " + hostMetadata)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             if isProcessing {
@@ -1133,13 +1228,17 @@ private struct HarcMobileLibrarySearchRow: View {
 
     private var matchContext: String? {
         guard let timestamp = result.matchTimestamp else { return nil }
-        let speaker = result.matchSpeakerIndex.map { "Speaker \($0)" }
+        let speaker = result.matchSpeakerIndex.map { HarcMobileRecordingFormatting.speaker($0) }
             ?? "Transcript"
         return "\(speaker) at \(HarcMobileRecordingFormatting.duration(timestamp))"
     }
 }
 
 enum HarcMobileRecordingFormatting {
+    static func speaker(_ index: UInt32) -> String {
+        "Speaker \(UInt64(index) + 1)"
+    }
+
     static func duration(_ interval: TimeInterval) -> String {
         let seconds = max(0, Int(interval.rounded()))
         return String(format: "%d:%02d", seconds / 60, seconds % 60)
@@ -1213,14 +1312,14 @@ struct HarcMobileSpeakerLabelEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Speaker \(label.speakerIndex)")
+            Text(HarcMobileRecordingFormatting.speaker(label.speakerIndex))
                 .font(.caption)
                 .foregroundStyle(.secondary)
             TextField("Display name", text: $displayName)
             if !profiles.isEmpty {
                 Menu {
                     if label.personID != nil {
-                        Button("Remove Host identity", role: .destructive) {
+                        Button("Remove person link", role: .destructive) {
                             onAssign(nil)
                         }
                         Divider()
@@ -1233,8 +1332,8 @@ struct HarcMobileSpeakerLabelEditor: View {
                 } label: {
                     Label(
                         label.personID == nil
-                            ? "Link to a Host person"
-                            : "Host identity: \(label.displayName)",
+                            ? "Confirm person for recognition"
+                            : "Linked person: \(label.displayName)",
                         systemImage: label.personID == nil
                             ? "person.crop.circle.badge.plus"
                             : "person.crop.circle.badge.checkmark"

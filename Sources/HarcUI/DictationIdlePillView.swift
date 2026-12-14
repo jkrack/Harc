@@ -46,7 +46,7 @@ public struct DictationIdlePillView: View {
         .contentShape(Capsule())
         .onHover(perform: onHoverChange)
         .animation(.easeOut(duration: 0.12), value: hovered)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
         .accessibilityLabel(recording
             ? "Dictation unavailable while recording"
             : "Dictation ready — mode \(modeStore.activeMode.name)")
@@ -66,7 +66,20 @@ public struct DictationIdlePillView: View {
                     .foregroundStyle(hovered ? Color.accentColor : Color.secondary)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Start dictation")
             .help("Start dictation")
+            .accessibilityActions {
+                ForEach(modeStore.modes) { mode in
+                    Button("Use \(mode.name)") { modeStore.setActiveMode(id: mode.id) }
+                }
+                Button("Hide until the next dictation", action: onHide)
+            }
+            .contextMenu {
+                ForEach(modeStore.modes) { mode in
+                    Button("Use \(mode.name)") { modeStore.setActiveMode(id: mode.id) }
+                }
+                Button("Hide until the next dictation", action: onHide)
+            }
         }
     }
 
@@ -94,6 +107,7 @@ public struct DictationIdlePillView: View {
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
+            .accessibilityLabel("Dictation mode, \(modeStore.activeMode.name)")
             .help("Dictation mode")
 
             Button(action: onHide) {
@@ -102,6 +116,7 @@ public struct DictationIdlePillView: View {
                     .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Hide until the next dictation")
             .help("Hide until the next dictation")
         }
     }

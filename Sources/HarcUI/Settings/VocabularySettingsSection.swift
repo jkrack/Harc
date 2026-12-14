@@ -1,3 +1,4 @@
+import HarcClient
 import SwiftUI
 import HarcCore
 
@@ -7,10 +8,29 @@ struct VocabularySettingsSection: View {
     @State private var newFrom = ""
     @State private var newTo = ""
 
+    @State private var sample = ""
+    @State private var preview: String?
+
     var body: some View {
         Section {
             vocabularyList
             addEntryRow
+                .settingsAnchor(.vocabulary)
+            DisclosureGroup("Preview replacements") {
+                Text("Try the rules in order, including the new pair before you add it.")
+                    .font(.harcCaption).foregroundStyle(.secondary)
+                TextField("Sample sentence", text: $sample)
+                Button("Preview") {
+                    preview = Self.preview(sample, using: prefs.vocabulary, from: newFrom, to: newTo)
+                }
+                .disabled(sample.isEmpty || sample.count > 500)
+                if sample.count > 500 { Text("Use a sample of up to 500 characters.") }
+                if let preview { Text(preview).textSelection(.enabled) }
+            }
+            .onChange(of: sample) { preview = nil }
+            .onChange(of: newFrom) { preview = nil }
+            .onChange(of: newTo) { preview = nil }
+            .onChange(of: prefs.vocabulary) { preview = nil }
             if !selection.isEmpty {
                 HStack {
                     Spacer()
@@ -36,6 +56,12 @@ struct VocabularySettingsSection: View {
                 .font(.harcLabel)
                 .foregroundStyle(Color.secondary)
         }
+    }
+
+    static func preview(_ text: String, using source: Vocabulary, from: String, to: String) -> String {
+        var rules = source
+        rules.entries.append(VocabularyEntry(from: from, to: to))
+        return VocabularyReplacer.apply(text, using: rules)
     }
 
     @ViewBuilder
@@ -94,7 +120,7 @@ private struct VocabularyRow: View {
     var body: some View {
         HStack(spacing: HarcSpacing.sm) {
             Toggle(
-                "",
+                "Replace \(entry.from) with \(entry.to)",
                 isOn: Binding(
                     get: { entry.enabled },
                     set: { _ in prefs.toggleEntry(id: entry.id) }

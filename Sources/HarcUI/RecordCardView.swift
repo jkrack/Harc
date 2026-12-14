@@ -17,7 +17,12 @@ struct RecordCardView: View {
     @ObservedObject var postProcessing: RecordingPostProcessingState
     @ObservedObject private var meters: RecordingMeterState
 
-    init(bridge: HarcAppBridge, recordingState: RecordingState, postProcessing: RecordingPostProcessingState) {
+    private let showsTimer: Bool
+    @State private var clearedBuffer = false
+
+    init(bridge: HarcAppBridge, recordingState: RecordingState, postProcessing: RecordingPostProcessingState,
+         showsTimer: Bool = true) {
+        self.showsTimer = showsTimer
         self.bridge = bridge
         self.recordingState = recordingState
         self.postProcessing = postProcessing
@@ -26,12 +31,36 @@ struct RecordCardView: View {
 
     var body: some View {
         Group {
-            if isFinishing || isIdentifying {
+            if isFinishing {
                 finishingCard
             } else if recordingState.isRecording || recordingState.isPreparing {
                 recordingCard
             } else {
-                idleCard
+                VStack(alignment: .leading, spacing: HarcSpacing.xs) {
+                    idleCard
+                    if isIdentifying {
+                        Text("Identifying speakers…").font(.harcCaption).foregroundStyle(.secondary)
+                    }
+                    if let banked = bankedText {
+                        HStack {
+                            Text(clearedBuffer ? "Buffered audio cleared" : "\(banked) in memory")
+                            Spacer()
+                            Button("Clear") {
+                                bridge.onClearPreRoll()
+                                clearedBuffer = true
+                            }
+                            .accessibilityLabel("Clear buffered audio")
+                        }
+                        .font(.harcCaption)
+                    } else if clearedBuffer {
+                        Text("Buffered audio cleared").font(.harcCaption)
+                    }
+                }
+                .task(id: clearedBuffer) {
+                    guard clearedBuffer else { return }
+                    try? await Task.sleep(for: .seconds(3))
+                    if !Task.isCancelled { clearedBuffer = false }
+                }
             }
         }
         .padding(.horizontal, HarcSpacing.md)
@@ -53,39 +82,28 @@ struct RecordCardView: View {
     private var idleCard: some View {
         HStack(spacing: 0) {
             Button {
-                bridge.onStartStop()
+                if bridge.captureInputState.canCapture && bridge.destinationReady {
+                    bridge.onStartRecording()
+                } else {
+                    bridge.onFixCapture()
+                }
             } label: {
                 HStack(spacing: HarcSpacing.sm) {
                     HarcPresenceBlob(
-                        state: bridge.selectedMicrophoneAvailable
+                        state: bridge.captureInputState.canCapture && bridge.destinationReady
                             ? .ready
                             : .attention,
                         size: .compact
                     )
                     .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("Record")
+                        Text(recordTitle)
                             .font(.harcBody.weight(.semibold))
                             .foregroundStyle(Color.primary)
-                        Text(bridge.selectedMicrophoneName)
+                        Text(bridge.captureInputState.canCapture ? bridge.selectedMicrophoneName : bridge.captureReadinessText)
                             .font(.harcCaption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
-                        if let banked = bankedText {
-                            HStack(spacing: 4) {
-                                Text("\(banked) banked")
-                                    .font(.harcCaption)
-                                    .foregroundStyle(.secondary)
-                                Text("·")
-                                    .font(.harcCaption)
-                                    .foregroundStyle(.tertiary)
-                                Text("Clear")
-                                    .font(.harcCaption)
-                                    .foregroundStyle(.secondary)
-                                    .underline()
-                                    .onTapGesture { bridge.onClearPreRoll() }
-                            }
-                        }
                     }
                     Spacer(minLength: 0)
                 }
@@ -94,7 +112,7 @@ struct RecordCardView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(!bridge.selectedMicrophoneAvailable)
+            .disabled(bridge.recordingStopInFlight)
             .accessibilityIdentifier("harc.library.capture.recordButton")
             .help(recordHelp)
 
@@ -123,7 +141,14 @@ struct RecordCardView: View {
         return MenuBarPanelView.formatBanked(seconds)
     }
 
+    private var recordTitle: String {
+        if !bridge.captureInputState.permissionGranted { return "Allow microphone" }
+        if !bridge.captureInputState.micAvailable { return "Choose microphone" }
+        return bridge.destinationReady ? "Record" : "Choose folder"
+    }
+
     private var recordHelp: String {
+        guard bridge.captureInputState.canCapture && bridge.destinationReady else { return recordTitle }
         if let shortcut = KeyboardShortcuts.getShortcut(for: .toggleRecording) {
             return "Start recording (\(shortcut))"
         }
@@ -144,11 +169,11 @@ struct RecordCardView: View {
                     audioLevel: { meters.audioActivityLevel }
                 )
                 .accessibilityHidden(true)
-                Text(bridge.activeCaptureTitle ?? "Recording")
+                Text(recordingState.isPreparing ? "Starting…" : (bridge.activeCaptureTitle ?? "Recording"))
                     .font(.harcBody.weight(.semibold))
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                if let startedAt = recordingState.recordingStartedAt {
+                if showsTimer, let startedAt = recordingState.recordingStartedAt {
                     TimelineView(.periodic(from: startedAt, by: 1)) { context in
                         Text(recordingState.elapsedText(at: context.date))
                             .font(.system(size: 17, weight: .semibold))
@@ -166,7 +191,7 @@ struct RecordCardView: View {
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 if microphoneIsSilent {
-                    Button("Change…") {
+                    Button("Stop & Change Mic…") {
                         bridge.onStopAndChooseMicrophone()
                     }
                     .font(.harcCaption.weight(.semibold))
@@ -187,15 +212,16 @@ struct RecordCardView: View {
                 Button {
                     bridge.onStopRecording()
                 } label: {
-                    Text("Stop")
+                    Text(recordingState.isPreparing ? "Starting…" : "Stop and save")
                         .font(.harcBody.weight(.semibold))
                         .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
                         .frame(height: 30)
-                        .background(HarcBrand.live, in: RoundedRectangle(cornerRadius: 7))
+                        .background(HarcBrand.captureAction, in: RoundedRectangle(cornerRadius: 7))
                         .contentShape(RoundedRectangle(cornerRadius: 7))
                 }
                 .buttonStyle(.plain)
+                .disabled(recordingState.isPreparing)
                 .accessibilityIdentifier("harc.library.capture.recordButton")
                 Button {
                     bridge.onDiscardRecording()
@@ -207,6 +233,8 @@ struct RecordCardView: View {
                         .contentShape(RoundedRectangle(cornerRadius: 7))
                 }
                 .buttonStyle(.plain)
+                .disabled(recordingState.isPreparing)
+                .accessibilityLabel("Discard recording")
                 .help("Discard (10s undo)")
             }
         }
@@ -238,18 +266,9 @@ struct RecordCardView: View {
             )
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
-                Text(isFinishing ? "Finishing…" : "Identifying speakers…")
-                    .font(.harcBody)
-                if isFinishing {
-                    if let elapsed = recordingState.finishingElapsedText {
-                        Text(elapsed)
-                            .font(.harcMono)
-                    }
-                } else if let last = recordingState.lastResult {
-                    Text("\(last.wavURL.deletingPathExtension().lastPathComponent) saved to disk")
-                        .font(.harcCaption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                Text("Saving…").font(.harcBody)
+                if let elapsed = recordingState.finishingElapsedText {
+                    Text(elapsed).font(.harcMono)
                 }
             }
             Spacer(minLength: 0)

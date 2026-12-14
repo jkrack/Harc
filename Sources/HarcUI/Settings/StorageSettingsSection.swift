@@ -11,18 +11,26 @@ struct StorageSettingsSection: View {
 
     var body: some View {
         Section {
-            ForEach(locations, id: \.path) { location in
+            ForEach(personalLocations, id: \.title) { location in
                 row(for: location)
             }
         } header: {
-            Text("Storage")
+            Text("Storage · Recordings and Library")
+                .settingsAnchor(.storage)
         } footer: {
-            Text("To uninstall Harc completely: quit the app, delete Harc.app, then remove the folders above. Recordings and transcripts are yours — they stay wherever your recordings folder points.")
+            Text(Self.uninstallAdvice)
                 .font(.harcLabel)
-                .foregroundStyle(Color.secondary)
+                .foregroundStyle(.secondary)
         }
-        .task { await computeSizes() }
+        .task(id: prefs.destinationPath) { await computeSizes() }
+        Section("Downloaded models") {
+            ForEach(modelLocations, id: \.title) { location in
+                row(for: location)
+            }
+        }
     }
+
+    static let uninstallAdvice = "To uninstall Harc, quit and remove the app. Keep your recordings and Library. Check Recovery in Activity before removing any support files. Caches may contain interrupted recordings."
 
     private struct Location {
         let title: String
@@ -30,7 +38,7 @@ struct StorageSettingsSection: View {
         let detail: String
     }
 
-    private var locations: [Location] {
+    private var personalLocations: [Location] {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let appSupport = "\(home)/Library/Application Support"
         return [
@@ -45,19 +53,25 @@ struct StorageSettingsSection: View {
                 detail: "Search index, people, dictation modes and history"
             ),
             Location(
+                title: "Caches",
+                path: "\(home)/Library/Caches/Harc",
+                detail: "In-progress recordings, dictation clips, daemon log"
+            ),
+        ]
+    }
+
+    private var modelLocations: [Location] {
+        let appSupport = FileManager.default.homeDirectoryForCurrentUser.path + "/Library/Application Support"
+        return [
+            Location(
                 title: "Summarizer models",
                 path: ModelStorage.defaultBase().path,
-                detail: "Gemma tiers downloaded from Settings → Models"
+                detail: "Gemma tiers downloaded from Settings → AI Models"
             ),
             Location(
                 title: "Speaker and legacy speech models",
                 path: "\(appSupport)/FluidAudio/Models",
                 detail: "Diarizer, VAD, and optional legacy Parakeet cache. Apple speech assets are managed by macOS elsewhere."
-            ),
-            Location(
-                title: "Caches",
-                path: "\(home)/Library/Caches/Harc",
-                detail: "In-progress recordings, dictation clips, daemon log"
             ),
         ]
     }
@@ -90,13 +104,14 @@ struct StorageSettingsSection: View {
                 )
             }
             .controlSize(.small)
+            .accessibilityLabel("Reveal \(location.title) in Finder")
             .disabled(!FileManager.default.fileExists(atPath: location.path))
         }
         .padding(.vertical, 2)
     }
 
     private func computeSizes() async {
-        let paths = locations.map(\.path)
+        let paths = (personalLocations + modelLocations).map(\.path).filter { !$0.isEmpty }
         let computed: [String: Int64] = await Task.detached(priority: .utility) {
             var result: [String: Int64] = [:]
             for path in paths {
@@ -104,7 +119,7 @@ struct StorageSettingsSection: View {
             }
             return result
         }.value
-        sizes = computed
+        if !Task.isCancelled { sizes = computed }
     }
 
     nonisolated private static func directorySize(atPath path: String) -> Int64 {

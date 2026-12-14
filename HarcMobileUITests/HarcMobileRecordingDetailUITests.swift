@@ -15,7 +15,7 @@ final class HarcMobileRecordingDetailUITests: XCTestCase {
         openRecent(in: app)
         assertSavedDetail(in: app)
         let title = app.staticTexts["harc.mobile.detail.title"].label
-        XCTAssertTrue(app.staticTexts["Summary not available yet"].exists)
+        XCTAssertTrue(app.staticTexts["On-device transcript"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["Saved on your Mac"].exists)
 
         let play = app.buttons["harc.mobile.detail.play"]
@@ -110,6 +110,7 @@ final class HarcMobileRecordingDetailUITests: XCTestCase {
         app.tabBars.buttons["Library"].tap()
         let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "harc.mobile.local.recording.")).firstMatch
         reveal(row, in: app)
+        let protectedID = row.identifier
         row.swipeLeft()
         let remove = app.buttons["Remove"]
         XCTAssertTrue(remove.waitForExistence(timeout: 5))
@@ -125,6 +126,8 @@ final class HarcMobileRecordingDetailUITests: XCTestCase {
         ).firstMatch
         XCTAssertTrue(protectedCopyMessage.exists)
         safetyAlert.buttons["OK"].tap()
+        XCTAssertTrue(safetyAlert.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons[protectedID].waitForExistence(timeout: 5))
 
         row.swipeRight()
         XCTAssertTrue(app.buttons["Pin"].waitForExistence(timeout: 5))
@@ -280,7 +283,7 @@ final class HarcMobileRecordingDetailUITests: XCTestCase {
     private func assertStorageWarning(in app: XCUIApplication) {
         assertSavedDetail(in: app)
         XCTAssertTrue(app.staticTexts[
-            "Recording stopped when storage ran out. Harc saved the durable portion. Check free space before recording again."
+            "Recording stopped when storage ran out. Audio up to the last save is on this iPhone. Check free space before recording again."
         ].waitForExistence(timeout: 10))
         let newRecording = app.buttons["harc.mobile.detail.newRecording"]
         XCTAssertTrue(newRecording.exists)

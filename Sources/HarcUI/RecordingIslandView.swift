@@ -40,6 +40,10 @@ public struct RecordingIslandView: View {
                     expandedPill
                 } else {
                     restingPill
+                        .accessibilityElement(children: .combine)
+                        .accessibilityAction(named: "Stop and save") { bridge.onStopRecording() }
+                        .accessibilityAction(named: "Stop and change microphone") { bridge.onStopAndChooseMicrophone() }
+                        .accessibilityAction(named: "Discard recording") { bridge.onDiscardRecording() }
                 }
             } else if recordingState.isPreparing {
                 // A cold daemon start takes a couple of seconds. Feedback-free
@@ -135,7 +139,7 @@ public struct RecordingIslandView: View {
             Rectangle()
                 .fill(Color.white.opacity(0.14))
                 .frame(width: 1, height: 24)
-            islandButton(background: HarcBrand.live, help: "Stop and save") {
+            islandButton(background: HarcBrand.captureAction, help: "Stop and save") {
                 bridge.onStopRecording()
             } label: {
                 RoundedRectangle(cornerRadius: 2.4)
@@ -213,7 +217,8 @@ public struct RecordingIslandView: View {
             .buttonStyle(.plain)
             Text("\(countdown.secondsRemaining)s")
                 .font(.harcMono)
-                .foregroundStyle(.white.opacity(0.4))
+                .foregroundStyle(.white.opacity(0.9))
+                .accessibilityLabel("\(countdown.secondsRemaining) seconds to undo")
         }
         .padding(.leading, 16)
         .padding(.trailing, 8)

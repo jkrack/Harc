@@ -25,7 +25,7 @@ struct ProjectMentionConsentView: View {
                 if let source, source.id != nil {
                     Text("Source: \(source.displayTitle)").font(.harcLabel)
                         .accessibilityIdentifier("projectMention.source")
-                    Text("Only this recording’s transcript will be checked on this Mac. Case-sensitive, exact project-name mentions become suggestions, not assignments. Other recordings and audio are not scanned.")
+                    Text("Harc checks only this transcript on this Mac. The project name must match exactly, including capitalization. You decide whether to link it. No audio or other recordings are scanned.")
                         .font(.harcBody)
                     Picker("Knowledge project", selection: $projectID) {
                         Text("Choose a project").tag(nil as UUID?)
@@ -57,7 +57,7 @@ struct ProjectMentionConsentView: View {
             .fixedSize(horizontal: false, vertical: true)
             .disabled(busy || !canWrite())
         }
-        .disclosureGroupStyle(ProjectMentionDisclosureStyle())
+        .disclosureGroupStyle(HarcDisclosureGroupStyle(identifier: "projectMention.disclosure"))
         .padding(.horizontal, HarcSpacing.lg)
         .task { await loadProjects() }
         .onChange(of: selectionKey) { _, _ in consentKey = nil }
@@ -117,7 +117,17 @@ struct ProjectMentionConsentView: View {
                 try Task.checkCancellation()
                 guard canWrite() else { throw ProjectRefinementError.hostUnavailable }
                 let result = try await store.commitProjectMentionProposals(batch)
-                feedback = "\(result.inserted) new suggestions; \(result.existing) existing answers or suggestions preserved. \(batch.noMatchCount) without an exact name mention; \(batch.oversizedCount) too large; \(batch.unavailableCount + result.stale) unavailable or changed. No assignments made."
+                if result.inserted > 0 {
+                    feedback = "New suggestion for \(project.name). Review the excerpt below before linking."
+                } else if result.existing > 0 {
+                    feedback = "You’ve already reviewed this connection or it’s waiting for review."
+                } else if batch.oversizedCount > 0 {
+                    feedback = "This transcript is too long to check for mentions."
+                } else if batch.unavailableCount + result.stale > 0 {
+                    feedback = "The transcript or project changed. Review the selection and try again."
+                } else {
+                    feedback = "No exact mention of \(project.name) found in this transcript."
+                }
                 onProduced()
             } catch is CancellationError {
                 feedback = "Stopped. Reopen Connections to see any completed results."
@@ -142,29 +152,4 @@ struct ProjectMentionLoadGeneration {
     private var current = UUID()
     mutating func begin() -> UUID { current = UUID(); return current }
     func isCurrent(_ value: UUID) -> Bool { current == value }
-}
-
-/// The entire source-disclosure label is an ordinary keyboard-accessible button.
-/// Keep the native DisclosureGroup state; opening it does not grant consent.
-private struct ProjectMentionDisclosureStyle: DisclosureGroupStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        VStack(alignment: .leading, spacing: HarcSpacing.md) {
-            Button {
-                configuration.isExpanded.toggle()
-            } label: {
-                HStack {
-                    Image(systemName: configuration.isExpanded ? "chevron.down" : "chevron.right")
-                        .accessibilityHidden(true)
-                    configuration.label
-                    Spacer(minLength: 0)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("projectMention.disclosure")
-            if configuration.isExpanded {
-                configuration.content
-            }
-        }
-    }
 }

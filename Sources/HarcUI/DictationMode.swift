@@ -72,6 +72,12 @@ public struct DictationMode: Codable, Equatable, Identifiable, Sendable {
         self.delivery = delivery
     }
 
+    var canEdit: Bool { id != Self.rawID || canReset }
+    var canReset: Bool {
+        guard isBuiltIn, let original = Self.builtIn(id: id) else { return false }
+        return self != original
+    }
+
     /// True when this mode should capture working context at dictation start.
     public var wantsContext: Bool {
         postProcess == .llm && (includeSelectedText || includeClipboard)

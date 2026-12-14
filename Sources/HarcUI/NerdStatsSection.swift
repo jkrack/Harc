@@ -10,12 +10,13 @@ struct NerdStatsSection: View {
     let speakerLabels: [Int: String]
 
     var body: some View {
-        Section("Stats for Nerds") {
+        DisclosureGroup("Processing Details") {
             pipelineRows
             speechRows
             voiceRows
             intelligenceRows
         }
+        .disclosureGroupStyle(HarcDisclosureGroupStyle(identifier: "harc.recording.processing"))
     }
 
     // MARK: - Rows

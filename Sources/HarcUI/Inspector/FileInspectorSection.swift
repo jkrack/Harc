@@ -11,7 +11,11 @@ public struct FileInspectorSection: View {
     }
 
     public var body: some View {
-        Section {
+        DisclosureGroup("File Details") {
+            if let deviceID = recording.originID?.deviceID {
+                LabeledContent("Device ID", value: deviceID.description)
+                    .textSelection(.enabled)
+            }
             if let duration = durationString {
                 LabeledContent("Duration", value: duration)
             }
@@ -38,9 +42,8 @@ public struct FileInspectorSection: View {
                         .truncationMode(.middle)
                 }
             }
-        } header: {
-            Text("File Details")
         }
+        .disclosureGroupStyle(HarcDisclosureGroupStyle(identifier: "harc.recording.files"))
     }
 
     private var durationString: String? {

@@ -13,6 +13,13 @@ struct ClientConnectionTests {
             socketpair(AF_UNIX, SOCK_STREAM, 0, buf.baseAddress)
         }
         try #require(ok == 0, "socketpair failed, errno=\(errno)")
+        do {
+            try configureSocketTestClient(fd: pair[1])
+        } catch {
+            close(pair[0])
+            close(pair[1])
+            throw error
+        }
         return (pair[0], pair[1])
     }
 
@@ -132,6 +139,38 @@ struct ClientConnectionTests {
         }
 
         try await connTask.value
+    }
+
+    @Test("a closed peer fails the fixture write without terminating the test process")
+    func closedPeerFailsWrite() async throws {
+        let (server, client) = try makePair()
+        defer { close(client) }
+        close(server)
+        do {
+            _ = try await socketTestRoundTrip(fd: client, request: Data([0x0A]))
+            Issue.record("A closed peer cannot return a response")
+        } catch let error as POSIXError {
+            #expect(error.code == .EPIPE || error.code == .ECONNRESET)
+        }
+    }
+
+    @Test("a valid request split across reads still reaches the handler")
+    func fragmentedRequest() async throws {
+        let (server, client) = try makePair()
+        defer { close(client) }
+        let response = IPCResponse.status(DaemonStatus(version: "test", modelLoaded: true, uptimeSeconds: 1))
+        let connection = Task {
+            await ClientConnection(fd: server).serve { request in
+                #expect(request == .status)
+                return response
+            }
+        }
+        var payload = Data(repeating: 0x20, count: 128 * 1024)
+        payload.append(try JSONEncoder().encode(IPCRequest.status))
+        payload.append(0x0A)
+        let decoded = try await socketTestRoundTrip(fd: client, request: payload)
+        #expect(decoded == response)
+        #expect(await connection.value == false)
     }
 
     @Test("oversized IPC request is rejected")

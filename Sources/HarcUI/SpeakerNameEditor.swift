@@ -43,6 +43,8 @@ public struct SpeakerNameEditor: View {
     @State private var dismissedSuggestionIDs: [Int: Set<String>] = [:]
     /// Non-nil when the "Add new person…" menu item was tapped.
     @State private var addingPersonForIndex: Int?
+    @State private var labelIndex: Int?
+    @State private var labelDraft = ""
 
     public init(
         speakerIndices: [Int],
@@ -113,6 +115,20 @@ public struct SpeakerNameEditor: View {
                     addingPersonForIndex = nil
                 }
             }
+            .alert("Label this recording only", isPresented: Binding(
+                get: { labelIndex != nil }, set: { if !$0 { labelIndex = nil } }
+            ), presenting: labelIndex) { index in
+                TextField("Speaker label", text: $labelDraft)
+                Button("Save") {
+                    guard confirmationBySpeaker[index] == nil else { return }
+                    var labels = initialNames
+                    labels[index] = labelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    onCommit(labels)
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("This changes the label on this recording without confirming a person for future recognition. Leave it empty to restore the speaker number.")
+            }
             .onChange(of: initialNames) { _, newNames in
                 draftNames = newNames
             }
@@ -132,20 +148,27 @@ public struct SpeakerNameEditor: View {
             }
             .frame(minWidth: 78, idealWidth: 110, alignment: .leading)
             Menu {
-                ForEach(allPeople) { p in
-                    Button(p.displayName) {
-                        onLinkPerson(p.id, index)
+                if confirmationBySpeaker[index] == nil {
+                    Button("Label this recording only…") {
+                        labelDraft = initialNames[index] ?? ""
+                        labelIndex = index
                     }
                 }
-                if !allPeople.isEmpty {
+                Section("Confirm for future recognition") {
+                    ForEach(allPeople) { p in
+                        Button(p.displayName) {
+                            onLinkPerson(p.id, index)
+                        }
+                    }
+                    Button("Add new person…") {
+                        addingPersonForIndex = index
+                    }
+                }
+                if confirmationBySpeaker[index] != nil {
                     Divider()
-                }
-                Button("Add new person…") {
-                    addingPersonForIndex = index
-                }
-                Divider()
-                Button("Unassign") {
-                    onUnlinkPerson(index)
+                    Button("Unassign") {
+                        onUnlinkPerson(index)
+                    }
                 }
             } label: {
                 HStack {
@@ -344,6 +367,9 @@ private struct AddPersonNameSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: HarcSpacing.md) {
             Text("New person").font(.harcTitle)
+            Text("Adding a person confirms their voice for this recording and can help Harc recognize them in future recordings.")
+                .font(.harcBody)
+                .fixedSize(horizontal: false, vertical: true)
             TextField("Name", text: $name)
                 .textFieldStyle(.roundedBorder)
             HStack {

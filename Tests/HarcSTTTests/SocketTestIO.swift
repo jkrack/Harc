@@ -14,16 +14,25 @@ func onSocketTestThread<T: Sendable>(
     }
 }
 
+// Darwin can reject timeout options once the peer has closed. Configure the
+// writer before either endpoint is handed to the test.
+func configureSocketTestClient(fd: Int32) throws {
+    // If the server closes mid-write, report the error to this test.
+    var enabled: Int32 = 1
+    var timeout = timeval(tv_sec: 30, tv_usec: 0)
+    guard setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &enabled,
+                     socklen_t(MemoryLayout<Int32>.size)) == 0,
+          setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout,
+                     socklen_t(MemoryLayout<timeval>.size)) == 0,
+          setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout,
+                     socklen_t(MemoryLayout<timeval>.size)) == 0 else {
+        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    }
+}
+
 func socketTestRoundTrip(fd: Int32, request: Data) async throws -> IPCResponse {
     try await onSocketTestThread {
         defer { shutdown(fd, SHUT_RDWR) }
-        var timeout = timeval(tv_sec: 30, tv_usec: 0)
-        guard setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout,
-                         socklen_t(MemoryLayout<timeval>.size)) == 0,
-              setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout,
-                         socklen_t(MemoryLayout<timeval>.size)) == 0 else {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-        }
         try request.withUnsafeBytes { raw in
             var offset = 0
             while offset < raw.count {

@@ -72,6 +72,7 @@ final class HarcMobileCaptureCoordinator {
         case stopping
         case saved(recordingUUID: UUID)
         case storageExhausted(recordingUUID: UUID)
+        case microphoneDenied
         case failed(String)
     }
 
@@ -166,11 +167,12 @@ final class HarcMobileCaptureCoordinator {
         state = .requestingPermission
         let granted = await hardware.requestPermission()
         trace.emitEvent("Permission returned")
+        await HarcMobilePlaybackSession.waitForPlaybackTeardown()
         guard captureID == id else { return }
         guard granted else {
             captureID = nil
             HarcMobilePlaybackSession.shared.endCapture()
-            state = .failed("Microphone access is required to record.")
+            state = .microphoneDenied
             return
         }
 
@@ -269,7 +271,7 @@ final class HarcMobileCaptureCoordinator {
 
     private var isTerminalState: Bool {
         switch state {
-        case .saved, .storageExhausted, .failed: true
+        case .saved, .storageExhausted, .microphoneDenied, .failed: true
         default: false
         }
     }

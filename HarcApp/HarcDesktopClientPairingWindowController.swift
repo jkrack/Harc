@@ -9,6 +9,7 @@ import HarcIdentity
 import HarcProtocol
 import HarcTransfer
 import OSLog
+import HarcUI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -21,12 +22,17 @@ final class HarcDesktopClientPairingWindowController:
     init(model: HarcDesktopClientPairingCoordinator) {
         self.model = model
         let window = NSWindow(
-            contentViewController: NSHostingController(
-                rootView: HarcDesktopClientPairingView(model: model)
-            )
+            contentRect: .zero,
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentViewController = NSHostingController(
+            rootView: HarcDesktopClientPairingView(model: model) { [weak window] in
+                window?.performClose(nil)
+            }
         )
         window.title = "Pair with Host"
-        window.styleMask = [.titled, .closable, .miniaturizable]
         window.setContentSize(NSSize(width: 560, height: 620))
         window.minSize = NSSize(width: 520, height: 540)
         window.isReleasedWhenClosed = false
@@ -72,6 +78,7 @@ final class HarcDesktopClientPairingCoordinator: ObservableObject {
     }
 
     @Published private(set) var state: State
+    @Published private(set) var forgetError: String?
 
     private let identity: InstallationSigningIdentity
     private let store: HarcTransferStore
@@ -104,6 +111,7 @@ final class HarcDesktopClientPairingCoordinator: ObservableObject {
 
     func begin(pairingURI: String) async {
         guard attempt == nil else { return }
+        forgetError = nil
         operationGeneration &+= 1
         let generation = operationGeneration
         reviewedPairingURI = nil
@@ -229,6 +237,7 @@ final class HarcDesktopClientPairingCoordinator: ObservableObject {
 
     func review(pairingURI: String) {
         guard attempt == nil else { return }
+        forgetError = nil
         operationGeneration &+= 1
         do {
             let nowMS = UInt64(Date().timeIntervalSince1970 * 1_000)
@@ -557,15 +566,23 @@ final class HarcDesktopClientPairingCoordinator: ObservableObject {
         operationGeneration &+= 1
         reviewedPairingURI = nil
         do {
-            _ = try store.forgetActiveHost()
+            if case .paired = state {
+                _ = try store.forgetActiveHost()
+                // Trust retirement is already committed even if the route cleanup fails.
+                onForgetting()
+                state = .unpaired
+            } else {
+                // A retry after successful retirement only cleans up the stale route.
+                guard case .unpaired = state, forgetError != nil else { return }
+            }
+            forgetError = nil
             try HarcDesktopHostRouteStore.removeIfPresent(at: routeURL)
-            onForgetting()
-            state = .unpaired
         } catch {
-            state = .failed(
-                title: "Host Couldn’t Be Forgotten",
-                message: "Harc could not finish removing this Host from the Mac. No recordings were deleted. Try again before pairing with a different Host."
-            )
+            if case .paired = state {
+                forgetError = "Couldn’t forget this Mac. Your pairing and local recordings are unchanged."
+            } else {
+                forgetError = "Pairing removed. Couldn’t clear the saved connection address. Local recordings are unchanged."
+            }
         }
     }
 
@@ -645,25 +662,33 @@ private struct HarcDesktopClientPairingView: View {
     @State private var scannerFailure: String?
     @State private var showingInvitationImporter = false
     @State private var showingForgetConfirmation = false
+    let onDone: () -> Void
 
     var body: some View {
-        VStack(spacing: 20) {
+        VStack(spacing: HarcSpacing.lg) {
             Image(systemName: "macmini.and.macbook")
                 .font(.system(size: 34, weight: .medium))
                 .foregroundStyle(.tint)
-            Text("Pair with your Harc Host")
-                .font(.title2.weight(.semibold))
-            Text(
-                "On the Host, choose Pair a Device and select Mac client. Open its short-lived pairing invite, scan its code, or paste its link, then compare the four security words on both Macs."
-            )
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
-
+            if case .paired = model.state {
+                Text("Your paired Mac").font(.harcTitle)
+            } else {
+                Text("Pair with your Harc Host")
+                    .font(.harcTitle)
+                Text(
+                    "On the Host, choose Pair a Device and select Mac client. Open its short-lived pairing invite, scan its code, or paste its link, then compare the four security words on both Macs."
+                )
+                .font(.harcBody)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            }
+            if let error = model.forgetError {
+                Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(Color.harc(.attention))
+                Button("Retry removal") { model.forgetHost() }
+            }
             content
             Spacer(minLength: 0)
         }
-        .padding(28)
+        .padding(HarcSpacing.xl)
         .frame(width: 560)
         .frame(minHeight: 540)
         .fileImporter(
@@ -693,7 +718,7 @@ private struct HarcDesktopClientPairingView: View {
         switch model.state {
         case .unpaired:
             if showingScanner {
-                VStack(spacing: 12) {
+                VStack(spacing: HarcSpacing.md) {
                     if cameras.count > 1 {
                         Picker("Camera", selection: $selectedCameraID) {
                             ForEach(cameras) { camera in
@@ -723,18 +748,18 @@ private struct HarcDesktopClientPairingView: View {
                     }
                     if let scannerFailure {
                         Label(scannerFailure, systemImage: "camera.fill")
-                            .font(.callout)
-                            .foregroundStyle(.orange)
+                            .font(.harcBody)
+                            .foregroundStyle(Color.harc(.attention))
                             .multilineTextAlignment(.center)
                     }
                     Button("Cancel Scan") { showingScanner = false }
                 }
             } else {
-                VStack(spacing: 12) {
+                VStack(spacing: HarcSpacing.md) {
                     Text(
                         "Move a saved invite between Macs without a shared clipboard. The Host must be online; Harc connects directly when possible and uses its encrypted relay when needed."
                     )
-                    .font(.callout)
+                    .font(.harcBody)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     HStack {
@@ -747,23 +772,23 @@ private struct HarcDesktopClientPairingView: View {
                     Button("Scan Host Code") { startScanning() }
                     if let scannerFailure {
                         Label(scannerFailure, systemImage: "camera.fill")
-                            .font(.callout)
-                            .foregroundStyle(.orange)
+                            .font(.harcBody)
+                            .foregroundStyle(Color.harc(.attention))
                             .multilineTextAlignment(.center)
                     }
                 }
             }
         case .reviewInvitation(let host, let fingerprint, let expiresAt):
-            VStack(spacing: 14) {
+            VStack(spacing: HarcSpacing.lg) {
                 Label(
                     "Review Pairing Invitation",
                     systemImage: "doc.badge.gearshape"
                 )
-                .font(.headline)
+                .font(.harcTitle)
                 Text(host)
                     .font(.title3.weight(.semibold))
                     .textSelection(.enabled)
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: HarcSpacing.xs) {
                     Text("Host authority fingerprint")
                         .font(.caption.weight(.semibold))
                     Text(fingerprint)
@@ -779,7 +804,7 @@ private struct HarcDesktopClientPairingView: View {
                     in: RoundedRectangle(cornerRadius: 10)
                 )
                 Text("Expires \(expiresAt, style: .relative). Connecting creates a pending claim only; this Host must still show matching security words and approve this Mac.")
-                    .font(.callout)
+                    .font(.harcBody)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                 HStack {
@@ -793,16 +818,16 @@ private struct HarcDesktopClientPairingView: View {
                 }
             }
         case .connecting:
-            VStack(spacing: 10) {
+            VStack(spacing: HarcSpacing.md) {
                 ProgressView("Opening a secure Host connection…")
                 Text("Harc tries the direct route first, then the encrypted relay when needed.")
-                    .font(.caption)
+                    .font(.harcCaption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
         case .compareWords(let host, let phrase, let expiresAt):
-            VStack(spacing: 14) {
-                Text("Compare with \(host)").font(.headline)
+            VStack(spacing: HarcSpacing.lg) {
+                Text("Compare with \(host)").font(.harcTitle)
                 Text(phrase)
                     .font(.system(.title3, design: .rounded, weight: .semibold))
                     .textSelection(.enabled)
@@ -810,7 +835,7 @@ private struct HarcDesktopClientPairingView: View {
                     .frame(maxWidth: .infinity)
                     .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
                 Text("Expires \(expiresAt, style: .relative)")
-                    .font(.caption)
+                    .font(.harcCaption)
                     .foregroundStyle(.secondary)
                 HStack {
                     Button("Words Do Not Match", role: .destructive) {
@@ -823,33 +848,36 @@ private struct HarcDesktopClientPairingView: View {
                 }
             }
         case .awaitingHostApproval(let host, let phrase):
-            VStack(spacing: 12) {
+            VStack(spacing: HarcSpacing.md) {
                 ProgressView("Waiting for approval on \(host)…")
                 Text(phrase)
                     .font(.system(.body, design: .rounded, weight: .semibold))
             }
         case .paired(let host):
-            VStack(spacing: 14) {
+            VStack(spacing: HarcSpacing.lg) {
                 result(
                     symbol: "checkmark.shield.fill",
                     color: .green,
                     title: "Paired with \(host)",
-                    detail: "New Client recordings can now resume secure, compressed transfer. Your previous local library remains On This Mac."
+                    detail: "New recordings will be sent to your paired Mac. Earlier recordings stay in On This Mac."
                 )
+                Button("Done", action: onDone)
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
                 Button("Forget This Host…", role: .destructive) {
                     showingForgetConfirmation = true
                 }
             }
         case .failed(let title, let message):
-            VStack(spacing: 14) {
+            VStack(spacing: HarcSpacing.lg) {
                 result(
                     symbol: "exclamationmark.triangle.fill",
                     color: .orange,
                     title: title,
                     detail: message
                 )
-                Text("No device was adopted. Use a newly generated invitation for the correct device type.")
-                    .font(.caption)
+                Text("Check the device type and use a fresh invitation from the Mac you want to pair.")
+                    .font(.harcCaption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                 HStack {
@@ -934,11 +962,11 @@ private struct HarcDesktopClientPairingView: View {
         title: String,
         detail: String
     ) -> some View {
-        VStack(spacing: 10) {
+        VStack(spacing: HarcSpacing.md) {
             Image(systemName: symbol).font(.system(size: 30)).foregroundStyle(color)
-            Text(title).font(.headline)
+            Text(title).font(.harcTitle)
             Text(detail)
-                .font(.callout)
+                .font(.harcBody)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
         }

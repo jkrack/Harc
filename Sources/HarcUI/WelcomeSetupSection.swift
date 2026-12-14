@@ -145,6 +145,7 @@ public final class WelcomeSetupModel: ObservableObject {
 struct WelcomeSetupSection: View {
     @ObservedObject var model: WelcomeSetupModel
     @ObservedObject var store: ModelManagerStore
+    @State private var downloadError: String?
 
     init(model: WelcomeSetupModel) {
         self.model = model
@@ -153,12 +154,24 @@ struct WelcomeSetupSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: HarcSpacing.md) {
-            speechModelRow
-            summarizerRow
             destinationRow
-            permissionsRow
+            permissionGrantRow(.microphone, granted: model.micGranted)
+                .padding(HarcSpacing.md)
+                .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: HarcSpacing.sm))
+
+            DisclosureGroup("Optional permissions and speech tools") {
+                permissionsRow
+                speechModelRow
+                summarizerRow
+                if let downloadError {
+                    Text(downloadError).font(.harcCaption).foregroundStyle(Color.harc(.attention))
+                }
+            }
         }
         .onAppear { model.refreshPermissions() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.refreshPermissions()
+        }
     }
 
     // MARK: Speech processing (separate from durable capture)
@@ -206,7 +219,7 @@ struct WelcomeSetupSection: View {
                 title: "Summaries + dictation modes (optional)",
                 detail: state.isInstalled
                     ? "\(d.tierDisplayName) installed"
-                    : "\(d.tierDisplayName) · \(ByteCountFormatter.string(fromByteCount: d.totalBytes, countStyle: .file)) — powers meeting summaries and dictation modes. Downloaded from Hugging Face, version-pinned and checksum-verified. More tiers in Settings → Models."
+                    : "\(d.tierDisplayName) · \(ByteCountFormatter.string(fromByteCount: d.totalBytes, countStyle: .file)) — powers meeting summaries and dictation modes. Downloaded from Hugging Face, version-pinned and checksum-verified. More choices in Settings → AI Models."
             ) {
                 switch state {
                 case .installed:
@@ -218,8 +231,15 @@ struct WelcomeSetupSection: View {
                     ProgressView()
                         .controlSize(.small)
                 case .failed, .absent:
+                    if case .failed(let reason) = state {
+                        Text(reason).font(.harcCaption).foregroundStyle(Color.harc(.attention))
+                    }
                     Button("Download") {
-                        Task { try? await store.download(d.id) }
+                        downloadError = nil
+                        Task {
+                            do { try await store.download(d.id) }
+                            catch { downloadError = "Couldn’t start the download. \(error.localizedDescription)" }
+                        }
                     }
                     .controlSize(.small)
                 }
@@ -246,7 +266,6 @@ struct WelcomeSetupSection: View {
     @ViewBuilder
     private var permissionsRow: some View {
         VStack(alignment: .leading, spacing: HarcSpacing.sm) {
-            permissionGrantRow(.microphone, granted: model.micGranted)
             permissionGrantRow(.screenCapture, granted: model.screenAudioGranted)
             permissionGrantRow(.accessibility, granted: model.accessibilityGranted)
 
@@ -254,16 +273,11 @@ struct WelcomeSetupSection: View {
                 HStack(alignment: .firstTextBaseline, spacing: HarcSpacing.sm) {
                     Image(systemName: "arrow.clockwise.circle.fill")
                         .foregroundStyle(Color.harc(.attention))
-                    Text("Screen Recording is granted, but macOS keeps the old answer until Harc restarts. Quit and reopen to capture system audio.")
+                    Text("Screen Recording is granted, but macOS keeps the old answer until Harc restarts. After saving, quit and reopen Harc to capture system audio.")
                         .font(.harcCaption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 4)
-                    Button("Quit & Reopen") {
-                        RecordingPermissionRepair.scheduleRelaunch()
-                        NSApp.terminate(nil)
-                    }
-                    .controlSize(.small)
+                    // Leave relaunch to the user after saving any active recording.
                 }
                 .padding(.top, 2)
             }
@@ -301,6 +315,7 @@ struct WelcomeSetupSection: View {
                     model.request(service)
                 }
                 .controlSize(.small)
+                .accessibilityLabel("Allow \(service.displayName)")
             }
         }
     }

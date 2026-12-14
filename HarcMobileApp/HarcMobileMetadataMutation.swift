@@ -196,3 +196,127 @@ struct HarcMobileSignedMetadataMutation: Sendable {
         return UInt64(value.rounded(.down))
     }
 }
+
+/// Each editor owns the exact revision against which its text was drafted.
+/// Refreshing other recording details must not silently rebase an unsaved edit.
+struct HarcMobileRecordingTextDraft: Equatable, Codable, Sendable {
+    var text: String
+    private(set) var baselineText: String
+    private(set) var baselineSummary: LibraryRecordingSummary?
+    private var queuedText: String?
+    private var queuedServerText: String?
+    private(set) var queuedOperationID: OperationID?
+
+    init(text: String = "") {
+        self.text = text
+        self.baselineText = text
+        self.baselineSummary = nil
+        self.queuedText = nil
+        self.queuedServerText = nil
+        self.queuedOperationID = nil
+    }
+
+    var isDirty: Bool { text != baselineText }
+    var hasQueuedSubmission: Bool { queuedText != nil }
+    var hasUnsavedChanges: Bool { text != (queuedText ?? baselineText) }
+
+    mutating func discardUnsavedChanges() {
+        text = queuedText ?? baselineText
+    }
+
+    /// The outbox has durably saved this exact submission, not necessarily the
+    /// newest text if the user continued typing while persistence was in flight.
+    mutating func markQueued(
+        submitted: String,
+        expectedServerText: String? = nil,
+        operationID: OperationID? = nil
+    ) {
+        queuedText = submitted
+        queuedServerText = expectedServerText ?? submitted
+        queuedOperationID = operationID
+    }
+
+    /// Call after receiving Host text. Matching text can first confirm the saved
+    /// baseline; an operation that settled before a later remote edit must only
+    /// release the pending marker, never silently rebase the editor to that edit.
+    mutating func reconcilePendingOperations(_ pending: Set<OperationID>) {
+        guard let queuedOperationID, !pending.contains(queuedOperationID) else { return }
+        queuedText = nil
+        queuedServerText = nil
+        self.queuedOperationID = nil
+    }
+
+    mutating func receive(text: String, summary: LibraryRecordingSummary,
+                          pendingOperations: Set<OperationID>? = nil) {
+        if let queuedOperationID {
+            // Another client may independently write the same field value.
+            // Only authoritative operation settlement permits acknowledgement.
+            guard pendingOperations?.contains(queuedOperationID) == false else { return }
+        }
+        if let queuedText {
+            guard text == queuedServerText else { return }
+            // Normalize only the submitted editor value, never newer typing.
+            if self.text == queuedText { self.text = text }
+            baselineText = text
+            baselineSummary = summary
+            self.queuedText = nil
+            queuedServerText = nil
+            queuedOperationID = nil
+            return
+        }
+        guard !isDirty else { return }
+        self.text = text
+        baselineText = text
+        baselineSummary = summary
+    }
+
+    mutating func bindLocalDraft(to summary: LibraryRecordingSummary, hostText: String) -> Bool {
+        guard baselineSummary == nil, queuedOperationID == nil else { return true }
+        guard !isDirty || hostText == baselineText || hostText == text else { return false }
+        if !isDirty { text = hostText }
+        baselineText = hostText
+        baselineSummary = summary
+        return true
+    }
+
+    /// A post-save fetch may already contain another client's later edit. Only
+    /// adopt the baseline when its value matches the expected normalized submission.
+    /// Preserve newer typing. The return value indicates editor replacement.
+    @discardableResult
+    mutating func acceptSaved(
+        submitted: String,
+        summary: LibraryRecordingSummary,
+        serverText: String,
+        expectedServerText: String? = nil
+    ) -> Bool {
+        guard serverText == (expectedServerText ?? submitted) else { return false }
+        let replacesEditorText = text == submitted
+        if queuedText == submitted {
+            queuedText = nil
+            queuedServerText = nil
+            queuedOperationID = nil
+        }
+        if replacesEditorText { text = serverText }
+        baselineText = serverText
+        baselineSummary = summary
+        return replacesEditorText
+    }
+
+    /// The user explicitly chose the Mac's value, authorizing a rebase and
+    /// discarding the previously queued conflict. Typing after that choice stays.
+    @discardableResult
+    mutating func acceptHostValue(
+        submittedEditorText: String,
+        summary: LibraryRecordingSummary,
+        serverText: String
+    ) -> Bool {
+        let replacesEditorText = text == submittedEditorText
+        queuedText = nil
+        queuedServerText = nil
+        queuedOperationID = nil
+        if replacesEditorText { text = serverText }
+        baselineText = serverText
+        baselineSummary = summary
+        return replacesEditorText
+    }
+}

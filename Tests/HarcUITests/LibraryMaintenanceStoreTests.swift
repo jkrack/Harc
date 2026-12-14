@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import GRDB
 @testable import HarcUI
 @testable import HarcStore
 
@@ -119,8 +120,49 @@ struct LibraryMaintenanceStoreTests {
         maintenance.indexNewRecording(id: 1, text: "words", durationMs: 1000)
 
         #expect(maintenance.job == .idle)
-        #expect(maintenance.reprocessBacklog == 0)
+        #expect(maintenance.reprocessBacklog == nil)
+        #expect(maintenance.indexBacklog == nil)
+    }
+
+    @Test("a failed inventory cannot be mistaken for an empty or current Library")
+    func unavailableBacklogs() async throws {
+        let store = try await RecordingStore.inMemory()
+        let maintenance = LibraryMaintenanceStore(
+            store: store, transcriberProvider: { StubTranscriber(modelID: "fixture-v2") }
+        )
+        await maintenance.refreshBacklogs()
         #expect(maintenance.indexBacklog == 0)
+        let db = await store.uncoordinatedDB
+        try await db.write { try $0.execute(sql: "ALTER TABLE recordings RENAME TO fixture_unavailable") }
+        await maintenance.refreshBacklogs()
+        #expect(maintenance.indexBacklog == nil)
+        #expect(maintenance.reprocessBacklog == nil)
+        let outcome = await ArchiveReprocessor(store: store).reprocessStale(using: StubTranscriber(modelID: "fixture-v2"))
+        #expect(outcome.queryFailed)
+    }
+
+    @Test("an index write failure remains pending and is never counted as indexed")
+    func failedIndexDoesNotComplete() async throws {
+        let store = try await RecordingStore.inMemory()
+        let recording = makeRecording("Unavailable", at: 0)
+        defer { try? FileManager.default.removeItem(atPath: recording.wavPath) }
+        _ = try await store.upsert(recording)
+        let db = await store.uncoordinatedDB
+        try await db.write { db in
+            try db.execute(sql: """
+                CREATE TRIGGER fail_index BEFORE UPDATE OF chunks_indexed_at ON recordings
+                BEGIN SELECT RAISE(ABORT, 'injected index failure'); END
+                """)
+        }
+        let maintenance = LibraryMaintenanceStore(store: store, transcriberProvider: { nil })
+        await maintenance.refreshBacklogs()
+        #expect(maintenance.reprocessBacklog == nil)
+        maintenance.startIndexing()
+        try await waitUntil { maintenance.job == .idle }
+        #expect(maintenance.failedIndexCount == 1)
+        #expect(maintenance.indexBacklog == 1)
+        #expect(maintenance.lastOutcome?.contains("0 indexed") == true)
+        #expect(maintenance.lastOutcome?.contains("1 failed") == true)
     }
 
     @Test("a newly captured recording is indexed without a manual pass")

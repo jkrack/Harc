@@ -8,15 +8,12 @@ public struct AboutSettingsView: View {
     /// Permission repair lives here rather than in Recording: it's a recovery
     /// tool for a broken install, not something to walk past every time you
     /// adjust a hotkey.
-    @State private var permissionRepairError: String?
-
     public init() {}
 
     public var body: some View {
         Section {
             heroRow
             updatesBlock
-            architectureBlock
             privacyBlock
             footerRow
         } header: {
@@ -26,6 +23,9 @@ public struct AboutSettingsView: View {
         StorageSettingsSection()
 
         troubleshootingSection
+        Section {
+            DisclosureGroup("Technical details") { architectureBlock }
+        }
     }
 
     // MARK: - Troubleshooting
@@ -34,6 +34,7 @@ public struct AboutSettingsView: View {
         Section {
             VStack(alignment: .leading, spacing: HarcSpacing.sm) {
                 Toggle("Save local hang reports", isOn: $prefs.localHangDiagnosticsEnabled)
+                    .settingsAnchor(.hangs)
                 Text("If Harc stops responding, save a short stack sample on this Mac. Reports may contain local file paths and system details. They are never uploaded or synced.")
                     .font(.harcLabel)
                     .foregroundStyle(Color.secondary)
@@ -49,6 +50,7 @@ public struct AboutSettingsView: View {
                     .frame(width: 22)
                 VStack(alignment: .leading, spacing: HarcSpacing.xs) {
                     Text("Permissions")
+                        .settingsAnchor(.permissions)
                         .font(.harcBody)
                     Text("Use this when macOS shows Harc enabled but recording, dictation, or pasting still says permission is missing — most often after reinstalling or updating, when the grants get attached to the old copy of the app.")
                         .font(.harcLabel)
@@ -71,20 +73,10 @@ public struct AboutSettingsView: View {
                         }
                     }
 
-                    Button("Reset All Permissions…") {
-                        resetRecordingPermissions()
-                    }
-                    .controlSize(.small)
-                    .padding(.top, 2)
+                    RestartControls(bridge: bridge, resetPermissions: true)
                 }
             }
             .padding(.vertical, HarcSpacing.xs)
-
-            if let permissionRepairError {
-                Label(permissionRepairError, systemImage: "exclamationmark.triangle")
-                    .font(.harcCaption)
-                    .foregroundStyle(Color.harc(.attention))
-            }
         } header: {
             Text("Troubleshooting")
         } footer: {
@@ -92,46 +84,6 @@ public struct AboutSettingsView: View {
                 .font(.harcLabel)
                 .foregroundStyle(Color.secondary)
         }
-    }
-
-    /// Reset every grant, then put the app back on screen.
-    ///
-    /// The relaunch is scheduled *before* terminating so
-    /// the app returns on its own with the repair flow showing.
-    private func resetRecordingPermissions() {
-        permissionRepairError = nil
-        guard let plan = RecordingPermissionRepairPlan.current() else {
-            permissionRepairError = RecordingPermissionRepair.Error.missingBundleID.localizedDescription
-            return
-        }
-
-        let alert = NSAlert()
-        alert.messageText = "Reset all Harc permissions?"
-        alert.informativeText = """
-            This clears Harc's Microphone, Screen & System Audio, and Accessibility grants for \(plan.bundleID).
-
-            Harc will restart itself and reopen the setup guide so you can grant them again. Recordings and transcripts are not affected.
-            """
-        alert.addButton(withTitle: "Reset and Restart")
-        alert.addButton(withTitle: "Cancel")
-
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-
-        do {
-            try RecordingPermissionRepair.reset(plan: plan)
-        } catch {
-            permissionRepairError = error.localizedDescription
-            return
-        }
-
-        // Only quit if we can guarantee a way back. If spawning the relaunch
-        // helper fails, stay open and hand the user the manual path rather
-        // than disappearing on them — the exact failure this flow had.
-        guard RecordingPermissionRepair.scheduleRelaunch() else {
-            permissionRepairError = "Permissions were reset, but Harc couldn't schedule its restart. Quit Harc and reopen it to finish."
-            return
-        }
-        NSApp.terminate(nil)
     }
 
     // MARK: - Sub-views
@@ -172,7 +124,8 @@ public struct AboutSettingsView: View {
             Text("Updates")
                 .font(.harcTitle)
             Toggle("Check for updates automatically", isOn: $prefs.updateChecksEnabled)
-            Text("Updates install in place via Sparkle; checks send nothing about you.")
+                .settingsAnchor(.updates)
+            Text("Review updates before installing them.")
                 .font(.harcCaption)
                 .foregroundStyle(Color.secondary)
             HStack(spacing: HarcSpacing.md) {
@@ -185,7 +138,7 @@ public struct AboutSettingsView: View {
                         Text("Harc \(update.version) available —")
                             .font(.harcLabel)
                         if bridge.onInstallUpdate != nil {
-                            Button("Install") { bridge.onInstallUpdate?() }
+                            Button("Review update…") { bridge.onInstallUpdate?() }
                                 .buttonStyle(.link)
                                 .font(.harcLabel)
                         } else {
@@ -205,10 +158,10 @@ public struct AboutSettingsView: View {
                 .font(.harcTitle)
             bullet("Apple Silicon native with on-device inference.")
             bullet("Speech-to-text defaults to Apple SpeechTranscriber in a separate daemon. Legacy Parakeet engines remain explicit development options, not automatic fallbacks.")
-            bullet("Audio is mixed from your microphone (AVAudioEngine) and system audio (ScreenCaptureKit) into a durable WAV — your meeting survives a crash.")
-            bullet("Recordings are transcribed in rolling 60-second chunks during capture, so the transcript is ~90% done the moment you hit stop.")
+            bullet("Harc writes microphone and optional system audio to a WAV file. Check Activity for interrupted recordings.")
+            bullet("Speech processing can continue after you stop. Timing varies with your Mac and the length of the recording.")
             bullet("Diarization and speaker re-identification group the transcript by voice and remember speakers across meetings.")
-            bullet("On-device summarization by Gemma 4 via MLX. The library is stored in GRDB/SQLite at ~/Library/Application Support/Harc.")
+            bullet("Optional summaries use your selected on-device model. The Library is stored in SQLite on this Mac.")
             // Moved here from the Library footer: static for the lifetime of
             // an install, so it reads as reference, not status.
             bullet("Runs on \(HardwareInfo.appleSiliconDisplayName). Apple manages speech assets and may download or update them; transcription runs on-device.")
@@ -268,5 +221,86 @@ public struct AboutSettingsView: View {
         let short = info["CFBundleShortVersionString"] as? String ?? "?"
         let build = info["CFBundleVersion"] as? String ?? "?"
         return "Version \(short) (\(build))"
+    }
+}
+
+
+/// Both restart paths recheck after modal confirmation. A shortcut can start
+/// capture while the panel is up, even when the original button was enabled.
+struct RestartControls: View {
+    @ObservedObject var bridge: HarcAppBridge
+    @ObservedObject private var recording: RecordingState
+    let resetPermissions: Bool
+    @State private var error: String?
+
+    init(bridge: HarcAppBridge, resetPermissions: Bool = false) {
+        self.bridge = bridge
+        self.recording = bridge.recordingState
+        self.resetPermissions = resetPermissions
+    }
+
+    static func mayRestart(_ bridge: HarcAppBridge) -> Bool {
+        !bridge.recordingState.isActiveOrPreparing && !bridge.recordingState.isStopping
+            && !bridge.recordingStopInFlight && bridge.discardCountdown == nil
+            && !bridge.hostReceiptRepairInProgress && !bridge.hostLibraryMigrationInProgress
+            && bridge.canRestartSafely()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: HarcSpacing.xs) {
+            Button(resetPermissions ? "Reset All Permissions…" : "Restart Harc…") {
+                restart()
+            }
+            .controlSize(.small)
+            .disabled(recording.isActiveOrPreparing || recording.isStopping || bridge.recordingStopInFlight)
+            if recording.isActiveOrPreparing || recording.isStopping || bridge.recordingStopInFlight {
+                Text("Finish recording and saving before restarting.").font(.harcCaption)
+            }
+            if let error {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.harcCaption)
+                    .foregroundStyle(Color.harc(.attention))
+            }
+        }
+    }
+
+    private func restart() {
+        error = nil
+        guard checkIdle() else { return }
+        let alert = NSAlert()
+        alert.messageText = resetPermissions ? "Reset all Harc permissions?" : "Restart Harc now?"
+        alert.informativeText = resetPermissions
+            ? "This clears Harc’s microphone, screen and system audio, and Accessibility permissions. Harc will restart and reopen setup. Recordings and transcripts stay in place."
+            : "Harc will quit and reopen with your new settings. Save open edits first."
+        alert.addButton(withTitle: resetPermissions ? "Reset and Restart" : "Restart")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn, checkIdle() else { return }
+
+        if resetPermissions {
+            guard let plan = RecordingPermissionRepairPlan.current() else {
+                error = RecordingPermissionRepair.Error.missingBundleID.localizedDescription
+                return
+            }
+            do {
+                try RecordingPermissionRepair.reset(plan: plan)
+            } catch {
+                self.error = error.localizedDescription
+                return
+            }
+        }
+        guard RecordingPermissionRepair.scheduleRelaunch() else {
+            error = (resetPermissions ? "Permissions were reset. " : "")
+                + "Harc couldn’t schedule a restart. Quit and reopen Harc to finish."
+            return
+        }
+        NSApp.terminate(nil)
+    }
+
+    private func checkIdle() -> Bool {
+        guard Self.mayRestart(bridge) else {
+            error = "Harc is busy. Finish recording, saving or repairing and try again."
+            return false
+        }
+        return true
     }
 }

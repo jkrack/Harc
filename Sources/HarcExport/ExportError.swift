@@ -7,6 +7,7 @@ public enum ExportError: Error, Sendable {
     case permissionDenied(url: URL)
     case diskFull
     case noWordTimings
+    case recordingSource
 }
 
 extension ExportError: LocalizedError {
@@ -22,6 +23,8 @@ extension ExportError: LocalizedError {
             return "No permission to write to \(url.path)."
         case .diskFull:
             return "Not enough disk space for the export."
+        case .recordingSource:
+            return "This file belongs to your recording. Choose a different name or location for the exported copy."
         case .noWordTimings:
             return "This recording has no word timings — re-transcribe it to export subtitles."
         }

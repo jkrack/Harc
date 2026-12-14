@@ -15,9 +15,8 @@ public struct DictationHistoryWindowView: View {
     @State private var selectedID: String?
     /// Per-entry view toggle: false = delivered (AI) text, true = raw voice.
     @State private var showingVoice = false
-    @State private var reprocessResult: String?
-    @State private var reprocessModeName: String?
-    @State private var reprocessRunning = false
+    @State private var rewrite = DictationRewrite()
+    @State private var rewriteTask: Task<Void, Never>?
     @State private var confirmingClearAll = false
 
     public init(
@@ -38,11 +37,11 @@ public struct DictationHistoryWindowView: View {
                 .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 640, minHeight: 380)
-        .onChange(of: selectedID) { _, _ in
+        .onChange(of: selectedEntry) { _, _ in
             showingVoice = false
-            reprocessResult = nil
-            reprocessModeName = nil
+            cancelRewrite()
         }
+        .onDisappear(perform: cancelRewrite)
     }
 
     // MARK: - List pane
@@ -190,8 +189,16 @@ public struct DictationHistoryWindowView: View {
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                if let reprocessResult {
-                    reprocessResultView(reprocessResult)
+                if rewrite.entryID == entry.id {
+                    if let result = rewrite.result {
+                        reprocessResultView(result)
+                    } else if let failure = rewrite.failure, let mode = rewrite.mode {
+                        HStack {
+                            Label(failure, systemImage: "exclamationmark.triangle")
+                                .font(.harcCaption)
+                            Button("Retry") { runReprocess(entry, mode: mode) }
+                        }
+                    }
                 }
                 Spacer(minLength: 0)
                 detailActions(entry)
@@ -231,7 +238,7 @@ public struct DictationHistoryWindowView: View {
     private func reprocessResultView(_ result: String) -> some View {
         VStack(alignment: .leading, spacing: HarcSpacing.sm) {
             HStack {
-                Text(reprocessModeName.map { "As \($0)" } ?? "Result")
+                Text(rewrite.mode.map { "As \($0.name)" } ?? "Result")
                     .font(.harcCaption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -255,7 +262,7 @@ public struct DictationHistoryWindowView: View {
             Button("Copy") { copy(displayText(for: entry)) }
             if reprocess != nil {
                 reprocessMenu(entry)
-                if reprocessRunning {
+                if rewrite.isRunning {
                     ProgressView().controlSize(.small)
                 }
             }
@@ -278,23 +285,27 @@ public struct DictationHistoryWindowView: View {
             }
         }
         .fixedSize()
-        .disabled(reprocessRunning)
+        .disabled(rewrite.isRunning)
     }
 
     private func runReprocess(_ entry: DictationHistoryEntry, mode: DictationMode) {
         guard let reprocess else { return }
-        reprocessRunning = true
-        reprocessResult = nil
-        reprocessModeName = mode.name
+        cancelRewrite()
+        let request = rewrite.begin(entryID: entry.id, mode: mode)
         let source = entry.rawText ?? entry.text
-        Task { @MainActor in
-            defer { reprocessRunning = false }
-            do {
-                reprocessResult = try await reprocess(source, mode)
-            } catch {
-                reprocessResult = "Unavailable: \(error.localizedDescription)"
-            }
+        rewriteTask = Task { @MainActor in
+            let output: Result<String, Error>
+            do { output = .success(try await reprocess(source, mode)) }
+            catch { output = .failure(error) }
+            guard !Task.isCancelled, selectedEntry == entry else { return }
+            rewrite.finish(request, entryID: entry.id, output: output)
         }
+    }
+
+    private func cancelRewrite() {
+        rewriteTask?.cancel()
+        rewriteTask = nil
+        rewrite = DictationRewrite()
     }
 
     // MARK: - Actions
@@ -306,5 +317,38 @@ public struct DictationHistoryWindowView: View {
     private func delete(_ entry: DictationHistoryEntry) {
         if selectedID == entry.id { selectedID = nil }
         historyStore.delete(id: entry.id)
+    }
+}
+
+/// A returned request must still own the selected item. Transformers may
+/// continue to deliver after cancellation, including on reselecting an item.
+struct DictationRewrite {
+    private(set) var entryID: String?
+    private(set) var mode: DictationMode?
+    private(set) var result: String?
+    private(set) var failure: String?
+    private var requestID: UUID?
+    var isRunning: Bool { requestID != nil }
+
+    mutating func begin(entryID: String, mode: DictationMode) -> UUID {
+        self = DictationRewrite()
+        self.entryID = entryID
+        self.mode = mode
+        let id = UUID()
+        requestID = id
+        return id
+    }
+
+    mutating func finish(_ request: UUID, entryID: String, output: Result<String, Error>) {
+        guard requestID == request, self.entryID == entryID else { return }
+        requestID = nil
+        switch output {
+        case .success(let text) where !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
+            result = text
+        case .success:
+            failure = "The model returned no text."
+        case .failure(let error):
+            failure = "Couldn’t re-process this dictation. \(error.localizedDescription)"
+        }
     }
 }

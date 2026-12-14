@@ -26,6 +26,7 @@ private actor StubRecorder: DictationRecording {
 private final class SpyPaster: DictationPasting {
     var frontmost: String?
     var appName: String?
+    var canInsert = true
     /// When set, `insert` throws instead of recording.
     var insertError: Error?
     var beforeInsert: (() async -> Void)?
@@ -339,6 +340,69 @@ struct DictationControllerTests {
             return
         }
         #expect(message.contains("No speech detected"))
+    }
+}
+
+@MainActor
+struct DictationDeliveryPreviewTests {
+    @Test("the effective mode stays fixed while the stop destination follows focus and permission")
+    func effectiveModeAndDelivery() async throws {
+        let suite = "Harc-Delivery-Fixture-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let prefs = HarcPreferences(defaults: defaults)
+        let paster = SpyPaster(frontmost: "com.example.editor", appName: "Editor")
+        let rule = DictationMode.builtIns[1]
+        let (controller, state) = makeController(
+            prefs: prefs, paster: paster,
+            transform: { text, _, _ in
+                await MainActor.run { paster.frontmost = "com.example.third" }
+                return text
+            },
+            ruleMode: { _ in rule }
+        )
+        await controller.start()
+        #expect(state.effectiveMode == rule)
+        #expect(state.stopAction == "Stop and insert into Editor")
+        paster.canInsert = false
+        state.refreshStopAction()
+        #expect(state.stopAction == "Stop and copy")
+        paster.canInsert = true
+        prefs.dictationInsertsAtCursor = false
+        state.refreshStopAction()
+        #expect(state.stopAction == "Stop and copy")
+        prefs.dictationInsertsAtCursor = true
+        paster.frontmost = "com.example.notes"
+        paster.appName = "Notes"
+        state.refreshStopAction()
+        #expect(state.stopAction == "Stop and insert into Notes")
+        #expect(state.effectiveMode == rule)
+        await controller.stopAndInsert()
+        #expect(state.effectiveMode == nil)
+        #expect(paster.inserted.isEmpty)
+        #expect(paster.copied == ["hello world"])
+        #expect(doneOutcome(state)?.kind == .copied)
+    }
+
+    @Test("an unidentified link requester requires confirmation and permits only copying")
+    func unidentifiedRequester() async throws {
+        let suite = "Harc-Link-Fixture-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let prefs = HarcPreferences(defaults: defaults)
+        let paster = SpyPaster(frontmost: nil)
+        let (controller, state) = makeController(prefs: prefs, paster: paster)
+        controller.requestDeepLinkDictation(oneShot: nil)
+        #expect(state.pendingDeepLink != nil)
+        #expect(!state.isActive)
+        controller.confirmPendingDeepLink()
+        try await waitUntil { state.phase == .listening }
+        paster.frontmost = "com.example.editor"
+        state.refreshStopAction()
+        #expect(state.stopAction == "Stop and copy")
+        await controller.stopAndInsert()
+        #expect(paster.inserted.isEmpty)
+        #expect(paster.copied == ["hello world"])
     }
 }
 

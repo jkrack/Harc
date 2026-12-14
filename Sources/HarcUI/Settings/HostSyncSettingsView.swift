@@ -19,7 +19,7 @@ public struct HostSyncSettingsView: View {
         Group {
             roleSection
 
-            switch prefs.runtimeRole {
+            switch prefs.activeRuntimeRole {
             case .standalone:
                 standaloneSection
             case .client:
@@ -43,7 +43,7 @@ public struct HostSyncSettingsView: View {
             if active { advancedRepairExpanded = true }
         }
         .task {
-            guard prefs.runtimeRole == .host else { return }
+            guard prefs.activeRuntimeRole == .host else { return }
             while !Task.isCancelled {
                 await bridge.refreshHostDevices()
                 do { try await Task.sleep(for: .seconds(30)) }
@@ -76,8 +76,10 @@ public struct HostSyncSettingsView: View {
 
     private var roleSection: some View {
         Section {
+            LabeledContent("Running now", value: prefs.activeRuntimeRole.displayName)
+                .settingsAnchor(.role)
             Picker(
-                "This Mac",
+                "After restart",
                 selection: Binding(
                     get: { prefs.runtimeRole },
                     set: { role in
@@ -90,10 +92,15 @@ public struct HostSyncSettingsView: View {
                     Text(role.displayName).tag(role)
                 }
             }
+            if prefs.activeRuntimeRole != prefs.runtimeRole {
+                Text("Running as \(prefs.activeRuntimeRole.displayName). \(prefs.runtimeRole.displayName) starts after restart.")
+                    .foregroundStyle(Color.harc(.attention))
+                RestartControls(bridge: bridge)
+            }
         } header: {
             Text("Role")
         } footer: {
-            Text("Role changes take effect after restarting Harc. Existing recordings remain in On This Mac and are never merged or uploaded implicitly.")
+            Text("Changing roles keeps your existing recordings in On This Mac. Your current role still handles recording and delivery until you restart.")
                 .font(.harcLabel)
                 .foregroundStyle(.secondary)
         }
@@ -115,11 +122,16 @@ public struct HostSyncSettingsView: View {
         Section {
             if !bridge.clientRuntimeReady {
                 runtimeStartingOrFailed(role: "Client")
+                    .settingsAnchor(.connection)
             } else {
                 let state = bridge.clientHostConnectionState ?? .starting
                 connectionStatusRow(state)
+                    .settingsAnchor(.connection)
                 if let snapshot = bridge.clientHostHealthSnapshot {
                     hostHealthAxes(snapshot)
+                    DisclosureGroup("Connection details") {
+                        hostHealthAxes(snapshot, technical: true)
+                    }
                     if let retryAt = snapshot.nextAutomaticRetryAt {
                         HStack(spacing: HarcSpacing.xs) {
                             Text("Automatic retry")
@@ -152,10 +164,10 @@ public struct HostSyncSettingsView: View {
     }
 
     private func hostHealthAxes(
-        _ snapshot: ClientHostHealthSnapshot
+        _ snapshot: ClientHostHealthSnapshot, technical: Bool = false
     ) -> some View {
         VStack(alignment: .leading, spacing: HarcSpacing.sm) {
-            ForEach(healthLines(snapshot)) { line in
+            ForEach(healthLines(snapshot, technical: technical)) { line in
                 HStack(alignment: .firstTextBaseline, spacing: HarcSpacing.sm) {
                     Image(systemName: line.symbol)
                         .foregroundStyle(line.color)
@@ -174,12 +186,13 @@ public struct HostSyncSettingsView: View {
     }
 
     private func healthLines(
-        _ snapshot: ClientHostHealthSnapshot
+        _ snapshot: ClientHostHealthSnapshot, technical: Bool
     ) -> [HostHealthLine] {
-        [
+        technical ? [
             trustLine(snapshot.trust),
             routeLine(snapshot.route),
             sessionLine(snapshot.session),
+        ] : [
             workLine("Recordings", snapshot.recordings),
             workLine("Processing", snapshot.processing),
             speakerLine(snapshot.speakers),
@@ -223,7 +236,7 @@ public struct HostSyncSettingsView: View {
     ) -> HostHealthLine {
         switch session {
         case .idle:
-            HostHealthLine("Session", "Idle; opens only when work exists", .neutral)
+            HostHealthLine("Session", "Idle until there’s work to send", .neutral)
         case .authenticating:
             HostHealthLine("Session", "Authenticating Host", .working)
         case .authenticated:
@@ -241,7 +254,7 @@ public struct HostSyncSettingsView: View {
         case .current:
             HostHealthLine(title, "Current", .ready)
         case .pending(let count):
-            HostHealthLine(title, "\(count) waiting safely on this Mac", .attention)
+            HostHealthLine(title, "\(count) waiting on this Mac", .attention)
         case .syncing(let count):
             HostHealthLine(title, "Syncing \(count)", .working)
         case .retrying(let count, _):
@@ -286,7 +299,7 @@ public struct HostSyncSettingsView: View {
                 .font(.harcBody)
                 .frame(width: 20) // token-exempt: aligns status symbols in a fixed settings column.
             VStack(alignment: .leading, spacing: HarcSpacing.xs) {
-                Text(connectionTitle(state))
+                Text(Self.connectionTitle(state, snapshot: bridge.clientHostHealthSnapshot))
                     .font(.harcBody.weight(.semibold))
                 Text(connectionDetail(state))
                     .font(.harcLabel)
@@ -301,9 +314,11 @@ public struct HostSyncSettingsView: View {
                     .foregroundStyle(.secondary)
                     .help(lastContact.formatted(date: .abbreviated, time: .standard))
                 }
-                Text(pendingText(state.pendingCount))
-                    .font(.harcCaption)
-                    .foregroundStyle(state.pendingCount == 0 ? .secondary : Color.harc(.attention))
+                if bridge.clientHostHealthSnapshot == nil, state.pendingCount > 0 {
+                    Text(pendingText(state.pendingCount))
+                        .font(.harcCaption)
+                        .foregroundStyle(Color.harc(.attention))
+                }
             }
         }
         .padding(.vertical, HarcSpacing.xs)
@@ -318,7 +333,7 @@ public struct HostSyncSettingsView: View {
                 VStack(alignment: .leading, spacing: HarcSpacing.xs) {
                     Text("Recover & Sync")
                         .font(.harcBody.weight(.semibold))
-                    Text("Recover protected masters into this Mac's Library, transcribe them locally, then retry Host delivery.")
+                    Text("Find recordings saved on this Mac, add them to the Library, transcribe them here and retry delivery to your paired Mac.")
                         .font(.harcLabel)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -347,6 +362,7 @@ public struct HostSyncSettingsView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
+                .settingsAnchor(.recover)
                 .disabled(
                     !bridge.clientRuntimeReady
                         || bridge.clientRecoverSyncState?.isRunning == true
@@ -386,6 +402,7 @@ public struct HostSyncSettingsView: View {
                 entries: bridge.clientDiagnosticLogEntries,
                 onClear: bridge.onClearClientDiagnosticLog
             )
+            .settingsAnchor(.log)
         } header: {
             Text("Diagnostics")
         } footer: {
@@ -401,8 +418,12 @@ public struct HostSyncSettingsView: View {
                 Label("Host is available to paired devices", systemImage: "checkmark.circle.fill")
                     .foregroundStyle(Color.harc(.ready))
                 HStack {
-                    if bridge.hostDevicesLoaded {
-                        Text("\(bridge.hostDevices.filter { !$0.isRevoked }.count) paired devices")
+                    if bridge.hostDevicesError != nil {
+                        Text("Device list unavailable. Previously loaded devices may be out of date.")
+                        Button("Retry") { Task { await bridge.refreshHostDevices() } }
+                    } else if bridge.hostDevicesLoaded {
+                        let count = bridge.hostDevices.filter { !$0.isRevoked }.count
+                        Text(count == 1 ? "1 paired device" : "\(count) paired devices")
                     } else {
                         Text("Checking devices…")
                     }
@@ -443,10 +464,10 @@ public struct HostSyncSettingsView: View {
                 HStack(spacing: HarcSpacing.md) {
                     Button("Pair a Device…") { bridge.onOpenHostPairing() }
                         .buttonStyle(.borderedProminent)
-                    Button("Manage Devices…") { bridge.onOpenHostPairing() }
+                    Button("Manage Devices…") { bridge.onManageHostDevices() }
                 }
                 DisclosureGroup("Advanced repair tools", isExpanded: $advancedRepairExpanded) {
-                    HostReceiptInspectionView(bridge: bridge)
+                    HostReceiptInspectionView(bridge: bridge, initiallyExpanded: revealAdvancedRepair)
                     Button("Verify and Repair Recording Receipts…") { bridge.onRepairHostReceipts() }
                         .disabled(
                             bridge.hostReceiptRepairInProgress
@@ -463,6 +484,7 @@ public struct HostSyncSettingsView: View {
                     )
                 }
                 .accessibilityIdentifier("harc.settings.host.advancedRepair")
+                .settingsAnchor(.repair)
                 if bridge.hostReceiptRepairInProgress {
                     ProgressView("Verifying recordings…")
                         .font(.harcLabel)
@@ -496,6 +518,7 @@ public struct HostSyncSettingsView: View {
     private var remoteSection: some View {
         Section {
             Toggle("Reach my Host from other networks", isOn: $prefs.remoteRelayEnabled)
+                .settingsAnchor(.remote)
                 .disabled(!bridge.remoteRelayAvailable)
             LabeledContent("Status") {
                 Text(bridge.remoteRelayStatusText)
@@ -506,7 +529,7 @@ public struct HostSyncSettingsView: View {
                     .font(.harcLabel)
                     .foregroundStyle(Color.harc(.attention))
                     .textSelection(.enabled)
-                if prefs.runtimeRole == .host,
+                if prefs.activeRuntimeRole == .host,
                    bridge.remoteRelayStatusText == "Needs Keychain authorization" {
                     Button {
                         bridge.onAuthorizeRemoteRelay()
@@ -524,7 +547,7 @@ public struct HostSyncSettingsView: View {
             Text("Harc Remote")
         } footer: {
             Text(bridge.remoteRelayAvailable
-                ? "Uses Cloudflare only as a blind byte relay. Harc’s pinned TLS remains inside the tunnel. Changes take effect after restarting Harc."
+                ? "An encrypted connection can travel through Cloudflare when direct access is unavailable. The relay cannot read your recordings. Changes take effect after restarting Harc."
                 : "Harc Remote is not configured in this build. Direct LAN pairing and queued transfer remain available.")
                 .font(.harcLabel)
                 .foregroundStyle(.secondary)
@@ -554,13 +577,29 @@ public struct HostSyncSettingsView: View {
             : "Pair with Host…"
     }
 
-    private func connectionTitle(_ state: ClientHostConnectionState) -> String {
-        switch state {
+    static func connectionTitle(
+        _ state: ClientHostConnectionState, snapshot: ClientHostHealthSnapshot?
+    ) -> String {
+        if state.isConnected, let snapshot {
+            switch snapshot.recordings {
+            case .blocked: return "Recording delivery needs attention"
+            case .syncing: return "Connected • Sending recordings"
+            case .pending, .retrying: return "Connected • Recordings waiting to send"
+            case .current: break
+            }
+            switch snapshot.processing {
+            case .blocked: return "Processing needs attention"
+            case .pending, .retrying, .syncing: return "Recordings up to date • Processing pending"
+            case .current: break
+            }
+        }
+        return switch state {
         case .starting: "Checking Host connection…"
         case .notPaired: "Not paired with a Host"
         case .paired: "Paired — not currently connected"
         case .connecting: "Connecting securely to Host…"
-        case .connected: "Connected securely to Host"
+        case .connected(_, let pending):
+            pending > 0 ? "Connected • Recordings waiting to send" : "Connected securely to Host"
         case .needsAttention: "Host connection needs attention"
         case .securityBlocked: "Host connection blocked for security"
         }
@@ -577,9 +616,9 @@ public struct HostSyncSettingsView: View {
                 ? "The Host is trusted, but Harc has not authenticated a live session yet."
                 : "The Host is trusted. Harc reconnects automatically when work is waiting."
         case .connecting:
-            "Harc is opening a pinned, authenticated Host session."
+            "Checking the identity of your paired Mac."
         case .connected:
-            "A live authenticated Host operation is in progress."
+            "Harc is working with your paired Mac. Delivery is shown separately."
         case .needsAttention(let message, _, let pending):
             pending == 0
                 ? "\(message) Harc will keep retrying automatically."

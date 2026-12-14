@@ -421,6 +421,55 @@ final class HarcMobileLibraryCoordinator {
         try queuedMutation(for: conflict)?.kind
     }
 
+    /// Compare a retained edit with a recording from this same pairing.
+    /// Historical authentication permits display only. Never submit these bytes as a fresh command.
+    func conflictValues(
+        for conflict: VisibleLibraryConflict, detail: LibraryRecordingDetail?
+    ) throws -> (field: String, local: String, host: String)? {
+        guard let queued = try queuedMutation(for: conflict),
+              let adoption = try transferStore.activeAdoption(),
+              try HarcMobileSignedMetadataMutation.matchesDestination(
+                  queued, libraryID: adoption.tuple.libraryID,
+                  hostAuthorityID: adoption.tuple.hostAuthorityID,
+                  devicePublicKey: identity.publicKey),
+              conflict.currentValue.canonicalID == queued.canonicalRecordingID,
+              queued.expectedRevision == conflict.expectedRevision else { return nil }
+        let signed = try HarcSignedObjectV1.decode(queued.exactPayload)
+        guard case .metadataMutation(let payload) = try signed.authenticateRegisteredPayload(
+            using: identity.publicKey, purpose: .historicalEvidence
+        ).payload, let edit = payload.message.mutation else { return nil }
+        let matching = detail.flatMap {
+            $0.summary.canonicalID == queued.canonicalRecordingID &&
+                $0.summary.revision.rawValue >= conflict.currentRevision.rawValue ? $0 : nil
+        }
+        let summary = matching?.summary ?? conflict.currentValue
+        func value(_ text: String) -> String { text.isEmpty ? "(empty)" : text }
+        switch edit {
+        case .setTitle(let requested):
+            return ("Title", value(requested.title), value(summary.title ?? ""))
+        case .replaceTags(let requested):
+            return ("Tags", value(requested.tags.joined(separator: ", ")), value(summary.tags.joined(separator: ", ")))
+        case .setPinned(let requested):
+            return ("Pinned", requested.pinned ? "Yes" : "No", summary.pinned ? "Yes" : "No")
+        case .setNotesMarkdown(let requested):
+            guard let matching else { return nil }
+            return ("Notes", value(requested.markdown), value(matching.notesMarkdown ?? ""))
+        case .setSpeakerLabel(let requested):
+            guard let matching else { return nil }
+            let label = matching.speakerLabels.first { $0.speakerIndex == requested.speakerIndex }
+            return ("Speaker \(UInt64(requested.speakerIndex) + 1)", value(requested.displayName),
+                    label?.displayName ?? "No name")
+        case .assignSpeakerIdentity(let requested):
+            guard let matching else { return nil }
+            let label = matching.speakerLabels.first { $0.speakerIndex == requested.speakerIndex }
+            let person = requested.hasPersonID ? try requested.personID.domainValue() : nil
+            let name = recognitionPack?.profiles.first { $0.id == person }?.displayName
+            return ("Speaker \(UInt64(requested.speakerIndex) + 1)",
+                    person == nil ? "Remove link" : (name ?? "Selected person no longer available"),
+                    label?.personID == nil ? "No linked person" : (label?.displayName ?? "Linked person"))
+        }
+    }
+
     /// Identify only the locally signed speaker edit represented by this conflict.
     /// Authentication is historical read validation, never renewed edit authority.
     func conflictingSpeakerIndex(for conflict: VisibleLibraryConflict) throws -> UInt32? {
@@ -474,6 +523,39 @@ final class HarcMobileLibraryCoordinator {
     func recordingDetail(
         canonicalID: CanonicalRecordingID
     ) async throws -> LibraryRecordingDetail {
+        try await recordingDetail(canonicalID: canonicalID, includeTranscript: true)
+    }
+
+    #if os(macOS)
+    /// Used only for presentation. All requests still pass through the authenticated Host.
+    struct RecordingAccess {
+        var transcript = false
+        var audio = false
+        var edit = false
+        var confirmSpeaker = false
+    }
+
+    func recordingAccess(for summary: LibraryRecordingSummary) throws -> RecordingAccess {
+        guard isForeground, let snapshot = try transferStore.activeAdoption() else {
+            throw HarcMobileHostSessionConnectorError.notPaired
+        }
+        let adoption = try HarcPersistedAdoptionValidatorV1.validate(
+            snapshot, devicePublicKey: identity.publicKey
+        )
+        let scopes = adoption.grant.scopes
+        let own = summary.originID?.deviceID == identity.deviceID
+        return RecordingAccess(
+            transcript: own ? scopes.contains(.recordingReadOwn) : scopes.contains(.libraryTranscriptRead),
+            audio: own ? scopes.contains(.recordingReadOwn) : scopes.contains(.libraryAudioRead),
+            edit: scopes.contains(.libraryMetadataWrite),
+            confirmSpeaker: scopes.contains(.speakerAssignmentWrite)
+        )
+    }
+    #endif
+
+    func recordingDetail(
+        canonicalID: CanonicalRecordingID, includeTranscript: Bool
+    ) async throws -> LibraryRecordingDetail {
         let opened = try await HarcMobileHostSessionConnector.open(
             identity: identity,
             store: transferStore,
@@ -491,13 +573,17 @@ final class HarcMobileLibraryCoordinator {
                 Harc_V1_CanonicalRecordingIDV1(canonicalID)
             request.requestedFields = [
                 .recordingDetailFieldMetadata,
-                .recordingDetailFieldTranscript,
-                .recordingDetailFieldSpeakerLabels,
-                .recordingDetailFieldSummary,
-                .recordingDetailFieldActionItems,
                 .recordingDetailFieldNotes,
                 .recordingDetailFieldDiscontinuities,
             ]
+            if includeTranscript {
+                request.requestedFields += [
+                    .recordingDetailFieldTranscript,
+                    .recordingDetailFieldSpeakerLabels,
+                    .recordingDetailFieldSummary,
+                    .recordingDetailFieldActionItems,
+                ]
+            }
             let response = try await opened.connection.getLibraryRecording(
                 request,
                 authorization: try HarcLibraryAuthorization(
@@ -676,6 +762,7 @@ final class HarcMobileLibraryCoordinator {
             return
         }
         isSearching = true
+        searchResults = []
         searchMessage = nil
         defer {
             if activeSearchID == searchID {
@@ -732,9 +819,13 @@ final class HarcMobileLibraryCoordinator {
             guard !Task.isCancelled,
                   activeSearchID == searchID else { return }
             searchResults = localMetadataSearch(query)
-            searchMessage = searchResults.isEmpty
-                ? error.localizedDescription
-                : "Host search is offline; showing cached title and tag matches."
+            if (try? transferStore.activeAdoption()) == nil {
+                searchMessage = recordings.isEmpty
+                    ? "Searching local recording titles only."
+                    : "Searching local titles and saved Mac titles and tags."
+            } else {
+                searchMessage = "Mac search unavailable. Showing saved title and tag matches."
+            }
         }
     }
 

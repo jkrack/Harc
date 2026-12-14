@@ -8,6 +8,7 @@ public struct MonthCalendarView: View {
     public let month: Date
     public let selectedDay: Date?
     public let daysWithRecordings: Set<Date>
+    public let counts: [Date: Int]
     public let onPrevMonth: () -> Void
     public let onNextMonth: () -> Void
     public let onSelectDay: (Date) -> Void
@@ -18,6 +19,7 @@ public struct MonthCalendarView: View {
         month: Date,
         selectedDay: Date?,
         daysWithRecordings: Set<Date>,
+        counts: [Date: Int] = [:],
         onPrevMonth: @escaping () -> Void,
         onNextMonth: @escaping () -> Void,
         onSelectDay: @escaping (Date) -> Void
@@ -25,6 +27,7 @@ public struct MonthCalendarView: View {
         self.month = month
         self.selectedDay = selectedDay
         self.daysWithRecordings = daysWithRecordings
+        self.counts = counts
         self.onPrevMonth = onPrevMonth
         self.onNextMonth = onNextMonth
         self.onSelectDay = onSelectDay
@@ -47,6 +50,7 @@ public struct MonthCalendarView: View {
                     .font(.harcCaption.weight(.semibold))
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Previous month")
             Spacer()
             Text(monthTitle)
                 .font(.harcTitle)
@@ -57,6 +61,7 @@ public struct MonthCalendarView: View {
                     .font(.harcCaption.weight(.semibold))
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Next month")
         }
     }
 
@@ -64,7 +69,7 @@ public struct MonthCalendarView: View {
 
     private var weekdayRow: some View {
         HStack(spacing: 0) {
-            ForEach(weekdaySymbols, id: \.self) { s in
+            ForEach(Array(weekdaySymbols.enumerated()), id: \.offset) { _, s in
                 Text(s)
                     .font(.harcCaption.weight(.medium))
                     .foregroundStyle(.secondary)
@@ -92,7 +97,8 @@ public struct MonthCalendarView: View {
         if let day {
             let isSelected = selectedDay.map { calendar.isDate($0, inSameDayAs: day) } ?? false
             let startOfDay = calendar.startOfDay(for: day)
-            let hasRec = daysWithRecordings.contains(startOfDay)
+            let count = counts[startOfDay] ?? 0
+            let hasRec = count > 0 || (counts.isEmpty && daysWithRecordings.contains(startOfDay))
             let inMonth = calendar.isDate(day, equalTo: month, toGranularity: .month)
             Button {
                 onSelectDay(day)
@@ -114,6 +120,9 @@ public struct MonthCalendarView: View {
                 )
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(day.formatted(date: .complete, time: .omitted))
+            .accessibilityValue(hasRec && count == 0 ? "Has recordings" : Pluralize.count(count, "recording"))
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
             .help(dayTooltip(for: day, hasRecording: hasRec))
         } else {
             Color.clear.frame(minHeight: 24)

@@ -9,6 +9,7 @@ import Combine
 public final class DictationModeStore: ObservableObject {
     @Published public private(set) var modes: [DictationMode] = []
 
+    @Published private(set) var saveError: String?
     private let fileURL: URL
     private let prefs: HarcPreferences
 
@@ -111,8 +112,9 @@ public final class DictationModeStore: ObservableObject {
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             let data = try encoder.encode(modes)
             try data.write(to: fileURL, options: .atomic)
+            saveError = nil
         } catch {
-            // Persistence failure is non-fatal — modes stay usable in-memory.
+            saveError = "Changes are only in memory. Couldn’t save modes. \(error.localizedDescription)"
         }
     }
 }

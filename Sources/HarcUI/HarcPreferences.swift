@@ -177,16 +177,19 @@ public final class HarcPreferences: ObservableObject {
     }
 
     @Published public var appearance: Appearance {
-        didSet { UserDefaults.standard.set(appearance.rawValue, forKey: Key.appearance) }
+        didSet { defaults.set(appearance.rawValue, forKey: Key.appearance) }
     }
 
+    /// Frozen when the resident graph is constructed. Role changes configure
+    /// the next launch, never the graph that still owns pending work.
+    public let activeRuntimeRole: RuntimeRole
     @Published public var runtimeRole: RuntimeRole {
-        didSet { UserDefaults.standard.set(runtimeRole.rawValue, forKey: Key.runtimeRole) }
+        didSet { defaults.set(runtimeRole.rawValue, forKey: Key.runtimeRole) }
     }
 
     @Published public var remoteRelayEnabled: Bool {
         didSet {
-            UserDefaults.standard.set(
+            defaults.set(
                 remoteRelayEnabled,
                 forKey: Key.remoteRelayEnabled
             )
@@ -197,7 +200,7 @@ public final class HarcPreferences: ObservableObject {
     /// Administrators can force this key through managed preferences.
     @Published public var clientHostAudioDownloadEnabled: Bool {
         didSet {
-            UserDefaults.standard.set(
+            defaults.set(
                 clientHostAudioDownloadEnabled,
                 forKey: Key.clientHostAudioDownloadEnabled
             )
@@ -211,7 +214,7 @@ public final class HarcPreferences: ObservableObject {
     /// Client mode defaults this off, independently of download permission.
     @Published public var clientHostAudioRetentionEnabled: Bool {
         didSet {
-            UserDefaults.standard.set(
+            defaults.set(
                 clientHostAudioRetentionEnabled,
                 forKey: Key.clientHostAudioRetentionEnabled
             )
@@ -219,27 +222,27 @@ public final class HarcPreferences: ObservableObject {
     }
 
     public var clientHostAudioDownloadIsManaged: Bool {
-        UserDefaults.standard.objectIsForced(
+        defaults.objectIsForced(
             forKey: Key.clientHostAudioDownloadEnabled
         )
     }
 
     public var clientHostAudioRetentionIsManaged: Bool {
-        UserDefaults.standard.objectIsForced(
+        defaults.objectIsForced(
             forKey: Key.clientHostAudioRetentionEnabled
         )
     }
 
     @Published public var destinationPath: String {
-        didSet { UserDefaults.standard.set(destinationPath, forKey: Key.destinationPath) }
+        didSet { defaults.set(destinationPath, forKey: Key.destinationPath) }
     }
 
     @Published public var diarize: Bool {
-        didSet { UserDefaults.standard.set(diarize, forKey: Key.diarize) }
+        didSet { defaults.set(diarize, forKey: Key.diarize) }
     }
 
     @Published public var chunkDurationSeconds: Double {
-        didSet { UserDefaults.standard.set(chunkDurationSeconds, forKey: Key.chunkDurationSeconds) }
+        didSet { defaults.set(chunkDurationSeconds, forKey: Key.chunkDurationSeconds) }
     }
 
     @Published public var vocabulary: Vocabulary {
@@ -247,19 +250,19 @@ public final class HarcPreferences: ObservableObject {
     }
 
     @Published public var meetingDetectionEnabled: Bool {
-        didSet { UserDefaults.standard.set(meetingDetectionEnabled, forKey: Key.meetingDetectionEnabled) }
+        didSet { defaults.set(meetingDetectionEnabled, forKey: Key.meetingDetectionEnabled) }
     }
 
     @Published public var meetingAppEnabled: [String: Bool] {
         didSet {
             if let data = try? JSONEncoder().encode(meetingAppEnabled) {
-                UserDefaults.standard.set(data, forKey: Key.meetingAppEnabled)
+                defaults.set(data, forKey: Key.meetingAppEnabled)
             }
         }
     }
 
     @Published public var autoPasteEnabled: Bool {
-        didSet { UserDefaults.standard.set(autoPasteEnabled, forKey: Key.autoPasteEnabled) }
+        didSet { defaults.set(autoPasteEnabled, forKey: Key.autoPasteEnabled) }
     }
 
     @Published public var pasteDenyListBundleIDs: Set<String> {
@@ -267,7 +270,7 @@ public final class HarcPreferences: ObservableObject {
     }
 
     @Published public var vadEnabled: Bool {
-        didSet { UserDefaults.standard.set(vadEnabled, forKey: Key.vadEnabled) }
+        didSet { defaults.set(vadEnabled, forKey: Key.vadEnabled) }
     }
 
     /// Keep the last `preRollMinutes` of mic audio in memory while idle, so
@@ -280,7 +283,7 @@ public final class HarcPreferences: ObservableObject {
     /// default — it's the single biggest transcript-quality win for meetings
     /// — but Quick Capture exposes it per-install for mic-only setups.
     @Published public var systemAudioEnabled: Bool {
-        didSet { UserDefaults.standard.set(systemAudioEnabled, forKey: Key.systemAudioEnabled) }
+        didSet { defaults.set(systemAudioEnabled, forKey: Key.systemAudioEnabled) }
     }
 
     /// One app-wide microphone route for meetings, dictation, and pre-roll.
@@ -288,50 +291,50 @@ public final class HarcPreferences: ObservableObject {
     @Published public var microphoneSelection: MicrophoneSelection {
         didSet {
             if let data = try? JSONEncoder().encode(microphoneSelection) {
-                UserDefaults.standard.set(data, forKey: Key.microphoneSelection)
+                defaults.set(data, forKey: Key.microphoneSelection)
             }
         }
     }
 
     @Published public var preRollEnabled: Bool {
-        didSet { UserDefaults.standard.set(preRollEnabled, forKey: Key.preRollEnabled) }
+        didSet { defaults.set(preRollEnabled, forKey: Key.preRollEnabled) }
     }
 
     /// Allowed values: 1, 2, 5, 10. Bounded because the ring is resident RAM —
     /// roughly 1.9 MB per minute at 16 kHz mono Int16.
     @Published public var preRollMinutes: Int {
-        didSet { UserDefaults.standard.set(preRollMinutes, forKey: Key.preRollMinutes) }
+        didSet { defaults.set(preRollMinutes, forKey: Key.preRollMinutes) }
     }
 
     /// Blend chunk-level vector retrieval into library search alongside the
     /// keyword index. Falls back to keyword-only when nothing is indexed.
     @Published public var semanticSearchEnabled: Bool {
-        didSet { UserDefaults.standard.set(semanticSearchEnabled, forKey: Key.semanticSearchEnabled) }
+        didSet { defaults.set(semanticSearchEnabled, forKey: Key.semanticSearchEnabled) }
     }
 
     /// Auto-stop when both mic + system-audio have been silent for
     /// `silenceThresholdMinutes`. Warns 60 s before stopping.
     @Published public var autoStopEnabled: Bool {
-        didSet { UserDefaults.standard.set(autoStopEnabled, forKey: Key.autoStopEnabled) }
+        didSet { defaults.set(autoStopEnabled, forKey: Key.autoStopEnabled) }
     }
 
     /// Allowed values: 3, 5, 10, 15.
     @Published public var silenceThresholdMinutes: Int {
-        didSet { UserDefaults.standard.set(silenceThresholdMinutes, forKey: Key.silenceThresholdMinutes) }
+        didSet { defaults.set(silenceThresholdMinutes, forKey: Key.silenceThresholdMinutes) }
     }
 
     /// Hard ceiling on recording length regardless of silence.
     @Published public var hardCapEnabled: Bool {
-        didSet { UserDefaults.standard.set(hardCapEnabled, forKey: Key.hardCapEnabled) }
+        didSet { defaults.set(hardCapEnabled, forKey: Key.hardCapEnabled) }
     }
 
     @Published public var hardCapMinutes: Int {
-        didSet { UserDefaults.standard.set(hardCapMinutes, forKey: Key.hardCapMinutes) }
+        didSet { defaults.set(hardCapMinutes, forKey: Key.hardCapMinutes) }
     }
 
     /// Additive macOS notification after auto-stop — the tray banner is always shown.
     @Published public var postStopNotificationEnabled: Bool {
-        didSet { UserDefaults.standard.set(postStopNotificationEnabled, forKey: Key.postStopNotificationEnabled) }
+        didSet { defaults.set(postStopNotificationEnabled, forKey: Key.postStopNotificationEnabled) }
     }
 
     /// Which summarizer model the user has selected. Value is a model id
@@ -339,7 +342,7 @@ public final class HarcPreferences: ObservableObject {
     /// Default: the lightweight `gemma-4-e2b-it-4bit` (nothing is installed
     /// until the user asks — the preference is just which tier they want).
     @Published public var activeSummarizerID: String {
-        didSet { UserDefaults.standard.set(activeSummarizerID, forKey: Key.activeSummarizerID) }
+        didSet { defaults.set(activeSummarizerID, forKey: Key.activeSummarizerID) }
     }
 
     /// Cross-recording speaker re-ID — extract per-speaker voice fingerprints
@@ -349,114 +352,120 @@ public final class HarcPreferences: ObservableObject {
     /// **Defaults to `true` with WeSpeaker v2 on board.** User-set false
     /// values are preserved unchanged.
     @Published public var speakerReIDEnabled: Bool {
-        didSet { UserDefaults.standard.set(speakerReIDEnabled, forKey: Key.speakerReIDEnabled) }
+        didSet { defaults.set(speakerReIDEnabled, forKey: Key.speakerReIDEnabled) }
     }
 
     /// When true, single-match high-confidence suggestions apply silently
     /// without user confirmation. Off by default; suggestions are one click.
     @Published public var speakerReIDAutoApply: Bool {
-        didSet { UserDefaults.standard.set(speakerReIDAutoApply, forKey: Key.speakerReIDAutoApply) }
+        didSet { defaults.set(speakerReIDAutoApply, forKey: Key.speakerReIDAutoApply) }
     }
 
     /// Fire the summarization queue from `stopRecording` when the active
     /// summarizer is installed + power conditions allow. Default on.
     @Published public var autoSummarizeEnabled: Bool {
-        didSet { UserDefaults.standard.set(autoSummarizeEnabled, forKey: Key.autoSummarizeEnabled) }
+        didSet { defaults.set(autoSummarizeEnabled, forKey: Key.autoSummarizeEnabled) }
     }
 
     /// Allow auto-summarize when the laptop is on battery. Default off
     /// — Gemma 4 is multi-GB resident and drains battery fast.
     @Published public var autoSummarizeOnBatteryEnabled: Bool {
-        didSet { UserDefaults.standard.set(autoSummarizeOnBatteryEnabled, forKey: Key.autoSummarizeOnBatteryEnabled) }
+        didSet { defaults.set(autoSummarizeOnBatteryEnabled, forKey: Key.autoSummarizeOnBatteryEnabled) }
     }
 
     /// Prepend the summary + action items to prompt, Markdown, and DOCX
     /// exports when complete summary columns exist. Default on.
     @Published public var includeSummaryInPrompt: Bool {
-        didSet { UserDefaults.standard.set(includeSummaryInPrompt, forKey: Key.includeSummaryInPrompt) }
+        didSet { defaults.set(includeSummaryInPrompt, forKey: Key.includeSummaryInPrompt) }
     }
 
     @Published public var welcomeFlowCompleted: Bool {
-        didSet { UserDefaults.standard.set(welcomeFlowCompleted, forKey: Key.welcomeFlowCompleted) }
+        didSet { defaults.set(welcomeFlowCompleted, forKey: Key.welcomeFlowCompleted) }
     }
 
     @Published public var modelPerformanceMode: ModelPerformanceMode {
-        didSet { UserDefaults.standard.set(modelPerformanceMode.rawValue, forKey: Key.modelPerformanceMode) }
+        didSet { defaults.set(modelPerformanceMode.rawValue, forKey: Key.modelPerformanceMode) }
     }
 
     /// Spoken editing commands ("new line", "scratch that") parsed out of
     /// dictated text before any mode transform. Clause-bounded matching
     /// keeps mid-sentence phrases ("a new line of products") intact.
     @Published public var dictationInlineCommandsEnabled: Bool {
-        didSet { UserDefaults.standard.set(dictationInlineCommandsEnabled, forKey: Key.dictationInlineCommandsEnabled) }
+        didSet { defaults.set(dictationInlineCommandsEnabled, forKey: Key.dictationInlineCommandsEnabled) }
     }
 
     @Published public var dictationTriggerStyle: DictationTriggerStyle {
-        didSet { UserDefaults.standard.set(dictationTriggerStyle.rawValue, forKey: Key.dictationTriggerStyle) }
+        didSet { defaults.set(dictationTriggerStyle.rawValue, forKey: Key.dictationTriggerStyle) }
     }
 
     /// The dictation mode transcripts run through before insertion.
     /// A `DictationMode.id` — validated against the mode store by callers.
     @Published public var activeDictationModeID: String {
-        didSet { UserDefaults.standard.set(activeDictationModeID, forKey: Key.activeDictationModeID) }
+        didSet { defaults.set(activeDictationModeID, forKey: Key.activeDictationModeID) }
     }
 
     /// Periodically ping the STT daemon so the speech model stays resident
     /// and the first dictation after a break isn't slowed by a cold load.
     @Published public var keepDictationWarm: Bool {
-        didSet { UserDefaults.standard.set(keepDictationWarm, forKey: Key.keepDictationWarm) }
+        didSet { defaults.set(keepDictationWarm, forKey: Key.keepDictationWarm) }
     }
 
     /// Keep a short local history of recent dictations. When off, nothing
     /// is recorded or persisted.
     @Published public var dictationHistoryEnabled: Bool {
-        didSet { UserDefaults.standard.set(dictationHistoryEnabled, forKey: Key.dictationHistoryEnabled) }
+        didSet { defaults.set(dictationHistoryEnabled, forKey: Key.dictationHistoryEnabled) }
     }
 
     /// How long the keep-warm pinger holds the speech model after the last
     /// dictation. Only meaningful while `keepDictationWarm` is on.
     @Published public var keepDictationWarmWindow: DictationKeepWarmWindow {
-        didSet { UserDefaults.standard.set(keepDictationWarmWindow.rawValue, forKey: Key.keepDictationWarmWindow) }
+        didSet { defaults.set(keepDictationWarmWindow.rawValue, forKey: Key.keepDictationWarmWindow) }
     }
 
     /// Insert dictated text at the cursor (paste). When off, dictations land
     /// on the clipboard only.
     @Published public var dictationInsertsAtCursor: Bool {
-        didSet { UserDefaults.standard.set(dictationInsertsAtCursor, forKey: Key.dictationInsertsAtCursor) }
+        didSet { defaults.set(dictationInsertsAtCursor, forKey: Key.dictationInsertsAtCursor) }
     }
 
     /// Put the user's previous clipboard contents back after a dictation
     /// paste lands.
     @Published public var restoreClipboardAfterInsert: Bool {
-        didSet { UserDefaults.standard.set(restoreClipboardAfterInsert, forKey: Key.restoreClipboardAfterInsert) }
+        didSet { defaults.set(restoreClipboardAfterInsert, forKey: Key.restoreClipboardAfterInsert) }
     }
 
     /// Subtle start/stop/success sounds around dictation.
     @Published public var dictationSoundsEnabled: Bool {
-        didSet { UserDefaults.standard.set(dictationSoundsEnabled, forKey: Key.dictationSoundsEnabled) }
+        didSet { defaults.set(dictationSoundsEnabled, forKey: Key.dictationSoundsEnabled) }
     }
 
     /// Keep the dictation pill on screen while idle (SuperWhisper-style
     /// persistent mini window). Hover reveals start / mode / hide controls.
     @Published public var persistentDictationHUD: Bool {
-        didSet { UserDefaults.standard.set(persistentDictationHUD, forKey: Key.persistentDictationHUD) }
+        didSet { defaults.set(persistentDictationHUD, forKey: Key.persistentDictationHUD) }
     }
 
     /// Daily check of GitHub releases for a newer Harc. The only network
     /// request Harc makes on its own; carries nothing about the user.
     @Published public var updateChecksEnabled: Bool {
-        didSet { UserDefaults.standard.set(updateChecksEnabled, forKey: Key.updateChecksEnabled) }
+        didSet { defaults.set(updateChecksEnabled, forKey: Key.updateChecksEnabled) }
     }
 
     /// Automatic diagnostics stay on this Mac and never join Host sync.
     @Published public var localHangDiagnosticsEnabled: Bool {
-        didSet { UserDefaults.standard.set(localHangDiagnosticsEnabled, forKey: Key.localHangDiagnosticsEnabled) }
+        didSet { defaults.set(localHangDiagnosticsEnabled, forKey: Key.localHangDiagnosticsEnabled) }
     }
 
     public static let shared = HarcPreferences()
 
-    public init() {
-        let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
+
+    public convenience init() {
+        self.init(defaults: .standard)
+    }
+
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
         self.destinationPath = defaults.string(forKey: Key.destinationPath)
             ?? Self.defaultDestinationPath
         self.diarize = defaults.object(forKey: Key.diarize) as? Bool ?? true
@@ -533,7 +542,9 @@ public final class HarcPreferences: ObservableObject {
         self.appearance = Appearance(rawValue: rawAppearance) ?? .system
         let rawRuntimeRole = defaults.string(forKey: Key.runtimeRole)
             ?? RuntimeRole.standalone.rawValue
-        self.runtimeRole = RuntimeRole(rawValue: rawRuntimeRole) ?? .standalone
+        let role = RuntimeRole(rawValue: rawRuntimeRole) ?? .standalone
+        self.activeRuntimeRole = role
+        self.runtimeRole = role
         self.remoteRelayEnabled = defaults.object(
             forKey: Key.remoteRelayEnabled
         ) as? Bool ?? false
@@ -671,11 +682,11 @@ public final class HarcPreferences: ObservableObject {
 
     private func persistVocabulary() {
         if let data = try? JSONEncoder().encode(vocabulary) {
-            UserDefaults.standard.set(data, forKey: Key.vocabulary)
+            defaults.set(data, forKey: Key.vocabulary)
         }
     }
 
     private func persistPasteDenyListBundleIDs() {
-        UserDefaults.standard.set(pasteDenyListBundleIDs.sorted(), forKey: Key.pasteDenyListBundleIDs)
+        defaults.set(pasteDenyListBundleIDs.sorted(), forKey: Key.pasteDenyListBundleIDs)
     }
 }

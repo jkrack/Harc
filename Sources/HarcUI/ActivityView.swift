@@ -20,17 +20,24 @@ public struct ActivityView: View {
     @ObservedObject var bridge: HarcAppBridge
     @ObservedObject var importState: MediaImportState
     let onDismiss: () -> Void
+    let onCancelImport: (() -> Void)?
+    let onImportFiles: (([URL]) -> Void)?
+    @State private var hidingRecovery: RecoveryInboxRowState?
 
     @EnvironmentObject private var postProcessing: RecordingPostProcessingState
 
     public init(
         bridge: HarcAppBridge,
         importState: MediaImportState,
+        onCancelImport: (() -> Void)? = nil,
+        onImportFiles: (([URL]) -> Void)? = nil,
         onDismiss: @escaping () -> Void
     ) {
         self.bridge = bridge
         self.importState = importState
         self.onDismiss = onDismiss
+        self.onImportFiles = onImportFiles
+        self.onCancelImport = onCancelImport
     }
 
     public var body: some View {
@@ -46,38 +53,58 @@ public struct ActivityView: View {
 
             Divider()
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: HarcSpacing.lg) {
-                    jobsSection
-                    if let warning = bridge.captureIntegrityWarning {
-                        Label(warning, systemImage: "exclamationmark.triangle")
-                            .font(.harcBody)
-                            .foregroundStyle(Color.harc(.attention))
-                            .accessibilityIdentifier("harc.capture.integrityWarning")
-                    }
-                    if let clientState = bridge.clientRecoverSyncState {
-                        clientRecoverSyncSection(clientState)
-                        GroupBox {
-                            ClientDeveloperLogView(
-                                entries: bridge.clientDiagnosticLogEntries,
-                                onClear: bridge.onClearClientDiagnosticLog
-                            )
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: HarcSpacing.lg) {
+                        if let recovery = bridge.stopRecovery {
+                            stopRecoverySection(recovery)
+                        }
+                        if !RecoveryInboxModel.rows(for: bridge.recoveryArtifacts).isEmpty {
+                            recoverySection.id("recovery")
+                        }
+                        jobsSection
+                        if !importState.outcomes.isEmpty { importResults }
+                        if let warning = bridge.captureIntegrityWarning {
+                            Label(warning, systemImage: "exclamationmark.triangle")
+                                .font(.harcBody)
+                                .foregroundStyle(Color.harc(.attention))
+                                .accessibilityIdentifier("harc.capture.integrityWarning")
+                        }
+                        if let clientState = bridge.clientRecoverSyncState {
+                            clientRecoverSyncSection(clientState)
+                        }
+                        LocalStackHealthView(
+                            items: LocalStackHealthModel.items(for: bridge.localStackHealthInput()),
+                            compact: false,
+                            onFix: { item in
+                                if item.id == .recovery {
+                                    proxy.scrollTo("recovery", anchor: .top)
+                                } else {
+                                    fix(item)
+                                }
+                            }
+                        )
+                        if bridge.clientRecoverSyncState != nil {
+                            DisclosureGroup("Diagnostics") {
+                                ClientDeveloperLogView(entries: bridge.clientDiagnosticLogEntries,
+                                                       onClear: bridge.onClearClientDiagnosticLog)
+                            }
                         }
                     }
-                    if let recovery = bridge.stopRecovery {
-                        stopRecoverySection(recovery)
-                    }
-                    LocalStackHealthView(
-                        items: LocalStackHealthModel.items(for: bridge.localStackHealthInput()),
-                        compact: false,
-                        onFix: { fix($0) }
-                    )
-                    if !bridge.recoveryArtifacts.isEmpty {
-                        recoverySection
-                    }
+                    .padding()
                 }
-                .padding()
             }
+        }
+        .alert("Hide this recovery?", isPresented: Binding(
+            get: { hidingRecovery != nil },
+            set: { if !$0 { hidingRecovery = nil } }
+        ), presenting: hidingRecovery) { item in
+            Button("Hide from Recovery", role: .destructive) {
+                bridge.onDiscardRecoveryArtifact(item.id)
+            }
+            Button("Cancel", role: .cancel) { }
+        } message: { item in
+            Text("Harc will stop offering to recover “\(item.title)”. The source file stays on disk. Reveal the file first if you want to keep a copy.")
         }
         .frame(width: 480, height: 520)
     }
@@ -93,14 +120,14 @@ public struct ActivityView: View {
                     .font(.harcCaption.weight(.semibold))
                 switch state {
                 case .ready:
-                    Text("Recover protected masters into this Mac's Library, transcribe them locally, then retry Host delivery.")
+                    Text("Restore recordings to this Mac’s Library, transcribe them here and retry delivery to your Host.")
                         .font(.harcCaption)
                         .foregroundStyle(.secondary)
                 case .running:
                     HStack(spacing: HarcSpacing.sm) {
                         ProgressView()
                             .controlSize(.small)
-                        Text("Checking ClientState/Captures…")
+                        Text("Checking recordings on this Mac…")
                             .font(.harcCaption)
                     }
                 case .completed(let report):
@@ -183,6 +210,10 @@ public struct ActivityView: View {
                             .controlSize(.small)
                         Text(job)
                             .font(.harcCaption)
+                        if importState.isActive, let onCancelImport {
+                            Button("Cancel batch", role: .cancel, action: onCancelImport)
+                                .controlSize(.small)
+                        }
                     }
                 } else {
                     Text("No local processing running")
@@ -191,6 +222,35 @@ public struct ActivityView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var importResults: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: HarcSpacing.sm) {
+                HStack {
+                    Text("Import results").font(.harcLabel)
+                    Spacer()
+                    Button("Clear results") { importState.dismissOutcomes() }
+                        .controlSize(.small)
+                }
+                ForEach(importState.outcomes) { result in
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(result.filename).font(.harcLabel)
+                            Text(result.detail).font(.harcCaption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if let url = result.retrySource, let onImportFiles {
+                            Button("Retry") {
+                                importState.clearOutcome(id: result.id)
+                                onImportFiles([url])
+                            }
+                            .disabled(importState.isActive)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -245,7 +305,7 @@ public struct ActivityView: View {
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
                                 .disabled(!row.canReveal)
-                            Button("Discard") { bridge.onDiscardRecoveryArtifact(row.id) }
+                            Button("Hide…") { hidingRecovery = row }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
                                 .disabled(!row.canDiscard)
@@ -291,6 +351,8 @@ public struct ActivityView: View {
 
     private func fix(_ item: LocalStackHealthItem) {
         switch item.id {
+        case .capture where bridge.captureInputState.permissionGranted:
+            bridge.onOpenSettingsPane(.recording)
         case .capture:
             openSystemSettings("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
         case .systemAudio:
@@ -299,9 +361,14 @@ public struct ActivityView: View {
             openSystemSettings("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
         case .notifications:
             openSystemSettings("x-apple.systempreferences:com.apple.Notifications-Settings.extension")
-        case .destination, .stt, .summarizer, .speakerID, .recovery:
-            NSApp.sendAction(Selector(("harcShowSettingsWindow:")), to: nil, from: nil)
-            NSApp.activate()
+        case .destination:
+            bridge.onOpenSettingsPane(.recording)
+        case .stt, .speakerID:
+            bridge.onOpenSettingsPane(.transcription)
+        case .summarizer:
+            bridge.onOpenSettingsPane(.ai)
+        case .recovery:
+            break // Handled by the recovery scroll target above.
         }
     }
 
@@ -322,8 +389,13 @@ extension HarcAppBridge {
             destinationText: destinationReady
                 ? "Saving to \(destinationPath.isEmpty ? "Harc" : (destinationPath as NSString).abbreviatingWithTildeInPath)"
                 : "Destination missing",
-            captureReady: !captureReadinessWarning,
-            captureText: captureReadinessText,
+            captureReady: captureInputState.canCapture,
+            captureText: activeMicrophoneName ?? captureReadinessText,
+            systemAudioEnabled: captureInputState.systemAudioEnabled,
+            dictationInsertsAtCursor: dictationInsertsAtCursor,
+            autoPasteEnabled: autoPasteEnabled,
+            systemAudioReady: !captureInputState.systemAudioUnavailable,
+            systemAudioText: captureInputState.systemAudioText,
             sttReady: sttReady,
             sttText: sttReadinessText,
             summarizerReady: summarizerReady,

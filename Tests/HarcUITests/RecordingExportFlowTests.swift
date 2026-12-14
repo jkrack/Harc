@@ -13,7 +13,7 @@ struct RecordingExportFlowTests {
             transcriptText: "Hello"
         )
 
-        #expect(RecordingExportDraft(option: .markdown).defaultFilename(for: recording) == "Team Sync.md")
+        #expect(RecordingExportDraft(option: .markdown).defaultFilename(for: recording) == "Team Sync.export.md")
         #expect(RecordingExportDraft(option: .docx).defaultFilename(for: recording) == "Team Sync.docx")
         #expect(RecordingExportDraft(option: .prompt).defaultFilename(for: recording) == "Team Sync.prompt.md")
     }

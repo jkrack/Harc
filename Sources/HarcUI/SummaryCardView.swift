@@ -15,6 +15,7 @@ public struct SummaryCardView: View {
     let activeSummarizerID: String
     let hasTranscript: Bool
     let showActionItems: Bool
+    let onOpenModels: () -> Void
     let onClearSummary: (Int64) -> Void
 
     @EnvironmentObject private var queueStore: SummarizationQueueStore
@@ -26,6 +27,7 @@ public struct SummaryCardView: View {
         activeSummarizerID: String,
         hasTranscript: Bool = true,
         showActionItems: Bool = true,
+        onOpenModels: @escaping () -> Void,
         onClearSummary: @escaping (Int64) -> Void
     ) {
         self.recording = recording
@@ -33,6 +35,7 @@ public struct SummaryCardView: View {
         self.activeSummarizerID = activeSummarizerID
         self.hasTranscript = hasTranscript
         self.showActionItems = showActionItems
+        self.onOpenModels = onOpenModels
         self.onClearSummary = onClearSummary
     }
 
@@ -105,10 +108,7 @@ public struct SummaryCardView: View {
                     title: "Needs \(descriptor.displayName)",
                     description: "Generate summaries and action items from your meeting transcripts.",
                     actionTitle: "Open Models Settings",
-                    action: {
-                        NSApp.sendAction(Selector(("harcShowSettingsWindow:")), to: nil, from: nil)
-                        NSApp.activate()
-                    }
+                    action: onOpenModels
                 )
             } else {
                 tintedContainer {
