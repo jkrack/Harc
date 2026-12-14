@@ -33,7 +33,8 @@ struct LaunchAtLoginControl: View {
     @State private var state = LaunchAtLoginState(actual: .notRegistered)
 
     var body: some View {
-        Toggle(title, isOn: Binding(get: { state.enabled }, set: change))
+        // Swift 6.3.3 crashes in IR generation when the setter is a method reference.
+        Toggle(title, isOn: Binding(get: { state.enabled }, set: { change($0) }))
             .settingsAnchor(.login)
             .onAppear(perform: refresh)
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
