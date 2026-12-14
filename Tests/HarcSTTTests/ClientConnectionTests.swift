@@ -16,6 +16,76 @@ struct ClientConnectionTests {
         return (pair[0], pair[1])
     }
 
+    @Test("a preview retires on EOF while the client waits for cleanup", .timeLimit(.minutes(1)))
+    func previewRetirement() async throws {
+        let (server, client) = try makePair()
+        defer { close(client) }
+        let task = Task {
+            await ClientConnection(fd: server).serve { request in
+                #expect(request.isPreview)
+                do {
+                    try await Task.sleep(for: .seconds(10))
+                    Issue.record("Preview was never cancelled")
+                } catch { #expect(Task.isCancelled) }
+                return .error(IPCError(code: "cancelled", message: "cancelled"))
+            }
+        }
+        var request = TranscribeRequest(audioPath: "synthetic")
+        request.preview = true
+        let data = try JSONEncoder().encode(IPCRequest.transcribe(request)) + Data([10])
+        let response = try await socketTestRoundTrip(fd: client, request: data)
+        #expect(response == .error(IPCError(code: "cancelled", message: "cancelled")))
+        #expect(await task.value == false)
+    }
+
+    @Test("shutdown interrupts an idle reader and releases its owned socket")
+    func cancelIdleConnection() async throws {
+        let (server, client) = try makePair()
+        defer { close(client) }
+        let task = Task {
+            await ClientConnection(fd: server).serve { _ in
+                Issue.record("unexpected request")
+                return .error(IPCError(code: "unexpected", message: "unexpected"))
+            }
+        }
+        try await Task.sleep(for: .milliseconds(25))
+        task.cancel()
+        #expect(await task.value == false)
+        let count = try await HarcBlockingIO.run {
+            var byte: UInt8 = 0
+            return read(client, &byte, 1)
+        }
+        #expect(count == 0)
+    }
+
+    @Test("a cancelled waiter cannot acquire or release another operation's speech engine", .timeLimit(.minutes(1)))
+    func exclusiveEngineOperations() async throws {
+        let queue = StatefulSpeechQueue()
+        let (stream, gate) = AsyncStream<Void>.makeStream()
+        let (starts, started) = AsyncStream<String>.makeStream()
+        let first = Task {
+            try await queue.perform {
+                started.yield("A")
+                for await _ in stream { break }
+                started.yield("A-end")
+            }
+        }
+        var events = starts.makeAsyncIterator()
+        #expect(await events.next() == "A")
+        let cancelled = Task { try await queue.perform { Issue.record("Cancelled job entered engine") } }
+        while await queue.waitingCount == 0 { await Task.yield() }
+        cancelled.cancel()
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+        let last = Task { try await queue.perform { started.yield("B"); return "B" } }
+        while await queue.waitingCount == 0 { await Task.yield() }
+        gate.finish()
+        try await first.value
+        #expect(try await last.value == "B")
+        #expect(await events.next() == "A-end")
+        #expect(await events.next() == "B")
+        #expect(await queue.waitingCount == 0)
+    }
+
     @Test("reads one request, invokes handler, writes the response")
     func singleRequestRoundTrip() async throws {
         let (serverFd, clientFd) = try makePair()

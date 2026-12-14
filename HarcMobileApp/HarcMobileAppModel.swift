@@ -160,6 +160,8 @@ final class HarcMobileAppModel {
     private(set) var libraryCoordinator: HarcMobileLibraryCoordinator?
     private(set) var hostHealthCoordinator:
         HarcMobileHostHealthCoordinator?
+    private let storage = HarcMobileStorageWorker()
+    private var protectionGeneration = 0
     private var transferStore: HarcTransferStore?
     private var backgroundUploadClient:
         HarcBackgroundURLSessionUploadClientV1?
@@ -175,6 +177,7 @@ final class HarcMobileAppModel {
     func bootstrap() async {
         guard !bootstrapCompleted else { return }
         bootstrapCompleted = true
+        let generation = protectionGeneration
         do {
             synchronizeLibraryCacheAvailability()
             guard UIApplication.shared.isProtectedDataAvailable else {
@@ -206,19 +209,25 @@ final class HarcMobileAppModel {
                 }
             }
 #endif
-            let root = try Self.applicationRoot(
-                uiTestRootID: uiTestRootID,
-                resetUITestRoot: shouldResetUITestRoot
-            )
-            let clientLocations = try ClientStoreLocations(rootDirectory: root)
-            let captureLocations = try HarcMobileCaptureLocations(
-                applicationSupportRoot: root
-            )
-            let routeURL = root.appendingPathComponent("host-route.json")
-            let hasPriorState = FileManager.default.fileExists(
-                atPath: clientLocations.transferDatabase.path
-            ) || FileManager.default.fileExists(atPath: routeURL.path)
-            let hasCaptureState = try Self.hasCaptureState(captureLocations)
+            let (root, clientLocations, captureLocations, routeURL, evidence) = try await storage.perform {
+                let root = try Self.applicationRoot(
+                    uiTestRootID: uiTestRootID,
+                    resetUITestRoot: shouldResetUITestRoot
+                )
+                let clientLocations = try ClientStoreLocations(rootDirectory: root)
+                let captureLocations = try HarcMobileCaptureLocations(
+                    applicationSupportRoot: root
+                )
+                let routeURL = root.appendingPathComponent("host-route.json")
+                let hasPriorState = FileManager.default.fileExists(
+                    atPath: clientLocations.transferDatabase.path
+                ) || FileManager.default.fileExists(atPath: routeURL.path)
+                let hasCaptureState = try Self.hasCaptureState(captureLocations)
+                return (root, clientLocations, captureLocations, routeURL, InstallationIdentityEvidence(
+                    hasPriorIdentityState: hasPriorState, hasIdentityBoundCaptures: hasCaptureState
+                ))
+            }
+            try checkBootstrapAccess()
             let identityManager = InstallationIdentityManager(
                 keyStore: KeychainSoftwareInstallationKeyStore(
                     service: Self.identityKeyService(
@@ -228,79 +237,83 @@ final class HarcMobileAppModel {
                     domain: .dataProtection
                 )
             )
-            let resolution = try await identityManager.resolve(
-                evidence: InstallationIdentityEvidence(
-                    hasPriorIdentityState: hasPriorState,
-                    hasIdentityBoundCaptures: hasCaptureState
-                )
-            )
+            let resolution = try await identityManager.resolve(evidence: evidence)
+            try checkBootstrapAccess()
             guard case .available(let identity, _) = resolution else {
                 readiness = .keyLoss
                 return
             }
-            let store = try HarcTransferStore(
-                rootDirectory: root,
-                installationDeviceID: identity.deviceID
-            )
-            // Identity resolution can suspend across an unlock or background
-            // transition. Resample UIKit synchronously before opening SQLite.
-            synchronizeLibraryCacheAvailability()
-            let libraryCache = try protectedLibraryCache.makeCache(rootDirectory: root)
-#if DEBUG
-            // Metadata-only navigation fixture, restricted to a freshly reset,
-            // explicitly scoped UI-test root. It never creates audio or adoption.
-            if uiTestRootID != nil, shouldResetUITestRoot,
-               processArguments.contains("--harc-ui-test-cached-library") {
-                let start = Date(timeIntervalSince1970: 1_800_000_000)
-                let summary = try LibraryRecordingSummary(
-                    canonicalID: .random(), originID: identity.originRecordingID(),
-                    revision: EntityRevision(1), startedAt: start,
-                    endedAt: start.addingTimeInterval(10),
-                    title: "Synthetic cached Library recording"
+            let (store, libraryCache, initialInventory) = try await storage.perform { [protectedLibraryCache] in
+                let store = try HarcTransferStore(
+                    rootDirectory: root,
+                    installationDeviceID: identity.deviceID
                 )
-                try libraryCache.replace(with: AnchoredLibrarySnapshot(
-                    libraryID: .random(), anchor: ChangeCursor(1),
-                    recordings: [summary], tombstones: []
-                ))
-            }
-#endif
-            try Self.protectTransferState(
-                root: root,
-                locations: clientLocations
-            )
-            try Self.rebaseRelocatedArtifactPaths(
-                store: store,
-                locations: captureLocations,
-                currentRoot: root
-            )
+                let libraryCache = try protectedLibraryCache.makeCache(rootDirectory: root)
 #if DEBUG
-            // Real local WAV and durable sidecar, confined to a freshly reset test root.
-            // No microphone, adoption, receipt, transcript, or network evidence is invented.
-            if uiTestRootID != nil, shouldResetUITestRoot,
-               processArguments.contains("--harc-ui-test-local-recording") {
-                try Self.seedLocalRecordingForUITesting(
-                    locations: captureLocations, deviceID: identity.deviceID,
-                    storageExhausted: exhaustedFixtureCount == 1,
-                    durationSeconds: longPlaybackFixtureCount == 1 ? 600 : 60
-                )
-            }
+                // Metadata-only navigation fixture, restricted to a freshly reset,
+                // explicitly scoped UI-test root. It never creates audio or adoption.
+                if uiTestRootID != nil, shouldResetUITestRoot,
+                   processArguments.contains("--harc-ui-test-cached-library") {
+                    let start = Date(timeIntervalSince1970: 1_800_000_000)
+                    let summary = try LibraryRecordingSummary(
+                        canonicalID: .random(), originID: identity.originRecordingID(),
+                        revision: EntityRevision(1), startedAt: start,
+                        endedAt: start.addingTimeInterval(10),
+                        title: "Synthetic cached Library recording"
+                    )
+                    try libraryCache.replace(with: AnchoredLibrarySnapshot(
+                        libraryID: .random(), anchor: ChangeCursor(1),
+                        recordings: [summary], tombstones: []
+                    ))
+                }
 #endif
+                try Self.protectTransferState(
+                    root: root,
+                    locations: clientLocations
+                )
+                let inventory = try Self.rebaseRelocatedArtifactPaths(
+                    store: store,
+                    locations: captureLocations,
+                    currentRoot: root
+                )
+#if DEBUG
+                // Real local WAV and durable sidecar, confined to a freshly reset test root.
+                // No microphone, adoption, receipt, transcript, or network evidence is invented.
+                if uiTestRootID != nil, shouldResetUITestRoot,
+                   processArguments.contains("--harc-ui-test-local-recording") {
+                    try Self.seedLocalRecordingForUITesting(
+                        locations: captureLocations, deviceID: identity.deviceID,
+                        storageExhausted: exhaustedFixtureCount == 1,
+                        durationSeconds: longPlaybackFixtureCount == 1 ? 600 : 60
+                    )
+                }
+#endif
+                return (store, libraryCache, inventory)
+            }
+            try checkBootstrapAccess()
             localTranscription = HarcMobileLocalTranscriptionCoordinator(
                 store: HarcMobileLocalTranscriptStore(
                     root: root.appendingPathComponent("LocalTranscripts", isDirectory: true)
                 ),
                 foreground: UIApplication.shared.applicationState == .active
             )
-            let recovered = try prepareLocalCapture(
+            let recovered = try await prepareLocalCapture(
                 store: store, locations: captureLocations,
                 storageExhaustionAfterCanonicalBytesForTesting:
-                    qualificationStorageExhaustionBytes
+                    qualificationStorageExhaustionBytes,
+                initialInventory: initialInventory
             )
-            try Self.protectTransferState(
-                root: root,
-                locations: clientLocations
-            )
-            transferStore = store
+            let (localRows, transcriptCandidates, hasAdoption) = try await storage.perform {
+                try Self.protectTransferState(root: root, locations: clientLocations)
+                let outboxes = recovered.isEmpty ? initialInventory : try store.recordingOutboxes()
+                let rows = HarcMobileLocalRecording.project(outboxes)
+                let candidates = outboxes.map {
+                    HarcMobileTranscriptRequest(capture: $0.finalizedCapture.capture,
+                        audioURL: $0.finalizedCapture.masterFileURL)
+                }
+                return (rows, candidates, try store.activeAdoption() != nil)
+            }
+            try checkBootstrapAccess()
             let backgroundEventRelay =
                 HarcMobileBackgroundTransferEventRelay()
             let backgroundClient =
@@ -330,7 +343,8 @@ final class HarcMobileAppModel {
                 store: store,
                 locations: captureLocations,
                 routeURL: routeURL,
-                backgroundUploadClient: backgroundClient
+                backgroundUploadClient: backgroundClient,
+                initialRecordings: localRows
             )
             transferCoordinator = transfer
             await backgroundEventRelay.attach(transfer)
@@ -355,7 +369,7 @@ final class HarcMobileAppModel {
                 identity: identity,
                 store: store,
                 routeURL: routeURL,
-                hasActiveAdoption: try store.activeAdoption() != nil
+                hasActiveAdoption: hasAdoption
             ) { [weak self] in
                 self?.transferCoordinator?.retryPending()
                 self?.libraryCoordinator?.refresh()
@@ -368,6 +382,10 @@ final class HarcMobileAppModel {
                         )
                 }
             }
+            synchronizeLibraryCacheAvailability()
+            localTranscription?.setForeground(
+                UIApplication.shared.applicationState == .active && UIApplication.shared.isProtectedDataAvailable
+            )
             readiness = .ready(
                 deviceID: identity.deviceID,
                 recoveredRecordings: recovered.count
@@ -379,20 +397,29 @@ final class HarcMobileAppModel {
             transfer.reconcileBackgroundUploads()
             library.setForeground(protectedLibraryCache.isCacheAccessAvailable)
             if protectedLibraryCache.isCacheAccessAvailable { hostHealth.startMonitoring() }
-            let transcriptCandidates = (try? store.recordingOutboxes())?.map {
-                HarcMobileTranscriptRequest(capture: $0.finalizedCapture.capture,
-                    audioURL: $0.finalizedCapture.masterFileURL)
-            } ?? []
             Task { [weak self] in
                 await self?.localTranscription?.restore(transcriptCandidates)
                 for master in recovered {
                     self?.transcribeLocalRecording(master.originRecordingID.recordingUUID)
                 }
             }
-        } catch ClientStoreError.protectedDataUnavailable {
-            readiness = .protectedDataUnavailable
         } catch {
-            readiness = .failed(error.localizedDescription)
+            // A lock while reading Keychain or a protected file can surface
+            // as a storage error before the next explicit availability check.
+            guard error as? ClientStoreError == .protectedDataUnavailable ||
+                    generation != protectionGeneration || !UIApplication.shared.isProtectedDataAvailable else {
+                readiness = .failed(error.localizedDescription)
+                return
+            }
+            captureCoordinator = nil
+            transferStore = nil
+            localTranscription = nil
+            readiness = .protectedDataUnavailable
+            // The lock may have been followed by an unlock while the worker
+            // was unwinding. Its notification already saw .starting.
+            if generation != protectionGeneration && UIApplication.shared.isProtectedDataAvailable {
+                await retryAfterProtectedDataBecomesAvailable()
+            }
         }
     }
 
@@ -402,12 +429,21 @@ final class HarcMobileAppModel {
         // old unlock event into it from this suspended task.
         guard UIApplication.shared.isProtectedDataAvailable else { return }
         guard readiness == .protectedDataUnavailable else {
-            libraryCoordinator?.setForeground(protectedLibraryCache.isCacheAccessAvailable)
+            let available = protectedLibraryCache.isCacheAccessAvailable
+            localTranscription?.setForeground(available)
+            libraryCoordinator?.setForeground(available)
             return
         }
         bootstrapCompleted = false
         readiness = .starting
         await bootstrap()
+    }
+
+    private func checkBootstrapAccess() throws {
+        synchronizeLibraryCacheAvailability()
+        guard UIApplication.shared.isProtectedDataAvailable else {
+            throw ClientStoreError.protectedDataUnavailable
+        }
     }
 
     private func synchronizeLibraryCacheAvailability() {
@@ -424,7 +460,7 @@ final class HarcMobileAppModel {
         let available = UIApplication.shared.isProtectedDataAvailable
         protectedLibraryCache.resumeForForeground(protectedDataAvailable: available)
         localTranscription?.setForeground(available)
-        transferCoordinator?.refreshLocalRecordings()
+        // Reconciliation schedules one combined inventory and retry pass.
         transferCoordinator?.reconcileBackgroundUploads()
         libraryCoordinator?.setForeground(available)
         recordingEdits?.setForeground(available)
@@ -435,6 +471,7 @@ final class HarcMobileAppModel {
     }
 
     func applicationWillResignActive() {
+        captureCoordinator?.invalidatePendingStart()
         protectedLibraryCache.suspendForBackground()
         libraryCoordinator?.setForeground(false)
         recordingEdits?.setForeground(false)
@@ -443,6 +480,9 @@ final class HarcMobileAppModel {
     }
 
     func protectedDataWillBecomeUnavailable() {
+        protectionGeneration &+= 1
+        captureCoordinator?.invalidatePendingStart()
+        localTranscription?.setForeground(false)
         protectedLibraryCache.protectedDataWillBecomeUnavailable()
         libraryCoordinator?.setForeground(false)
         recordingEdits?.setForeground(false)
@@ -466,14 +506,15 @@ final class HarcMobileAppModel {
         return edits.setPinned(value, for: reference)
     }
 
-    private static func rebaseRelocatedArtifactPaths(
+    private nonisolated static func rebaseRelocatedArtifactPaths(
         store: HarcTransferStore,
         locations: HarcMobileCaptureLocations,
         currentRoot: URL
-    ) throws {
+    ) throws -> [StoredRecordingOutbox] {
         let currentRoot = currentRoot.standardizedFileURL
+        let inventory = try store.recordingOutboxes()
         var staleRoots = Set<URL>()
-        for outbox in try store.recordingOutboxes() {
+        for outbox in inventory {
             let stored = outbox.finalizedCapture.masterFileURL
                 .standardizedFileURL
             let current = locations.finalizedMasterURL(
@@ -497,9 +538,10 @@ final class HarcMobileAppModel {
                 to: currentRoot
             )
         }
+        return staleRoots.isEmpty ? inventory : try store.recordingOutboxes()
     }
 
-    private static func applicationRoot(
+    private nonisolated static func applicationRoot(
         uiTestRootID: UUID?,
         resetUITestRoot: Bool
     ) throws -> URL {
@@ -547,7 +589,7 @@ final class HarcMobileAppModel {
         return "com.harc.Harc.mobile.installation-identity.ui-test.\(uiTestRootID.uuidString)"
     }
 
-    private static func hasCaptureState(
+    private nonisolated static func hasCaptureState(
         _ locations: HarcMobileCaptureLocations
     ) throws -> Bool {
         for directory in [locations.active, locations.finalized]
@@ -562,7 +604,7 @@ final class HarcMobileAppModel {
         return false
     }
 
-    private static func protectTransferState(
+    private nonisolated static func protectTransferState(
         root: URL,
         locations: ClientStoreLocations
     ) throws {
@@ -579,7 +621,7 @@ final class HarcMobileAppModel {
     }
 
 #if DEBUG
-    private static func seedLocalRecordingForUITesting(
+    private nonisolated static func seedLocalRecordingForUITesting(
         locations: HarcMobileCaptureLocations,
         deviceID: DeviceID,
         storageExhausted: Bool,
@@ -618,12 +660,15 @@ final class HarcMobileAppModel {
         store: HarcTransferStore,
         locations: HarcMobileCaptureLocations,
         storageExhaustionAfterCanonicalBytesForTesting: UInt64? = nil,
+        initialInventory: [StoredRecordingOutbox]? = nil,
         attributes: any HarcMobileCaptureStorageAttributeApplying =
             FoundationHarcMobileCaptureStorageAttributes()
-    ) throws -> [HarcMobileFinalizedMaster] {
-        let report = try Self.recoverCapturesReport(
-            store: store, locations: locations, attributes: attributes
-        )
+    ) async throws -> [HarcMobileFinalizedMaster] {
+        let report = try await storage.perform {
+            try Self.recoverCapturesReport(store: store, locations: locations, attributes: attributes,
+                                           initialInventory: initialInventory)
+        }
+        try checkBootstrapAccess()
         rejectedCaptureMetadataFiles = report.rejectedMetadataFiles
         transferStore = store
         captureCoordinator = HarcMobileCaptureCoordinator(
@@ -631,19 +676,25 @@ final class HarcMobileAppModel {
             locations: locations,
             storageExhaustionAfterCanonicalBytesForTesting:
                 storageExhaustionAfterCanonicalBytesForTesting,
+            storage: storage,
             onCaptureActivityChanged: { [weak self] active in
                 self?.localTranscription?.setCaptureActive(active)
+                self?.transferCoordinator?.setCaptureActive(active)
             }
-        ) { [weak self] master in
-            guard let self, let store = self.transferStore else {
-                throw CocoaError(.fileNoSuchFile)
+        ) { [weak self, storage] master in
+            guard master.producingDeviceID == store.installationDeviceID else {
+                throw ClientStoreError.corruptStoredValue(field: "capture.producingDeviceID")
             }
-            let capture = try Self.finalizedCapture(master)
-            _ = try store.persistFinalizedCapture(
-                capture,
-                masterFileURL: master.masterFileURL
-            )
-            self.transferCoordinator?.enqueue(master)
+            // The originating store retains responsibility even if the view
+            // owner disappears. Only presentation depends on current identity.
+            let (capture, row) = try await storage.perform {
+                let stored = try store.persistFinalizedCapture(
+                    Self.finalizedCapture(master), masterFileURL: master.masterFileURL
+                )
+                return (stored.finalizedCapture.capture, HarcMobileLocalRecording.project([stored]).first)
+            }
+            guard let self, self.transferStore === store else { return }
+            self.transferCoordinator?.enqueue(master, row: row)
             self.localTranscription?.enqueue(HarcMobileTranscriptRequest(
                 capture: capture, audioURL: master.masterFileURL
             ))
@@ -652,13 +703,16 @@ final class HarcMobileAppModel {
     }
 
     func transcribeLocalRecording(_ id: UUID) {
-        guard let outbox = try? transferStore?.recordingOutboxes().first(where: {
-            $0.finalizedCapture.capture.originRecordingID.recordingUUID == id
-        }), outbox.finalizedCapture.masterFileState == .present else { return }
-        localTranscription?.enqueue(HarcMobileTranscriptRequest(
-            capture: outbox.finalizedCapture.capture,
-            audioURL: outbox.finalizedCapture.masterFileURL
-        ))
+        guard let store = transferStore else { return }
+        let origin = OriginRecordingID(deviceID: store.installationDeviceID, recordingUUID: id)
+        Task { [weak self, storage] in
+            guard let outbox = try? await storage.perform({ try store.recordingOutbox(for: origin) }),
+                  self?.transferStore === store, outbox.finalizedCapture.masterFileState == .present else { return }
+            self?.localTranscription?.enqueue(HarcMobileTranscriptRequest(
+                capture: outbox.finalizedCapture.capture,
+                audioURL: outbox.finalizedCapture.masterFileURL
+            ))
+        }
     }
 
     static func recoverCaptures(
@@ -670,10 +724,11 @@ final class HarcMobileAppModel {
         try recoverCapturesReport(store: store, locations: locations, attributes: attributes).masters
     }
 
-    private static func recoverCapturesReport(
+    private nonisolated static func recoverCapturesReport(
         store: HarcTransferStore,
         locations: HarcMobileCaptureLocations,
-        attributes: any HarcMobileCaptureStorageAttributeApplying
+        attributes: any HarcMobileCaptureStorageAttributeApplying,
+        initialInventory: [StoredRecordingOutbox]? = nil
     ) throws -> HarcMobileFinalizedMasterRecovery {
         let prefixes = try HarcMobileCaptureRecovery.recoverDurablePrefixes(
             locations: locations, attributes: attributes
@@ -683,9 +738,9 @@ final class HarcMobileAppModel {
                 try finalizedCapture(master), masterFileURL: master.masterFileURL
             )
         }
-        let known = Set(try store.recordingOutboxes().map {
-            $0.finalizedCapture.capture.originRecordingID
-        })
+        let inventory = try initialInventory ?? store.recordingOutboxes()
+        var known = Set(inventory.map { $0.finalizedCapture.capture.originRecordingID })
+        known.formUnion(prefixes.map(\.originRecordingID))
         let finalized = try HarcMobileCaptureRecovery.recoverUnregisteredFinalizedMasters(
             locations: locations, producingDeviceID: store.installationDeviceID,
             registeredOrigins: known,
@@ -703,7 +758,7 @@ final class HarcMobileAppModel {
         )
     }
 
-    static func finalizedCapture(
+    nonisolated static func finalizedCapture(
         _ master: HarcMobileFinalizedMaster
     ) throws -> FinalizedCapture {
         let reason: CaptureFinalizationReason = switch master.finalizationReason {

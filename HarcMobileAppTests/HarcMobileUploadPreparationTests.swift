@@ -16,6 +16,71 @@ final class HarcMobileUploadPreparationTests: XCTestCase {
         XCTAssertEqual(HarcMobileLosslessReleaseGate.selected, .cafALAC)
     }
 
+    func testBurstOfBackgroundCompletionsCoalescesToOneFollowupBeforeRetry() async {
+        let owner = HarcMobileBackgroundReconciliation()
+        let entered = expectation(description: "first reconciliation started")
+        var resume: CheckedContinuation<Void, Never>?
+        var passes = 0
+        var retries = 0
+        func request() -> Task<Void, Never> {
+            owner.request(
+                reconcile: {
+                    passes += 1
+                    if passes == 1 {
+                        await withCheckedContinuation {
+                            resume = $0
+                            entered.fulfill()
+                        }
+                        throw Fault.lostResponse
+                    }
+                },
+                completed: { result in
+                    if case .failure(let error) = result { XCTFail("Stale failure: \(error)") }
+                    retries += 1
+                }
+            )
+        }
+
+        let work = request()
+        let admission = await XCTWaiter.fulfillment(of: [entered], timeout: 5)
+        guard admission == .completed else { return XCTFail("Reconciliation did not start") }
+        for _ in 0 ..< 250 { _ = request() }
+        XCTAssertEqual(passes, 1)
+        XCTAssertEqual(retries, 0)
+        resume?.resume()
+        await work.value
+        XCTAssertEqual(passes, 2)
+        XCTAssertEqual(retries, 1)
+        await request().value
+        XCTAssertEqual(passes, 3)
+        XCTAssertEqual(retries, 2)
+    }
+
+    func testUnpairedRecordingSkipsEncodingUntilAuthorizedPairing() async throws {
+        let fixture = try await makeFixture()
+        XCTAssertTrue(try fixture.store.forgetActiveHost())
+        var calls = 0
+        XCTAssertThrowsError(try HarcMobileUploadPreparation.canAttempt(origin: fixture.origin, store: fixture.store)) {
+            guard case HarcMobileTransferError.notPaired = $0 else { return XCTFail("Wrong stop: \($0)") }
+        }
+        do {
+            let _: [Int]? = try await HarcMobileUploadPreparation.artifacts(
+                origin: fixture.origin, store: fixture.store, encode: { calls += 1; return [1] }
+            )
+            XCTFail("Unpaired encoding was admitted")
+        } catch HarcMobileTransferError.notPaired {}
+        XCTAssertEqual(calls, 0)
+        let (adoption, _) = try await Self.open(fixture.bootstrap)
+        _ = try fixture.store.adopt(adoption)
+        XCTAssertTrue(try HarcMobileUploadPreparation.canAttempt(origin: fixture.origin, store: fixture.store))
+        let artifacts = try await HarcMobileUploadPreparation.artifacts(
+            origin: fixture.origin, store: fixture.store, encode: { calls += 1; return [1] }
+        )
+        XCTAssertEqual(artifacts, [1])
+        XCTAssertEqual(calls, 1)
+        XCTAssertNil(try fixture.store.verifiedRecordingReceipt(for: fixture.origin))
+    }
+
     func testLostBeginReusesWholeIntentUnderAdditiveCapabilitiesWithoutEncoding() async throws {
         let fixture = try await makeFixture()
         let rpc = DroppedBeginRPC()

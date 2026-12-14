@@ -14,6 +14,44 @@ import Testing
 
 @Suite("Desktop speaker review coordinator", .serialized, .timeLimit(.minutes(1)))
 struct HarcDesktopSpeakerReviewCoordinatorTests {
+    @Test @MainActor func artifactWorkerRejectsReplacedInputsAndRetiredAdoption() async throws {
+        let fixture = try DeliveryFailureFixture()
+        defer { fixture.cleanup() }
+        try fixture.prepareRecording()
+        try fixture.commitRecording()
+        let worker = HarcDesktopClientTransferCoordinator.ArtifactWorker(identity: fixture.identity,
+            store: fixture.store, libraryCache: fixture.cache, clientRoot: fixture.root)
+        let origin = fixture.evidence.origin
+        let adoption = fixture.evidence.adoption
+        let base = fixture.root.appendingPathComponent("Captures/" + origin.recordingUUID.uuidString.lowercased())
+        let sidecar = base.appendingPathExtension("capture.json")
+        let marker = base.appendingPathExtension("edge-accepted.json")
+        let bytes = try Data(contentsOf: sidecar)
+        let digest = Data(SHA256.hash(data: bytes))
+        let selection = try Data(contentsOf: marker)
+        let committed = try await worker.verifiedCanonicalID(origin: origin, adoption: adoption)
+        #expect(committed == fixture.evidence.receiptEvidence.canonicalRecordingID)
+        let otherHost = try ClientStoreValidatedEvidenceFixture(library: 900)
+        await #expect(throws: (any Error).self) {
+            _ = try await worker.verifiedCanonicalID(origin: origin, adoption: otherHost.adoption)
+        }
+        let generation = try await worker.authorize(adoption, scope: .recordingUploadOwn)
+        func verify() async throws {
+            try await worker.checkGeneration(generation, adoption: adoption, scope: .recordingUploadOwn,
+                origin: origin, digest: digest, selection: selection)
+        }
+        try await verify()
+        try (bytes + Data([32])).write(to: sidecar, options: .atomic)
+        await #expect(throws: (any Error).self) { try await verify() }
+        try bytes.write(to: sidecar, options: .atomic)
+        try Data().write(to: marker, options: .atomic)
+        await #expect(throws: (any Error).self) { try await verify() }
+        try selection.write(to: marker, options: .atomic)
+        try await verify()
+        try fixture.store.forgetActiveHost()
+        await #expect(throws: (any Error).self) { try await verify() }
+    }
+
     @Test @MainActor func blockedInventoryReaderLeavesMainActorResponsive() async throws {
         let fixture = try DeliveryFailureFixture()
         defer { fixture.cleanup() }

@@ -23,6 +23,26 @@ struct AudioMixerTests {
         return buf
     }
 
+    @Test("fractional mic and system quanta reach exact 16 kHz boundaries independently",
+          arguments: [48_000, 44_100])
+    func exactFrameCarry(rate: Int) throws {
+        let mixer = AudioMixer()
+        let format = makeFormat(rate: Double(rate), channels: 1)
+        var micFrames = 0, systemFrames = 0
+        for offset in stride(from: 0, to: rate, by: 4_096) {
+            let frames = min(4_096, rate - offset)
+            let input = makeConstantBuffer(value: 0.25, frames: AVAudioFrameCount(frames), format: format)
+            micFrames += Int(try mixer.processMic(input).frameLength)
+            for suboffset in stride(from: 0, to: frames, by: 1_024) {
+                input.frameLength = AVAudioFrameCount(min(1_024, frames - suboffset))
+                systemFrames += Int(try mixer.processSystem(input).frameLength)
+            }
+            let expected = (offset + frames) * 16_000 / rate
+            #expect(micFrames == expected)
+            #expect(systemFrames == expected)
+        }
+    }
+
     @Test("mixer resamples 48 kHz stereo mic buffer to 16 kHz mono with ~constant amplitude")
     func resamplesMicBuffer() throws {
         let mixer = AudioMixer()

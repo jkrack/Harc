@@ -66,6 +66,62 @@ final class HarcMobileUnifiedLibraryTests: XCTestCase {
         XCTAssertEqual(groups[1].recordings, [.local(yesterday)])
     }
 
+    @MainActor
+    func testOneProjectionPerInputDayAndTimeZoneRevision() async throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let now = date(3_600)
+        let device = try DeviceID(Data(repeating: 0x22, count: 32))
+        let projector = HarcMobileLibraryProjector()
+        var expected = 0
+        for count in [100, 1_000, 5_000] {
+            var local: [HarcMobileLocalRecording] = []
+            var host: [LibraryRecordingSummary] = []
+            for index in 0 ..< count {
+                let origin = OriginRecordingID(deviceID: device, recordingUUID: UUID())
+                let start = now.addingTimeInterval(-Double(index) * 7_200)
+                local.append(localRecording(origin: origin, startedAt: start))
+                host.append(try LibraryRecordingSummary(
+                    canonicalID: .random(), originID: origin, revision: .initial,
+                    startedAt: start, endedAt: start.addingTimeInterval(60), title: "Synthetic"
+                ))
+            }
+            let revision = HarcMobileLibraryProjector.Revision(
+                local: UUID(), host: UUID(), calendar: calendar, now: now
+            )
+            let start = ContinuousClock.now
+            let first = try await projector.groups(for: revision, local: local, host: host)
+            let elapsed = start.duration(to: .now)
+            XCTAssertEqual(first.flatMap(\.recordings).count, count)
+            XCTAssertEqual(first.first?.title, "Today")
+            let cached = ContinuousClock.now
+            for _ in 0 ..< 4 {
+                let repeated = try await projector.groups(for: revision, local: local, host: host)
+                XCTAssertEqual(repeated.count, first.count)
+            }
+            print("mobile grouped \(count) + \(count) in \(elapsed), four reuses \(cached.duration(to: .now))")
+            expected += 1
+            let computes = await projector.projectionCount
+            XCTAssertEqual(computes, expected)
+            let tomorrow = HarcMobileLibraryProjector.Revision(
+                local: revision.local, host: revision.host, calendar: calendar,
+                now: now.addingTimeInterval(86_400)
+            )
+            let advanced = try await projector.groups(for: tomorrow, local: local, host: host)
+            XCTAssertEqual(advanced.first?.title, "Yesterday")
+            var shifted = calendar
+            shifted.timeZone = TimeZone(secondsFromGMT: -18_000)!
+            let moved = HarcMobileLibraryProjector.Revision(
+                local: revision.local, host: revision.host, calendar: shifted, now: now.addingTimeInterval(86_400)
+            )
+            let shiftedGroups = try await projector.groups(for: moved, local: local, host: host)
+            XCTAssertNotEqual(advanced.first?.day, shiftedGroups.first?.day)
+            expected += 2
+            let afterShift = await projector.projectionCount
+            XCTAssertEqual(afterShift, expected)
+        }
+    }
+
     func testAttentionUsesApprovedPriority() {
         XCTAssertEqual(
             HarcMobileLibraryAttention.make(

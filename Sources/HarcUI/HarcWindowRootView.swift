@@ -105,6 +105,9 @@ public struct HarcWindowRootView: View {
     @State var transcriptFindVisible = false
     @State var transcriptSearchText = ""
     @State var transcriptSearchIndex = 0
+    @State var transcriptSearchMatches: [TranscriptSearchMatch] = []
+    @State var transcriptSearchTask: Task<Void, Never>?
+    @State var speakerRewriteTask: Task<Void, Never>?
     @FocusState var transcriptSearchFocused: Bool
     @State var detailEnvelope: [Float] = []
     /// Loader/saver for the recording open in the detail pane — the OKF-aware
@@ -116,7 +119,8 @@ public struct HarcWindowRootView: View {
     @State var editorDirty = false
     @State var editorSaveError: String? = nil
     @State var lastAutosaveAt: Date? = nil
-    @State var autosaveTask: Task<Void, Never>? = nil
+    @State var editorRevision = UUID()
+    @State var editorKey: TranscriptSaveCoordinator.Key?
     /// Vocabulary suggestions from the latest transcript edit (#101) —
     /// offered, never auto-added. Session-scoped dismissals so a refused
     /// pair doesn't reappear on every subsequent save.
@@ -448,14 +452,21 @@ public struct HarcWindowRootView: View {
         restoreNavigationSnapshot()
         libraryVM.start()
         peopleVM.start()
-        if detailDocument == nil { loadTranscript() }
+        if detailDocument == nil {
+            loadTranscript()
+        } else {
+            updateTranscriptSearch()
+        }
     }
 
     func handleDisappear() {
+        if let editorKey { bridge.transcriptSaves.flush(editorKey) }
+        speakerRewriteTask?.cancel()
+        transcriptSearchTask?.cancel()
         transcriptLoadTask?.cancel()
         transcriptLoadTask = nil
         transcriptLoadingRecording = nil
-        transcriptLoadGeneration = UUID()
+        if detailDocument == nil { transcriptLoadGeneration = UUID() }
         transcriptIsLoading = false
         libraryVM.stop()
         peopleVM.stop()
@@ -1701,16 +1712,22 @@ public struct HarcWindowRootView: View {
         // Selection, appearance and the initial database observation can all
         // request the same snapshot before its disk read finishes.
         if transcriptIsLoading, transcriptLoadingRecording == recording { return }
+        speakerRewriteTask?.cancel()
+        transcriptSearchTask?.cancel()
         transcriptLoadTask?.cancel()
         transcriptLoadingRecording = nil
         let generation = UUID()
         transcriptLoadGeneration = generation
+        transcriptSearchMatches = []
         transcriptIsLoading = false
         transcriptLoadError = nil
         transcriptText = ""
         transcriptSegments = []
         transcriptTurnSpeakerIndices = []
         detailDocument = nil
+        editorKey = nil
+        editorRevision = UUID()
+        lastSavedEditorText = nil
         editorText = ""
         editorHighlight = nil
         editorDirty = false
@@ -1724,16 +1741,23 @@ public struct HarcWindowRootView: View {
         transcriptIsLoading = true
         transcriptLoadingRecording = recording
         let labels = resolvedSpeakerLabels
+        let key = TranscriptSaveCoordinator.Key(recordingID: recording.id, wavPath: recording.wavPath)
         transcriptLoadTask = Task { @MainActor in
+            let failure = await bridge.transcriptSaves.settle(key)
+            guard !Task.isCancelled, transcriptLoadGeneration == generation else { return }
+            let draft = failure?.edit
             let work = Task.detached(priority: .userInitiated) {
                 try Task.checkCancellation()
-                let document = TranscriptDocument.load(recording: recording)
+                // Preserve the original sidecar expectation across a failed
+                // save. A temporarily missing JSON must not become optional.
+                let document = draft.map { $0.document.replacingInitialText($0.text) }
+                    ?? TranscriptDocument.load(recording: recording)
                 try Task.checkCancellation()
                 let segments = document.structuredTranscript.map {
                     Self.buildDisplaySegments(session: $0, speakerNames: labels)
                 } ?? []
                 try Task.checkCancellation()
-                let boundaries = Self.speakerTurnOffsets(in: document.initialText)
+                let boundaries = TranscriptDocument.speakerTurnOffsets(in: document.initialText)
                 let turnSpeakers = ExportInputBuilder.build(
                     from: recording, transcript: document.structuredTranscript
                 ).segments.compactMap(\.speaker)
@@ -1754,15 +1778,21 @@ public struct HarcWindowRootView: View {
             transcriptLoadTask = nil
             transcriptLoadingRecording = nil
             detailDocument = document
-            editorText = document.initialText
-            speakerBoundaries = boundaries
-            lastSavedEditorText = document.initialText
+            editorKey = key
+            editorText = failure?.edit.text ?? document.initialText
+            updateTranscriptSearch()
+            speakerBoundaries = failure == nil ? boundaries : []
+            lastSavedEditorText = failure?.edit.previous ?? document.initialText
+            if let failure {
+                editorDirty = true
+                editorSaveError = "Couldn't save: \(failure.error.localizedDescription)"
+            }
             renderedSpeakerLabels = recording.speakerNames
-            transcriptText = recording.transcriptText.flatMap { $0.isEmpty ? nil : $0 }
+            transcriptText = draft?.text ?? recording.transcriptText.flatMap { $0.isEmpty ? nil : $0 }
                 ?? document.initialText
             transcriptSegments = segments
             transcriptTurnSpeakerIndices = turnSpeakers
-            if document.initialText.isEmpty {
+            if document.initialText.isEmpty, failure == nil {
                 transcriptLoadError = "This recording has no readable transcript yet."
             }
             // Labels can finish while the file read is suspended. Reuse the
@@ -1795,22 +1825,52 @@ public struct HarcWindowRootView: View {
     func applyResolvedSpeakerLabels(from previousLabels: [Int: String]) {
         guard let document = detailDocument,
               previousLabels != resolvedSpeakerLabels else { return }
-        let rewritten = TranscriptSpeakerLabelRewriter.rewrite(
-            editorText,
-            turnSpeakerIndices: transcriptTurnSpeakerIndices,
-            previousLabels: previousLabels,
-            resolvedLabels: resolvedSpeakerLabels
-        )
-        renderedSpeakerLabels = resolvedSpeakerLabels
-        guard rewritten != editorText else { return }
+        speakerRewriteTask?.cancel()
+        let labels = resolvedSpeakerLabels
+        let generation = transcriptLoadGeneration
+        let revision = editorRevision
+        let source = editorText
+        let turns = transcriptTurnSpeakerIndices
+        speakerRewriteTask = Task {
+            let prepared = await Self.prepareSpeakerLabels(
+                document: document, text: source, turns: turns,
+                previous: previousLabels, resolved: labels
+            )
+            guard !Task.isCancelled, generation == transcriptLoadGeneration,
+                  labels == resolvedSpeakerLabels else { return }
+            guard revision == editorRevision else {
+                // The user typed while reindexing. Preserve their latest text.
+                applyResolvedSpeakerLabels(from: previousLabels)
+                return
+            }
+            renderedSpeakerLabels = labels
+            guard let (updated, boundaries) = prepared else { return }
+            detailDocument = updated
+            editorText = updated.initialText
+            transcriptText = updated.initialText
+            speakerBoundaries = boundaries
+            if editorDirty {
+                editorTextDidChange()
+            } else {
+                lastSavedEditorText = updated.initialText
+                updateTranscriptSearch()
+            }
+        }
+    }
 
-        let wasDirty = editorDirty
-        detailDocument = document.replacingInitialText(rewritten)
-        editorText = rewritten
-        transcriptText = rewritten
-        speakerBoundaries = Self.speakerTurnOffsets(in: rewritten)
-        lastSavedEditorText = rewritten
-        editorDirty = wasDirty
+    @concurrent
+    private static func prepareSpeakerLabels(
+        document: TranscriptDocument, text: String, turns: [Int],
+        previous: [Int: String], resolved: [Int: String]
+    ) async -> (TranscriptDocument, [Int])? {
+        let rewritten = TranscriptSpeakerLabelRewriter.rewrite(
+            text, turnSpeakerIndices: turns, previousLabels: previous, resolvedLabels: resolved
+        )
+        guard !Task.isCancelled, rewritten != text else { return nil }
+        return (
+            document.replacingInitialText(rewritten),
+            TranscriptDocument.speakerTurnOffsets(in: rewritten)
+        )
     }
 
     nonisolated static func buildDisplaySegments(
@@ -1933,7 +1993,7 @@ public struct HarcWindowRootView: View {
             // delivers its row. Initialize from this observation's value,
             // rather than waiting for another selection change. Never replace
             // an editor containing user edits with a later processing result.
-            if !editorDirty, editorText.isEmpty,
+            if !editorDirty, lastAutosaveAt == nil, editorText.isEmpty,
                detailDocument == nil || detailDocument?.initialText.isEmpty == true,
                hasTranscriptSource(latest) {
                 loadTranscript(recording: latest)

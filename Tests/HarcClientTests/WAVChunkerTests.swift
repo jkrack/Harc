@@ -35,6 +35,52 @@ struct WAVChunkerTests {
         try file.write(from: buf)
     }
 
+    @Test("closed catch-up preserves exact Int16 samples, overlap, a pinned source and the final frame")
+    func exactFinalSlices() throws {
+        let url = tempWAVPath()
+        let parked = tempWAVPath()
+        defer {
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: parked)
+        }
+        let writer = try openGrowingWAV(url: url)
+        try appendSine(writer, seconds: 8.2500625)
+        writer.close()
+        let chunker = WAVChunker(audioURL: url, chunkDurationSeconds: 2, overlapSeconds: 0.5)
+        let source = try chunker.openFinalSource()
+        defer { try? source.file.close() }
+        // Replacing the path must not redirect any of the reads.
+        try FileManager.default.moveItem(at: url, to: parked)
+        try Data("unrelated".utf8).write(to: url)
+        func pcm(_ path: URL) throws -> Data {
+            let file = try AVAudioFile(forReading: path, commonFormat: .pcmFormatInt16, interleaved: true)
+            let buffer = try #require(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 8_192))
+            var result = Data()
+            while result.count < Int(file.length) * 2 {
+                try file.read(into: buffer)
+                try #require(buffer.frameLength > 0)
+                result.append(Data(bytes: try #require(buffer.int16ChannelData?[0]), count: Int(buffer.frameLength) * 2))
+            }
+            return result
+        }
+        let bytes = try pcm(parked)
+        #expect(source.endFrame == 132_001)
+        var cursor = source.firstFrame
+        var lengths: [Int] = []
+        while cursor < source.endFrame {
+            let slice = try chunker.finalSlice(source, from: cursor, outputDirectory: FileManager.default.temporaryDirectory)
+            defer { try? FileManager.default.removeItem(at: slice.chunk.audioURL) }
+            let samples = try pcm(slice.chunk.audioURL)
+            let first = Int(cursor) * 2
+            lengths.append(samples.count / 2)
+            #expect(samples == bytes[first..<(first + samples.count)])
+            try #require(slice.nextFrame > cursor)
+            cursor = slice.nextFrame
+        }
+        #expect(lengths == [40_000, 40_000, 40_000, 36_001])
+        #expect(cursor == source.endFrame)
+    }
+
     @Test("chunker produces a 1 second chunk when audio has exceeded 1 s")
     func singleChunk() async throws {
         let url = tempWAVPath()
@@ -195,11 +241,11 @@ struct WAVChunkerAlignmentTests {
         pcm.withUnsafeBytes { bytes in
             for i in 0..<16000 {
                 let value = Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: i * 2, as: Int16.self))
-                maxError = max(maxError, abs(samples[i] - Float(value) / 32767))
+                maxError = max(maxError, abs(samples[i] - Float(value) / 32768))
             }
         }
-        // WAVChunker converts through Float32; allow one output PCM quantum.
-        #expect(maxError <= 1.0 / 32768.0)
+        // AVAudioFile scales Int16 to Float32 with denominator 32768.
+        #expect(maxError == 0)
         #expect(chunk.startMs == 0)
         #expect(chunk.endMs == 1000)
     }

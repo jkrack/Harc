@@ -221,7 +221,10 @@ public struct SystemDictationPaster: DictationPasting {
         NSWorkspace.shared.frontmostApplication?.localizedName
     }
     public func insert(_ text: String) async throws {
-        try await FrontmostAppPaster.copyAndPaste(text, restoreClipboard: restoreClipboard())
+        guard let target = frontmostBundleID() else { throw FrontmostAppPaster.PasteError.noFrontmostApp }
+        try await FrontmostAppPaster.copyAndPaste(
+            text, restoreClipboard: restoreClipboard(), expectedBundleID: target
+        )
     }
     public func copyOnly(_ text: String) { FrontmostAppPaster.copyOnly(text) }
 }

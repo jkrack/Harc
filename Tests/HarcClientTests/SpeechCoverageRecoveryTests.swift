@@ -20,6 +20,19 @@ private actor CoverageClient: TranscribingClient {
 
 @Suite("Speech coverage recovery")
 struct SpeechCoverageRecoveryTests {
+    @Test("indexed lexical and failed ranges agree with strict overlap scans")
+    func intervalParity() {
+        let intervals = [(2, 5), (9, 9), (2, 7), (20, 24), (-5, -2), (4, 5), (15, 13)]
+        let index = SpeechCoverageRecovery.IntervalIndex(intervals)
+        for lo in -8...28 {
+            for hi in lo...30 {
+                let expected = intervals.contains { $0.0 < hi && $0.1 > lo }
+                #expect(index.intersects(lo, hi) == expected)
+            }
+        }
+        #expect(!SpeechCoverageRecovery.IntervalIndex([]).intersects(0, 1))
+    }
+
     private func transcript(_ path: String = "/missing.wav") -> SessionTranscript {
         .init(startedAt: Date(), endedAt: Date(), audioPath: path,
               joinedText: "Hello", words: [.init(text: "Hello", startMs: 0, endMs: 500)],

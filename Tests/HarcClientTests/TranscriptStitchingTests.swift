@@ -8,6 +8,27 @@ import HarcCore
 /// copy — the predecessor's, which had a full chunk of left context.
 struct TranscriptStitchingTests {
 
+    @Test("a late insertion invalidates affected seams after repeated cached reads")
+    func lateSeams() {
+        let assembler = TranscriptAssembler()
+        let chunks = [
+            chunk("start red blue", startMs: 0, endMs: 1_500),
+            chunk("red blue green gold", startMs: 1_000, endMs: 2_500),
+            chunk("green gold finish", startMs: 2_000, endMs: 3_000)
+        ]
+        assembler.add(chunks[2])
+        assembler.add(chunks[0])
+        #expect(assembler.currentJoinedText == "start red blue green gold finish")
+        #expect(assembler.currentWordCount == 6)
+        assembler.add(chunks[1])
+        #expect(assembler.currentJoinedText == "start red blue green gold finish")
+        #expect(assembler.currentWordCount == 6)
+        #expect(assembler.currentEndMs == 3_000)
+        let result = assembler.finalize(startedAt: Date(), endedAt: Date(), audioPath: "fixture")
+        #expect(result.chunks == TranscriptAssembler.stitchAdjacent(chunks))
+        #expect(result.chunks.map(\.text) == ["start red blue", "green gold", "finish"])
+    }
+
     @Test func stitchingAndRebasingPreserveExplicitWordAttribution() throws {
         let attribution = try WordSpeakerAttribution(speakerIndex: 4)
         let first = chunk("hello again today", startMs: 0, endMs: 2000)

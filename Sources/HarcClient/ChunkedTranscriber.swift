@@ -1,10 +1,18 @@
 import Foundation
+import os
 import AVFoundation
 import HarcCore
 
 /// Protocol boundary for testing — any client that can transcribe a WAV path.
 public protocol TranscribingClient: Sendable {
     func transcribe(audioPath: String, diarize: Bool, vad: Bool) async throws -> TranscribeResult
+    func transcribePreview(audioPath: String, diarize: Bool, vad: Bool) async throws -> TranscribeResult
+}
+
+public extension TranscribingClient {
+    func transcribePreview(audioPath: String, diarize: Bool, vad: Bool) async throws -> TranscribeResult {
+        try await transcribe(audioPath: audioPath, diarize: diarize, vad: vad)
+    }
 }
 
 /// Protocol boundary for testing — any client that can run a full-WAV
@@ -48,6 +56,14 @@ public struct FailedChunkRange: Sendable, Equatable {
     public let startMs: Int
     public let endMs: Int
     public let reason: String
+    let reasonCode: String
+
+    init(startMs: Int, endMs: Int, reason: String, reasonCode: String = "stt.chunk_failed") {
+        self.startMs = startMs
+        self.endMs = endMs
+        self.reason = reason
+        self.reasonCode = reasonCode
+    }
 
     /// The marker inserted into the transcript where the audio should be —
     /// a hole the user can see beats a silence the user discovers in a
@@ -81,12 +97,13 @@ public actor ChunkedTranscriber {
     /// in both; the assembler stitches the duplicate away. See issue #102.
     private let chunkOverlapSeconds: Double
 
-    nonisolated(unsafe) private let assembler = TranscriptAssembler()
+    private let assembler = TranscriptAssembler()
     private var chunker: WAVChunker?
     private var audioURL: URL?
     private var pumpTask: Task<Void, Never>?
     private var previewTask: Task<Void, Never>?
-    private var previewInFlight = false
+    private var pollDelay: Task<Void, Never>?
+    private var finalizing = false
     private var lastComposedPreview: String?
     private var stopped = false
 
@@ -153,12 +170,14 @@ public actor ChunkedTranscriber {
         self.livePreviewIntervalSeconds = livePreviewIntervalSeconds
         self.livePreviewWindowSeconds = livePreviewWindowSeconds
         self.chunkOverlapSeconds = chunkOverlapSeconds
-        let (stream, cont) = AsyncStream<TranscriptUpdate>.makeStream()
+        let (stream, cont) = AsyncStream<TranscriptUpdate>.makeStream(bufferingPolicy: .bufferingNewest(1))
         self.updates = stream
         self.updatesContinuation = cont
     }
 
     public func start(audioURL: URL) {
+        // The assembler, update stream and stopped flag belong to one recording.
+        guard self.audioURL == nil, !stopped else { return }
         self.audioURL = audioURL
         self.chunker = WAVChunker(
             audioURL: audioURL,
@@ -166,15 +185,18 @@ public actor ChunkedTranscriber {
             overlapSeconds: chunkOverlapSeconds
         )
         self.pumpTask = Task.detached { [self] in await self.pump() }
-        if livePreviewIntervalSeconds > 0 {
-            self.previewTask = Task.detached { [self] in await self.previewPump() }
+        if livePreviewIntervalSeconds > 0, livePreviewWindowSeconds >= 1 {
+            startPreviews(audioURL: audioURL)
         }
     }
 
     public func stopPolling() {
         stopped = true
-        pumpTask?.cancel()
+        // Interrupt only the poll delay. A decoder already holding a real
+        // chunk must finish or transfer ownership to the retry queue.
+        pollDelay?.cancel()
         previewTask?.cancel()
+        previewTask = nil
     }
 
     public func useFinalizedAudio(at url: URL) {
@@ -182,25 +204,80 @@ public actor ChunkedTranscriber {
         chunker?.useFinalizedAudio(at: url)
     }
 
+    // The injected directory allows tests to exercise actual temporary
+    // write failures without changing permissions on the shared temp root.
+    private var finalSliceDirectory: @Sendable (Int) -> URL = { _ in FileManager.default.temporaryDirectory }
+
+    func setFinalSliceDirectory(_ directory: @escaping @Sendable (Int) -> URL) {
+        finalSliceDirectory = directory
+    }
+
+    /// Retry file work at the same cursor. Unlike decoder failures, these
+    /// failures have no owned temporary WAV in the speech retry queue.
+    private func retrySliceIO<T>(_ operation: (Int) throws -> T) async throws -> T {
+        for attempt in 0..<2 {
+            do { return try operation(attempt) }
+            catch { try await Task.sleep(for: .milliseconds(50 << attempt)) }
+        }
+        return try operation(2)
+    }
+
+    private func finishSlices() async throws {
+        guard let chunker else { throw ClientError.chunkerFailed("Missing recording source") }
+        let source: WAVChunker.FinalSource
+        do {
+            source = try await retrySliceIO { _ in try chunker.openFinalSource() }
+        } catch {
+            // An inaccessible or invalid final header is not evidence of
+            // elapsed audio. Leave the master to audio-first recovery.
+            throw ClientError.chunkerFailed("Cannot verify the saved recording length")
+        }
+        defer { try? source.file.close() }
+        var cursor = source.firstFrame
+        while cursor < source.endFrame {
+            let start = cursor
+            let slice: (chunk: WAVChunker.Chunk, nextFrame: Int64)
+            do {
+                try Task.checkCancellation()
+                slice = try await retrySliceIO { attempt in
+                    try chunker.finalSlice(source, from: start, outputDirectory: finalSliceDirectory(attempt))
+                }
+            } catch {
+                // A storage failure or cancellation leaves the entire unprocessed
+                // remainder visible, including the last fractional millisecond.
+                failedRanges.append(.init(
+                    startMs: Int(start / 16), endMs: Int((source.endFrame + 15) / 16),
+                    reason: "Could not prepare a slice from the saved recording", reasonCode: "stt.slice_failed"
+                ))
+                return
+            }
+            // processChunk owns every speech failure, including its retries.
+            try? await processChunk(slice.chunk)
+            cursor = slice.nextFrame
+        }
+    }
+
     /// Stops polling, processes any remaining tail chunk, runs the full-WAV
     /// diarize pass, and returns the assembled transcript + embeddings.
     public func finalize(startedAt: Date, endedAt: Date) async throws -> ChunkedTranscriberFinalize {
+        guard !finalizing else { throw ClientError.chunkerFailed("Already finalizing") }
+        let trace = OSSignposter(subsystem: "com.harc.Harc", category: "Recording")
+        let interval = trace.beginInterval("Finalize transcript", id: trace.makeSignpostID())
+        defer { trace.endInterval("Finalize transcript", interval) }
+        finalizing = true
         stopPolling()
         _ = await pumpTask?.value
-        _ = await previewTask?.value
         pumpTask = nil
-        previewTask = nil
 
-        if let chunker {
-            do {
-                if let tail = try await chunker.flush() {
-                    try await processChunk(tail)
-                }
-            } catch {
-                FileHandle.standardError.write(Data(
-                    "harc-client: tail chunk failed: \(error.localizedDescription)\n".utf8
-                ))
-            }
+        do {
+            try await finishSlices()
+        } catch {
+            // We cannot publish a transcript at all. Release only owned
+            // scratch files and unblock update consumers on this exit too.
+            for retry in retryQueue { try? FileManager.default.removeItem(at: retry.chunk.audioURL) }
+            retryQueue.removeAll()
+            updatesContinuation.finish()
+            throw error
         }
 
         // Drain chunks still waiting on the model (first-run download):
@@ -208,7 +285,7 @@ public actor ChunkedTranscriber {
         // back complete. Reliability over stop-latency — the retries only
         // spin while the daemon reports model_not_loaded.
         let drainDeadline = Date().addingTimeInterval(Self.finalizeRetryBudgetSeconds)
-        while !retryQueue.isEmpty, Date() < drainDeadline {
+        while !Task.isCancelled, !retryQueue.isEmpty, Date() < drainDeadline {
             let wait = max(0, retryQueue.map(\.nextAttemptAt).min()!.timeIntervalSinceNow)
             if wait > 0 {
                 try? await Task.sleep(nanoseconds: UInt64(min(wait, 5) * 1_000_000_000))
@@ -221,7 +298,7 @@ public actor ChunkedTranscriber {
             ))
             failedRanges.append(FailedChunkRange(
                 startMs: abandoned.chunk.startMs,
-                endMs: abandoned.chunk.endMs,
+                endMs: abandoned.chunk.coverageEndMs,
                 reason: abandoned.lastError
             ))
             try? FileManager.default.removeItem(at: abandoned.chunk.audioURL)
@@ -254,7 +331,7 @@ public actor ChunkedTranscriber {
                 TranscriptCoverageIssue(
                     startMs: $0.startMs,
                     endMs: $0.endMs,
-                    reasonCode: "stt.chunk_failed"
+                    reasonCode: $0.reasonCode
                 )
             }
         )
@@ -265,7 +342,9 @@ public actor ChunkedTranscriber {
         var diarizationError: String?
         if let diarizer, let url = audioURL {
             do {
+                trace.emitEvent("Begin speaker analysis")
                 let result = try await diarizer.diarize(audioPath: url.path)
+                trace.emitEvent("Speaker analysis returned")
                 assembled.speakers = result.segments
                 assembled.overlapRanges = result.overlapRanges
                 speakerEmbeddings = result.speakers
@@ -291,54 +370,45 @@ public actor ChunkedTranscriber {
         )
     }
 
-    /// Live-preview pass: every few seconds, transcribe a rolling window of
-    /// the most recent audio and splice its tail onto the committed text, so
-    /// the live pane trails the meeting by seconds instead of a chunk. The
-    /// preview never touches the assembler — the durable transcript is built
-    /// only from full chunks, and a failed preview pass is simply skipped.
-    private func previewPump() async {
-        while !Task.isCancelled, !stopped {
-            try? await Task.sleep(nanoseconds: UInt64(livePreviewIntervalSeconds * 1_000_000_000))
-            guard !Task.isCancelled, !stopped else { return }
-            await emitPreview()
+    /// One replaceable preview at a time. It owns its reader and scratch
+    /// file independently of the consuming cursor. A slow or cancellation-
+    /// ignoring client can retain only this one preview, never the recording
+    /// owner, and cannot delay finalization or publish after Stop.
+    private func startPreviews(audioURL: URL) {
+        let reader = WAVChunker(audioURL: audioURL)
+        let interval = Duration.seconds(livePreviewIntervalSeconds)
+        let windowSeconds = livePreviewWindowSeconds
+        previewTask = Task.detached(priority: .utility) { [weak self, client] in
+            var lastPreviewEnd = 0
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: interval) } catch { return }
+                guard let boundary = await self?.previewBoundary else { return }
+                guard let window = try? await reader.previewWindow(
+                    fromMs: boundary, maxSeconds: windowSeconds, newerThanMs: lastPreviewEnd
+                ) else { continue }
+                defer { try? FileManager.default.removeItem(at: window.audioURL) }
+                guard !Task.isCancelled, await self?.previewBoundary == boundary else { continue }
+                guard let result = try? await client.transcribePreview(
+                    audioPath: window.audioURL.path, diarize: false, vad: false
+                ) else { continue }
+                lastPreviewEnd = window.endMs
+                await self?.publishPreview(result.text, at: boundary)
+            }
         }
     }
 
-    private func emitPreview() async {
-        guard let chunker, !previewInFlight else { return }
-        previewInFlight = true
-        defer { previewInFlight = false }
+    private var previewBoundary: Int? {
+        stopped ? nil : assembler.currentEndMs
+    }
 
-        // Anchor the window at the committed boundary so the preview text is
-        // entirely new — no timestamp trimming, which would have to reason
-        // about sub-word tokens and would garble words at the cut. The cap
-        // only matters when chunk retries let the uncommitted span grow past
-        // two chunks; previews then cover the most recent stretch and the
-        // retry machinery owns the rest.
-        let committedEndMs = assembler.currentEndMs
-        guard let window = try? await chunker.previewWindow(
-            fromMs: committedEndMs, maxSeconds: chunkDurationSeconds * 2
-        ) else { return }
-        defer { try? FileManager.default.removeItem(at: window.audioURL) }
-
-        // No VAD on preview passes: a minute of audio costs well under a
-        // second on the ANE either way, and far-field VAD shredding would
-        // make the pane lie.
-        guard let result = try? await client.transcribe(
-            audioPath: window.audioURL.path, diarize: false, vad: false
-        ) else { return }
-
-        // If a chunk committed while the transcribe ran, this window's text
-        // now overlaps committed text — skip; the next tick re-covers.
-        guard assembler.currentEndMs == committedEndMs else { return }
-
-        guard let composed = Self.composeLivePreview(
-            committedText: assembler.currentJoinedText,
-            previewText: result.text
-        ), composed != lastComposedPreview else { return }
+    private func publishPreview(_ text: String, at boundary: Int) {
+        guard !Task.isCancelled, previewBoundary == boundary,
+              let composed = Self.composeLivePreview(
+                  committedText: assembler.currentJoinedText, previewText: text
+              ), composed != lastComposedPreview else { return }
         lastComposedPreview = composed
         updatesContinuation.yield(TranscriptUpdate(
-            chunkIndex: composed.split(separator: " ").count,
+            chunkIndex: assembler.currentWordCount + text.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: " ").count,
             joinedTextSoFar: composed
         ))
     }
@@ -356,19 +426,30 @@ public actor ChunkedTranscriber {
         guard let chunker else { return }
         while !Task.isCancelled, !stopped {
             await processDueRetries()
+            guard !stopped else { return }
             do {
                 if let chunk = try await chunker.nextChunk() {
                     try await processChunk(chunk)
                 } else {
-                    try? await Task.sleep(nanoseconds: UInt64(pollIntervalSeconds * 1_000_000_000))
+                    await waitForNextPoll()
                 }
             } catch {
                 FileHandle.standardError.write(Data(
                     "harc-client: chunk transcription failed: \(error.localizedDescription)\n".utf8
                 ))
-                try? await Task.sleep(nanoseconds: UInt64(pollIntervalSeconds * 1_000_000_000))
+                await waitForNextPoll()
             }
         }
+    }
+
+    private func waitForNextPoll() async {
+        guard !stopped else { return }
+        let delay = Task { [pollIntervalSeconds] in
+            do { try await Task.sleep(for: .seconds(pollIntervalSeconds)) } catch { return }
+        }
+        pollDelay = delay
+        await delay.value
+        pollDelay = nil
     }
 
     /// Re-attempt queued `model_not_loaded` chunks whose backoff elapsed.
@@ -458,7 +539,7 @@ public actor ChunkedTranscriber {
                 // of a silent absence. The master WAV still has the audio.
                 failedRanges.append(FailedChunkRange(
                     startMs: chunk.startMs,
-                    endMs: chunk.endMs,
+                    endMs: chunk.coverageEndMs,
                     reason: error.localizedDescription
                 ))
                 try? FileManager.default.removeItem(at: chunk.audioURL)
@@ -477,7 +558,10 @@ public actor ChunkedTranscriber {
         // true silence stays below the energy floor and is never retried.
         let vadChars = result.text.trimmingCharacters(in: .whitespacesAndNewlines).count
         let chunkMinutes = max(0.25, Double(chunk.endMs - chunk.startMs) / 60_000.0)
-        if vadEnabled,
+        // Older daemons omit vadApplied. Apple always transcribes the
+        // original file. Retain the legacy safety retry for other engines.
+        let usedVAD = result.vadApplied ?? (result.sttModelID != HarcVersion.sttModelID(engine: nil))
+        if vadEnabled, usedVAD,
            Double(vadChars) < Self.suspiciouslySparseCharsPerMinute * chunkMinutes,
            Self.hasAudibleEnergy(chunk.audioURL) {
             FileHandle.standardError.write(Data(
@@ -501,9 +585,9 @@ public actor ChunkedTranscriber {
             processingMs: result.processingMs
         )
         assembler.add(cr)
-        let index = assembler.currentJoinedText.isEmpty ? 0 : (assembler.currentJoinedText.split(separator: " ").count)
+        lastComposedPreview = nil
         updatesContinuation.yield(TranscriptUpdate(
-            chunkIndex: index,
+            chunkIndex: assembler.currentWordCount,
             joinedTextSoFar: assembler.currentJoinedText
         ))
     }

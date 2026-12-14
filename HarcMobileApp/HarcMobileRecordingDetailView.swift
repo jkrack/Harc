@@ -1070,7 +1070,9 @@ struct HarcMobileRecordingDetailView: View {
   private func loadDetail() async {
     detailRequestGeneration += 1
     let generation = detailRequestGeneration
-    model.transferCoordinator?.refreshLocalRecordings()
+    if case .origin(let origin) = reference {
+      model.transferCoordinator?.refreshLocalRecording(origin)
+    }
     model.libraryCoordinator?.refresh()
     guard let coordinator = model.libraryCoordinator, let summary = resolved.host else { return }
     do {

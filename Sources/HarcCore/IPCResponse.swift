@@ -73,6 +73,8 @@ public struct TranscribeResult: Codable, Equatable, Sendable {
     public var overlapRanges: [SpeechOverlapRange]?
     public var processingMs: Int
     public var sttModelID: String?
+    /// Actual gate use. A nil value is an older daemon with no such evidence.
+    public var vadApplied: Bool?
 
     public init(
         text: String,
@@ -80,7 +82,8 @@ public struct TranscribeResult: Codable, Equatable, Sendable {
         speakers: [SpeakerSegment],
         speakerEmbeddings: [SpeakerEmbeddingRow] = [],
         processingMs: Int,
-        sttModelID: String? = nil
+        sttModelID: String? = nil,
+        vadApplied: Bool? = nil
     ) {
         self.text = text
         self.words = words
@@ -89,10 +92,11 @@ public struct TranscribeResult: Codable, Equatable, Sendable {
         self.overlapRanges = nil
         self.processingMs = processingMs
         self.sttModelID = sttModelID
+        self.vadApplied = vadApplied
     }
 
     private enum CodingKeys: String, CodingKey {
-        case text, words, speakers, speakerEmbeddings, processingMs, overlapRanges, sttModelID
+        case text, words, speakers, speakerEmbeddings, processingMs, overlapRanges, sttModelID, vadApplied
     }
 
     public init(from decoder: Decoder) throws {
@@ -106,6 +110,7 @@ public struct TranscribeResult: Codable, Equatable, Sendable {
         ) ?? []
         overlapRanges = try container.decodeIfPresent([SpeechOverlapRange].self, forKey: .overlapRanges)
         sttModelID = try container.decodeIfPresent(String.self, forKey: .sttModelID)
+        vadApplied = try container.decodeIfPresent(Bool.self, forKey: .vadApplied)
         processingMs = try container.decode(Int.self, forKey: .processingMs)
     }
 }

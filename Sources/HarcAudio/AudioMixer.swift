@@ -130,10 +130,13 @@ public final class AudioMixer {
         // 48 kHz mic buffer (~0.9 s per hour), and since the mic cursor drives
         // the WAV timeline, the loss showed up as progressive mic/system-audio
         // desync and word-timestamp drift against the waveform player.
-        let exactOutput = Double(inputFrames) * AudioMixer.targetSampleRate
-            / buffer.format.sampleRate + frameCarry
-        let expectedOutput = AVAudioFrameCount(exactOutput)
-        frameCarry = exactOutput - Double(expectedOutput)
+        // Carry the numerator remainder. This stays exact for integral
+        // device rates and UInt32 buffer lengths. Carrying rounded thirds
+        // after division made 3 × 4,096 frames at 48 kHz produce 4,095
+        // samples, leaving the last one stranded when capture stopped.
+        let scaledFrames = Double(inputFrames) * AudioMixer.targetSampleRate + frameCarry
+        let expectedOutput = AVAudioFrameCount(scaledFrames / buffer.format.sampleRate)
+        frameCarry = scaledFrames - Double(expectedOutput) * buffer.format.sampleRate
         let capacity = expectedOutput + AVAudioFrameCount(extraInput) + 4
 
         guard let out = AVAudioPCMBuffer(pcmFormat: AudioMixer.targetFormat, frameCapacity: capacity) else {

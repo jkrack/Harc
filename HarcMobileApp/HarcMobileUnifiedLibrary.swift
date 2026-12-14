@@ -152,3 +152,40 @@ enum HarcMobileLibraryAttention: Equatable {
         return false
     }
 }
+
+/// Share one immutable projection across the list, timeline and day picker.
+/// Keys are cheap to compare without walking the recording arrays on the UI actor.
+actor HarcMobileLibraryProjector {
+    struct Revision: Equatable, Sendable {
+        let local: UUID?
+        let host: UUID?
+        let calendar: Calendar
+        let day: Date
+
+        init(local: UUID?, host: UUID?, calendar: Calendar, now: Date) {
+            self.local = local
+            self.host = host
+            self.calendar = calendar
+            self.day = calendar.startOfDay(for: now)
+        }
+    }
+
+    private var cached: (Revision, [HarcMobileUnifiedLibraryGroup])?
+    private(set) var projectionCount = 0
+
+    func groups(
+        for revision: Revision,
+        local: [HarcMobileLocalRecording],
+        host: [LibraryRecordingSummary]
+    ) throws -> [HarcMobileUnifiedLibraryGroup] {
+        try Task.checkCancellation()
+        if let cached, cached.0 == revision { return cached.1 }
+        let groups = HarcMobileUnifiedLibrary.groups(
+            local: local, host: host, now: revision.day, calendar: revision.calendar
+        )
+        try Task.checkCancellation()
+        projectionCount += 1
+        cached = (revision, groups)
+        return groups
+    }
+}

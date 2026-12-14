@@ -87,18 +87,11 @@ public enum PromptTranscriptAdapter {
             }
         }
 
+        let index = PromptIntervalIndex(speakers: speakers, overlaps: overlaps)
         for word in displayWords {
             emitNotices(through: word.startMs)
-            let isOverlap = overlaps.contains {
-                word.startMs < $0.endMs && max(word.startMs, word.endMs) > $0.startMs
-                    || word.startMs == word.endMs && $0.startMs <= word.startMs && word.startMs < $0.endMs
-            }
-            let assigned: Int?
-            if isOverlap {
-                assigned = nil
-            } else {
-                assigned = word.resolvedSpeakerIndex(in: speakers)
-            }
+            let isOverlap = index.overlaps(word)
+            let assigned = isOverlap ? nil : index.speaker(for: word)
 
             if assigned != currentSpeaker || isOverlap != currentOverlap {
                 flush()
@@ -126,9 +119,65 @@ public enum PromptTranscriptAdapter {
         return PromptTranscript(utterances: utterances)
     }
 
-    private static func distance(_ point: Int, from seg: SpeakerSegment) -> Int {
-        if point < seg.startMs { return seg.startMs - point }
-        if point >= seg.endMs  { return point - seg.endMs + 1 }
-        return 0
+}
+
+/// The prefix maximum keeps nested intervals searchable. For simultaneous
+/// speakers the earliest original row wins, even for unsorted legacy input.
+struct PromptIntervalIndex {
+    private struct Interval {
+        let start: Int
+        let end: Int
+        let ordinal: Int
+        var maximumEnd: Int = .min
+
+        static func sorted(_ values: [Interval]) -> [Interval] {
+            var sorted = values.sorted { $0.start < $1.start }
+            var maximum = Int.min
+            for i in sorted.indices {
+                maximum = max(maximum, sorted[i].end)
+                sorted[i].maximumEnd = maximum
+            }
+            return sorted
+        }
+
+        static func lastStart(in rows: [Interval], before end: Int, inclusive: Bool) -> Int {
+            var l = 0, r = rows.count
+            while l < r {
+                let mid = l + (r - l) / 2
+                if rows[mid].start < end || (inclusive && rows[mid].start == end) { l = mid + 1 }
+                else { r = mid }
+            }
+            return l - 1
+        }
+    }
+
+    private let turns: [Interval]
+    private let ranges: [Interval]
+    private let speakers: [SpeakerSegment]
+
+    init(speakers: [SpeakerSegment], overlaps: [SpeechOverlapRange]) {
+        self.speakers = speakers
+        turns = Interval.sorted(speakers.enumerated().map {
+            Interval(start: $1.startMs, end: $1.endMs, ordinal: $0)
+        })
+        ranges = Interval.sorted(overlaps.map { Interval(start: $0.startMs, end: $0.endMs, ordinal: 0) })
+    }
+
+    func overlaps(_ word: Word) -> Bool {
+        let i = Interval.lastStart(in: ranges, before: max(word.startMs, word.endMs),
+            inclusive: word.startMs == word.endMs)
+        return i >= 0 && ranges[i].maximumEnd > word.startMs
+    }
+
+    func speaker(for word: Word) -> Int? {
+        if let explicit = word.speakerAttribution { return explicit.speakerIndex }
+        let midpoint = (word.startMs + word.endMs) / 2
+        var i = Interval.lastStart(in: turns, before: midpoint, inclusive: true)
+        var first = speakers.count
+        while i >= 0, turns[i].maximumEnd > midpoint {
+            if turns[i].end > midpoint { first = min(first, turns[i].ordinal) }
+            i -= 1
+        }
+        return first == speakers.count ? nil : speakers[first].speaker
     }
 }

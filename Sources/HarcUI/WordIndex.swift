@@ -69,8 +69,10 @@ public struct WordIndex: Sendable, Equatable {
         guard offset >= 0, offset < ns.length else { return nil }
         if let exact = wordAt(charOffset: offset) { return exact }
         let paragraph = ns.paragraphRange(for: NSRange(location: offset, length: 0))
-        let timed = entries.filter { NSLocationInRange($0.range.location, paragraph) }
-        guard let first = timed.first else { return nil }
+        let firstIndex = firstEntry(startingAtOrAfter: paragraph.location)
+        guard firstIndex < entries.count,
+              NSLocationInRange(entries[firstIndex].range.location, paragraph) else { return nil }
+        let first = entries[firstIndex]
         let prefix = ns.substring(with: NSRange(location: paragraph.location,
                                                 length: first.range.location - paragraph.location)) as NSString
         let colon = prefix.range(of: ":")
@@ -81,7 +83,22 @@ public struct WordIndex: Sendable, Equatable {
         // Do not invent timing for unmatched transcript annotations or text.
         let character = ns.substring(with: NSRange(location: offset, length: 1))
         guard character.rangeOfCharacter(from: .whitespacesAndNewlines) != nil else { return nil }
-        return timed.first(where: { $0.range.location >= offset }) ?? timed.last
+        let next = firstEntry(startingAtOrAfter: offset)
+        if next < entries.count, NSLocationInRange(entries[next].range.location, paragraph) {
+            return entries[next]
+        }
+        return entries[next - 1]
+    }
+
+    private func firstEntry(startingAtOrAfter offset: Int) -> Int {
+        var low = 0
+        var high = entries.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if entries[mid].range.location < offset { low = mid + 1 }
+            else { high = mid }
+        }
+        return low
     }
 
     /// Returns the entry whose word `[startMs, endMs)` contains `timeMs`.

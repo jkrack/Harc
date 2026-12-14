@@ -175,13 +175,13 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
 
     private let identity: InstallationSigningIdentity
     private let store: HarcTransferStore
-    private let libraryCache: HarcLibraryCache
     private let locations: HarcMobileCaptureLocations
     private let clientRoot: URL
     private let routeURL: URL
     private let retryURL: URL
     private let contactURL: URL
     private let diagnosticLog: HarcDiagnosticLogStore
+    private let artifactWorker: ArtifactWorker
     private let inventoryReader: InventoryReader
     private(set) var inventoryTask: Task<Void, Never>?
     enum InventoryTrigger: String, Sendable {
@@ -218,7 +218,6 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
     ) throws {
         self.identity = identity
         self.store = store
-        self.libraryCache = libraryCache
         self.clientRoot = clientRoot
         locations = try HarcMobileCaptureLocations(
             applicationSupportRoot: clientRoot
@@ -227,6 +226,8 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
         retryURL = clientRoot.appendingPathComponent("host-retry.json")
         contactURL = clientRoot.appendingPathComponent("host-contact.json")
         self.diagnosticLog = diagnosticLog
+        artifactWorker = ArtifactWorker(identity: identity, store: store,
+            libraryCache: libraryCache, clientRoot: clientRoot)
         let readerStore = inventoryStore ?? store
         inventoryReader = InventoryReader(
             store: readerStore, root: clientRoot, deviceID: identity.deviceID,
@@ -729,16 +730,22 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
     /// after the local audio has gone. This never authorizes encoding absent audio.
     nonisolated static func hasVerifiedHostCopy(_ outbox: StoredRecordingOutbox,
         store: HarcTransferStore, expectedTrust: AdoptedTrustTuple?) throws -> Bool {
+        try verifiedHostCopy(outbox, store: store, expectedTrust: expectedTrust) != nil
+    }
+
+    private nonisolated static func verifiedHostCopy(_ outbox: StoredRecordingOutbox,
+        store: HarcTransferStore, expectedTrust: AdoptedTrustTuple?) throws -> StoredVerifiedRecordingReceipt? {
         let capture = outbox.finalizedCapture.capture
         guard let expectedTrust, outbox.stateMachine.state == .committed,
               outbox.integrityBlock == nil, outbox.finalizedCapture.masterFileState != .integrityMismatch,
-              let receipt = try store.verifiedRecordingReceipt(for: capture.originRecordingID) else { return false }
-        return receipt.hostTrust.libraryID == expectedTrust.libraryID
+              let receipt = try store.verifiedRecordingReceipt(for: capture.originRecordingID) else { return nil }
+        guard receipt.hostTrust.libraryID == expectedTrust.libraryID
             && receipt.hostTrust.hostAuthorityID == expectedTrust.hostAuthorityID
             && receipt.originRecordingID == capture.originRecordingID
             && receipt.producingDeviceID == capture.producingDeviceID
             && receipt.canonicalPCMSHA256 == capture.canonicalPCMSHA256
-            && receipt.totalCanonicalFrames == capture.totalCanonicalFrames
+            && receipt.totalCanonicalFrames == capture.totalCanonicalFrames else { return nil }
+        return receipt
     }
 
     nonisolated static func hasPendingWork(
@@ -911,18 +918,16 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
         let connection = opened.connection
         do {
             if alreadyCommitted {
-                guard let receipt = try store.verifiedRecordingReceipt(
-                    for: master.originRecordingID
-                ) else {
-                    throw HarcDesktopClientTransferError.missingVerifiedReceipt
-                }
+                let committedID = try await artifactWorker.verifiedCanonicalID(
+                    origin: master.originRecordingID, adoption: opened.adoption
+                )
                 let artifactFailure = try await submitProcessingArtifactIfPresent(
                     origin: master.originRecordingID,
                     opened: opened
                 )
                 let speakerFailure = try await submitSpeakerObservationsIfPresent(
                     origin: master.originRecordingID,
-                    canonicalID: receipt.canonicalRecordingID,
+                    canonicalID: committedID,
                     opened: opened
                 )
                 try await connection.shutdownGracefully()
@@ -1163,308 +1168,445 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
         canonicalID: CanonicalRecordingID,
         opened: HarcDesktopOpenedHostConnection
     ) async throws -> String? {
-        do {
-            let sidecarURL = Self.captureSidecarURL(
-                origin: origin,
-                clientRoot: clientRoot
-            )
-            let sidecarData = try Data(contentsOf: sidecarURL, options: .mappedIfSafe)
-            let sidecarSHA256 = Data(SHA256.hash(data: sidecarData))
-            let sidecar = try JSONDecoder().decode(
-                HarcDesktopClientCaptureSidecar.self, from: sidecarData
-            )
-            guard sidecar.capture.originRecordingID == origin,
-                  sidecar.capture.producingDeviceID == identity.deviceID else {
-                throw HarcDesktopClientTransferError.invalidSpeakerEvidence
-            }
-            guard !sidecar.hasPendingLocalPublication else { return nil }
-            // Host-owned work needs no local embedding or retained edge command.
-            // Fetch through the authenticated session before preparing any sender batch.
-            var statusRequest = Harc_V1_GetProcessingStatusRequestV1()
-            statusRequest.protocol = opened.negotiated.protocolVersion.protobufV1()
-            statusRequest.originRecordingID = Harc_V1_OriginRecordingIDV1(origin)
-            let statusResponse = try await opened.connection.getProcessingStatus(statusRequest,
-                authorization: HarcProcessingAuthorization(openedSession: opened.session))
-            try Self.validateLibraryProtocol(statusResponse.hasProtocol, statusResponse.protocol)
-            guard statusResponse.hasStatus else {
-                throw HarcDesktopClientTransferError.malformedProcessingResponse
-            }
-            if let outcome = try statusResponse.status.validatedHostSpeakerOutcome(
-                canonicalID: canonicalID, originID: origin,
-                canonicalPCMHash: sidecar.capture.canonicalPCMSHA256,
-                producerDeviceID: DeviceID(opened.adoption.hostTrust.hostAuthorityID.rawBytes)) {
-                let now = Date()
-                let marker = HarcDesktopSpeakerObservationMarker(canonicalRecordingID: canonicalID,
-                    sourcePackRevision: nil, decisions: nil, acceptedAt: now,
-                    nextReviewAt: now.addingTimeInterval(6 * 60 * 60),
-                    hostBinding: HarcDesktopHostEvidenceBinding(adoption: opened.adoption),
-                    sidecarSHA256: sidecarSHA256, hostOutcome: outcome)
-                let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
-                let markerURL = Self.speakerObservationMarkerURL(origin: origin, clientRoot: clientRoot)
-                try HarcDesktopClientFiles.writeProtectedData(encoder.encode(marker), to: markerURL,
-                    replacingExistingRegularFile: true)
-                try DurableFileIO.synchronizeFileAndParent(at: markerURL)
-                return nil
-            }
-            let embeddings = sidecar.speakerEmbeddings ?? []
-            guard !embeddings.isEmpty else {
-                throw HarcDesktopClientTransferError.hostSpeakerOutcomePending
-            }
-            guard opened.adoption.grant.scopes.contains(
-                .speakerObservationWrite
-            ) else {
-                throw HarcDesktopClientTransferError.speakerScopeNotGranted
-            }
-
-            let authorization = try HarcLibraryAuthorization(
-                openedSession: opened.session
-            )
-            var pack: SpeakerRecognitionPack? = try libraryCache
-                .speakerRecognitionPack(
-                    libraryID: opened.adoption.hostTrust.libraryID
-                )
-            if opened.adoption.grant.scopes.contains(.speakerIdentityRead) {
-                var packRequest = Harc_V1_GetSpeakerRecognitionPackRequestV1()
-                packRequest.protocol = HarcProtocolVersion.v1.protobufV1()
-                if let pack {
-                    packRequest.afterRevision = pack.revision.rawValue
-                }
-                let response = try await opened.connection
-                    .getSpeakerRecognitionPack(
-                        packRequest,
-                        authorization: authorization
-                    )
-                try Self.validateLibraryProtocol(
-                    response.hasProtocol,
-                    response.protocol
-                )
-                guard response.unchanged != response.hasPack else {
-                    throw HarcDesktopClientTransferError
-                        .malformedSpeakerResponse
-                }
-                if response.hasPack {
-                    let refreshed = try response.pack.domainValue()
-                    try libraryCache.persistSpeakerRecognitionPack(
-                        refreshed,
-                        libraryID: opened.adoption.hostTrust.libraryID
-                    )
-                    pack = refreshed
-                }
-            }
-
-            let features = Set(opened.negotiated.selectedFeatureIDs)
-            let observations: [SpeakerEmbeddingObservation]
-            let requests: [Harc_V1_SubmitSpeakerObservationRequestV1]
-            let selectedArtifactSHA256: Data?
-            var durableBatch: (value: HarcDesktopBoundSpeakerBatch, url: URL)?
-            if features.contains(HarcSpeakerObservationRequestV1.boundFeatureID) {
-                // Read retained bytes without renewing their command lifetime:
-                // historical evidence remains usable only for the Host's selection.
-                let submissionURL = Self.processingSubmissionURL(origin: origin,
-                    grantID: opened.adoption.grant.grantID,
-                    grantEpoch: opened.adoption.grant.registryEpoch,
-                    sidecarSHA256: sidecarSHA256, clientRoot: clientRoot)
-                let submission = try JSONDecoder().decode(HarcDesktopProcessingSubmission.self,
-                    from: Data(contentsOf: submissionURL))
-                let proposed = try HarcDesktopProcessingArtifactBuilder.boundSpeakerObservations(
-                    submission: submission, sidecarData: sidecarData, origin: origin,
-                    canonicalID: canonicalID, producerPublicKey: identity.publicKey,
-                    hostTrust: AdoptedTrustTuple(libraryID: opened.adoption.hostTrust.libraryID,
-                        hostAuthorityID: opened.adoption.hostTrust.hostAuthorityID), pack: pack)
-                try HarcDesktopProcessingArtifactBuilder.validateSelectedArtifactStatus(statusResponse.status,
-                    submission: submission, origin: origin, canonicalID: canonicalID,
-                    canonicalPCMHash: sidecar.capture.canonicalPCMSHA256)
-                selectedArtifactSHA256 = statusResponse.status.selectedEdgeBundleSha256.value
-                let bundleDigest = statusResponse.status.selectedEdgeBundleSha256.value
-                    .map { String(format: "%02x", $0) }.joined()
-                let batchURL = submissionURL.appendingPathExtension("speakers-" + bundleDigest)
-                let batch = try HarcDesktopProcessingArtifactBuilder.durableSpeakerBatch(at: batchURL,
-                    proposed: proposed, host: HarcDesktopHostEvidenceBinding(adoption: opened.adoption),
-                    sidecarSHA256: sidecarSHA256)
-                durableBatch = (batch, batchURL)
-                let bound = batch.observations
-                observations = bound.map(\.observation)
-                requests = try bound.map { try HarcSpeakerObservationRequestV1.boundRequest($0,
-                    negotiatedFeatureIDs: features, protocolVersion: opened.negotiated.protocolVersion) }
-            } else {
-                selectedArtifactSHA256 = nil
-                observations = try Self.prepareSpeakerObservations(embeddings, origin: origin,
-                    canonicalID: canonicalID, pack: pack, sidecarSHA256: sidecarSHA256)
-                requests = observations.map { observation in
-                    var request = Harc_V1_SubmitSpeakerObservationRequestV1()
-                    request.protocol = HarcProtocolVersion.v1.protobufV1()
-                    request.observation = Harc_V1_SpeakerEmbeddingObservationV1(observation)
-                    return request
-                }
-            }
-            var decisions: [HarcDesktopSpeakerDecisionRecord] = []
-            for (observation, request) in zip(observations, requests) {
-                let response = try await opened.connection
-                    .submitSpeakerObservation(
-                        request,
-                        authorization: authorization
-                    )
-                try Self.validateLibraryProtocol(
-                    response.hasProtocol,
-                    response.protocol
-                )
-                guard response.hasDecision else {
-                    throw HarcDesktopClientTransferError
-                        .malformedSpeakerResponse
-                }
-                let decision = try response.decision.domainValue()
-                guard decision.operationID == observation.operationID,
-                      decision.recognitionPackRevision
-                        >= (observation.sourcePackRevision
-                            ?? decision.recognitionPackRevision) else {
-                    throw HarcDesktopClientTransferError
-                        .malformedSpeakerResponse
-                }
-                decisions.append(HarcDesktopSpeakerDecisionRecord(
-                    speakerIndex: Int(observation.speakerIndex),
-                    decision: decision
-                ))
-            }
-
-            let acceptedAt = Date()
-            if var batch = durableBatch {
-                batch.value.completedAt = acceptedAt
-                try batch.value.persist(to: batch.url)
-            }
-            let hasConcerns = decisions.contains {
-                $0.decision.disposition != .matched
-            }
-            let marker = HarcDesktopSpeakerObservationMarker(
-                canonicalRecordingID: canonicalID,
-                sourcePackRevision: observations.first?.sourcePackRevision ?? pack?.revision,
-                decisions: decisions,
-                acceptedAt: acceptedAt,
-                nextReviewAt: hasConcerns || selectedArtifactSHA256 != nil
-                    ? acceptedAt.addingTimeInterval(6 * 60 * 60)
-                    : nil,
-                hostBinding: HarcDesktopHostEvidenceBinding(
-                    adoption: opened.adoption
-                ),
-                sidecarSHA256: sidecarSHA256,
-                processingArtifactSHA256: selectedArtifactSHA256
-            )
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
-            try HarcDesktopClientFiles.writeProtectedData(
-                encoder.encode(marker),
-                to: Self.speakerObservationMarkerURL(
-                    origin: origin,
-                    clientRoot: clientRoot
-                ),
-                replacingExistingRegularFile: true
-            )
-            return nil
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            return error.localizedDescription
-        }
+        try await artifactWorker.submitSpeakerObservationsIfPresent(
+            origin: origin, canonicalID: canonicalID, opened: opened)
     }
 
     private func submitProcessingArtifactIfPresent(
         origin: OriginRecordingID,
         opened: HarcDesktopOpenedHostConnection
     ) async throws -> String? {
-        do {
-            // Speaker rechecks must not rotate a completed processing artifact.
-            guard Self.needsProcessingArtifact(origin: origin, clientRoot: clientRoot,
-                expectedTrust: AdoptedTrustTuple(libraryID: opened.adoption.hostTrust.libraryID,
-                    hostAuthorityID: opened.adoption.hostTrust.hostAuthorityID)) else { return nil }
-            guard let submission = try durableProcessingSubmission(
-                origin: origin,
-                adoption: opened.adoption
-            ) else { return nil }
-            let authorization = try HarcProcessingAuthorization(
-                openedSession: opened.session
-            )
-            let requests = HarcDesktopProcessingArtifactBuilder.requests(
-                for: submission
-            )
-            let response = try await opened.connection.submitOwnArtifact(
-                authorization: authorization,
-                requestProducer: { writer in
-                    for request in requests {
-                        try Task.checkCancellation()
-                        try await writer.write(request)
-                    }
-                }
-            )
-            guard response.hasProtocol,
-                  response.protocol.major == 1,
-                  response.protocol.minor
-                    == opened.negotiated.protocolVersion.minor,
-                  response.disposition
-                    != Harc_V1_ProcessingSubmissionDispositionV1
-                        .processingSubmissionDispositionUnspecified else {
-                throw HarcDesktopClientTransferError.malformedProcessingResponse
-            }
-            let marker = HarcDesktopProcessingMarker(
-                exactSignedMetadataSHA256: Data(
-                    SHA256.hash(data: submission.exactSignedMetadata)
-                ),
-                disposition: response.disposition.rawValue,
-                sidecarSHA256: submission.sidecarSHA256,
-                acceptedAt: Date(),
-                hostBinding: HarcDesktopHostEvidenceBinding(
-                    adoption: opened.adoption
-                ),
-                selectedEdgeBundleSHA256: response.hasStatus && response.status.hasSelectedEdgeBundleSha256
-                    ? response.status.selectedEdgeBundleSha256.value : nil
-            )
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
-            try HarcDesktopClientFiles.writeProtectedData(
-                encoder.encode(marker),
-                to: Self.processingMarkerURL(
-                    origin: origin,
-                    clientRoot: clientRoot
-                ),
-                replacingExistingRegularFile: true
-            )
-            return nil
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            return error.localizedDescription
-        }
+        try await artifactWorker.submitProcessingArtifactIfPresent(origin: origin, opened: opened)
     }
 
-    private func durableProcessingSubmission(
-        origin: OriginRecordingID,
-        adoption: ValidatedClientAdoptionEvidence
-    ) throws -> HarcDesktopProcessingSubmission? {
-        let sidecarData = try Data(contentsOf: Self.captureSidecarURL(origin: origin, clientRoot: clientRoot), options: .mappedIfSafe)
-        let sidecarSHA256 = Data(SHA256.hash(data: sidecarData))
-        let url = Self.processingSubmissionURL(
-            origin: origin,
-            grantID: adoption.grant.grantID,
-            grantEpoch: adoption.grant.registryEpoch,
-            sidecarSHA256: sidecarSHA256, clientRoot: clientRoot
-        )
-        if let persisted = try HarcDesktopProcessingArtifactBuilder.reusableSubmission(
-            at: url, sidecarSHA256: sidecarSHA256, producerPublicKey: identity.publicKey) {
-            return persisted
+    /// One serial owner for protected generations. Retain the origin lease
+    /// through network suspension, including shutdown and replacement races.
+    actor ArtifactWorker {
+        let identity: InstallationSigningIdentity
+        let store: HarcTransferStore
+        let libraryCache: HarcLibraryCache
+        let clientRoot: URL
+        private var active = Set<OriginRecordingID>()
+
+        init(identity: InstallationSigningIdentity, store: HarcTransferStore,
+             libraryCache: HarcLibraryCache, clientRoot: URL) {
+            self.identity = identity
+            self.store = store
+            self.libraryCache = libraryCache
+            self.clientRoot = clientRoot
         }
-        guard let submission = try HarcDesktopProcessingArtifactBuilder
-            .makeSubmission(
+
+        func verifiedCanonicalID(origin: OriginRecordingID,
+                                 adoption: ValidatedClientAdoptionEvidence) throws -> CanonicalRecordingID {
+            try Task.checkCancellation()
+            let expected = AdoptedTrustTuple(libraryID: adoption.hostTrust.libraryID,
+                                             hostAuthorityID: adoption.hostTrust.hostAuthorityID)
+            guard let outbox = try store.recordingOutbox(for: origin),
+                  let receipt = try HarcDesktopClientTransferCoordinator.verifiedHostCopy(
+                    outbox, store: store, expectedTrust: expected
+                  ) else {
+                throw HarcDesktopClientTransferError.missingVerifiedReceipt
+            }
+            return receipt.canonicalRecordingID
+        }
+
+        func authorize(_ adoption: ValidatedClientAdoptionEvidence,
+                       scope: ClientAuthorizationScope) throws -> UUID {
+            try Task.checkCancellation()
+            let current = try store.authorizingAdoption(for: AdoptedTrustTuple(
+                libraryID: adoption.hostTrust.libraryID, hostAuthorityID: adoption.hostTrust.hostAuthorityID),
+                requiredScope: scope)
+            guard current.grant.exactSignedBytes == adoption.grant.exactSignedBytes,
+                  current.grant.deviceID == identity.deviceID else {
+                throw HarcDesktopClientTransferError.invalidSpeakerEvidence
+            }
+            return current.adoptionID
+        }
+
+        private func processingSelection(_ origin: OriginRecordingID) throws -> Data? {
+            let url = HarcDesktopClientTransferCoordinator.processingMarkerURL(origin: origin, clientRoot: clientRoot)
+            do { return try Data(contentsOf: url) }
+            catch CocoaError.fileReadNoSuchFile { return nil }
+        }
+
+        func checkGeneration(_ generation: UUID, adoption: ValidatedClientAdoptionEvidence,
+            scope: ClientAuthorizationScope, origin: OriginRecordingID, digest: Data, selection: Data?) throws {
+            let url = HarcDesktopClientTransferCoordinator.captureSidecarURL(origin: origin, clientRoot: clientRoot)
+            guard try Data(SHA256.hash(data: Data(contentsOf: url))) == digest,
+                  try processingSelection(origin) == selection,
+                  try authorize(adoption, scope: scope) == generation else {
+                throw HarcDesktopClientTransferError.invalidSpeakerEvidence
+            }
+            try Task.checkCancellation()
+        }
+
+        func submitSpeakerObservationsIfPresent(
+            origin: OriginRecordingID,
+            canonicalID: CanonicalRecordingID,
+            opened: HarcDesktopOpenedHostConnection
+        ) async throws -> String? {
+            do {
+                // A retiring sender can still be inside an RPC. Defer this
+                // origin through normal backoff without cancelling the queue.
+                try Task.checkCancellation()
+                guard active.insert(origin).inserted else { return "Previous delivery is still finishing." }
+                defer { active.remove(origin) }
+                let generation = try authorize(opened.adoption, scope: .recordingReadOwn)
+                let selection = try processingSelection(origin)
+                let sidecarURL = HarcDesktopClientTransferCoordinator.captureSidecarURL(
+                    origin: origin,
+                    clientRoot: clientRoot
+                )
+                let sidecarData = try Data(contentsOf: sidecarURL)
+                let sidecarSHA256 = Data(SHA256.hash(data: sidecarData))
+                func validate(_ scope: ClientAuthorizationScope = .speakerObservationWrite) throws {
+                    try checkGeneration(generation, adoption: opened.adoption, scope: scope,
+                        origin: origin, digest: sidecarSHA256, selection: selection)
+                }
+                let sidecar = try JSONDecoder().decode(
+                    HarcDesktopClientCaptureSidecar.self, from: sidecarData
+                )
+                guard sidecar.capture.originRecordingID == origin,
+                      sidecar.capture.producingDeviceID == identity.deviceID else {
+                    throw HarcDesktopClientTransferError.invalidSpeakerEvidence
+                }
+                guard !sidecar.hasPendingLocalPublication else { return nil }
+                // Host-owned work needs no local embedding or retained edge command.
+                // Fetch through the authenticated session before preparing any sender batch.
+                var statusRequest = Harc_V1_GetProcessingStatusRequestV1()
+                statusRequest.protocol = opened.negotiated.protocolVersion.protobufV1()
+                statusRequest.originRecordingID = Harc_V1_OriginRecordingIDV1(origin)
+                try validate(.recordingReadOwn)
+                let statusResponse = try await opened.connection.getProcessingStatus(statusRequest,
+                    authorization: HarcProcessingAuthorization(openedSession: opened.session))
+                try HarcDesktopClientTransferCoordinator.validateLibraryProtocol(statusResponse.hasProtocol, statusResponse.protocol)
+                try validate(.recordingReadOwn)
+                guard statusResponse.hasStatus else {
+                    throw HarcDesktopClientTransferError.malformedProcessingResponse
+                }
+                if let outcome = try statusResponse.status.validatedHostSpeakerOutcome(
+                    canonicalID: canonicalID, originID: origin,
+                    canonicalPCMHash: sidecar.capture.canonicalPCMSHA256,
+                    producerDeviceID: DeviceID(opened.adoption.hostTrust.hostAuthorityID.rawBytes)) {
+                    let now = Date()
+                    let marker = HarcDesktopSpeakerObservationMarker(canonicalRecordingID: canonicalID,
+                        sourcePackRevision: nil, decisions: nil, acceptedAt: now,
+                        nextReviewAt: now.addingTimeInterval(6 * 60 * 60),
+                        hostBinding: HarcDesktopHostEvidenceBinding(adoption: opened.adoption),
+                        sidecarSHA256: sidecarSHA256, hostOutcome: outcome)
+                    let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+                    let markerURL = HarcDesktopClientTransferCoordinator.speakerObservationMarkerURL(origin: origin, clientRoot: clientRoot)
+                    try validate(.recordingReadOwn)
+                    try HarcDesktopClientFiles.writeProtectedData(encoder.encode(marker), to: markerURL,
+                        replacingExistingRegularFile: true)
+                    try DurableFileIO.synchronizeFileAndParent(at: markerURL)
+                    return nil
+                }
+                let embeddings = sidecar.speakerEmbeddings ?? []
+                guard !embeddings.isEmpty else {
+                    throw HarcDesktopClientTransferError.hostSpeakerOutcomePending
+                }
+                guard opened.adoption.grant.scopes.contains(
+                    .speakerObservationWrite
+                ) else {
+                    throw HarcDesktopClientTransferError.speakerScopeNotGranted
+                }
+
+                let authorization = try HarcLibraryAuthorization(
+                    openedSession: opened.session
+                )
+                var pack: SpeakerRecognitionPack? = try libraryCache
+                    .speakerRecognitionPack(
+                        libraryID: opened.adoption.hostTrust.libraryID
+                    )
+                if opened.adoption.grant.scopes.contains(.speakerIdentityRead) {
+                    var packRequest = Harc_V1_GetSpeakerRecognitionPackRequestV1()
+                    packRequest.protocol = HarcProtocolVersion.v1.protobufV1()
+                    if let pack {
+                        packRequest.afterRevision = pack.revision.rawValue
+                    }
+                    try validate(.speakerIdentityRead)
+                    let response = try await opened.connection
+                        .getSpeakerRecognitionPack(
+                            packRequest,
+                            authorization: authorization
+                        )
+                    try HarcDesktopClientTransferCoordinator.validateLibraryProtocol(
+                        response.hasProtocol,
+                        response.protocol
+                    )
+                    guard response.unchanged != response.hasPack else {
+                        throw HarcDesktopClientTransferError
+                            .malformedSpeakerResponse
+                    }
+                    if response.hasPack {
+                        let refreshed = try response.pack.domainValue()
+                        try validate(.speakerIdentityRead)
+                        try libraryCache.persistSpeakerRecognitionPack(
+                            refreshed,
+                            libraryID: opened.adoption.hostTrust.libraryID
+                        )
+                        pack = refreshed
+                    }
+                }
+
+                let features = Set(opened.negotiated.selectedFeatureIDs)
+                let observations: [SpeakerEmbeddingObservation]
+                let requests: [Harc_V1_SubmitSpeakerObservationRequestV1]
+                let selectedArtifactSHA256: Data?
+                var durableBatch: (value: HarcDesktopBoundSpeakerBatch, url: URL)?
+                if features.contains(HarcSpeakerObservationRequestV1.boundFeatureID) {
+                    // Read retained bytes without renewing their command lifetime:
+                    // historical evidence remains usable only for the Host's selection.
+                    let submissionURL = HarcDesktopClientTransferCoordinator.processingSubmissionURL(origin: origin,
+                        grantID: opened.adoption.grant.grantID,
+                        grantEpoch: opened.adoption.grant.registryEpoch,
+                        sidecarSHA256: sidecarSHA256, clientRoot: clientRoot)
+                    let submission = try JSONDecoder().decode(HarcDesktopProcessingSubmission.self,
+                        from: Data(contentsOf: submissionURL))
+                    let proposed = try HarcDesktopProcessingArtifactBuilder.boundSpeakerObservations(
+                        submission: submission, sidecarData: sidecarData, origin: origin,
+                        canonicalID: canonicalID, producerPublicKey: identity.publicKey,
+                        hostTrust: AdoptedTrustTuple(libraryID: opened.adoption.hostTrust.libraryID,
+                            hostAuthorityID: opened.adoption.hostTrust.hostAuthorityID), pack: pack)
+                    try HarcDesktopProcessingArtifactBuilder.validateSelectedArtifactStatus(statusResponse.status,
+                        submission: submission, origin: origin, canonicalID: canonicalID,
+                        canonicalPCMHash: sidecar.capture.canonicalPCMSHA256)
+                    selectedArtifactSHA256 = statusResponse.status.selectedEdgeBundleSha256.value
+                    let bundleDigest = statusResponse.status.selectedEdgeBundleSha256.value
+                        .map { String(format: "%02x", $0) }.joined()
+                    let batchURL = submissionURL.appendingPathExtension("speakers-" + bundleDigest)
+                    try validate()
+                    let batch = try HarcDesktopProcessingArtifactBuilder.durableSpeakerBatch(at: batchURL,
+                        proposed: proposed, host: HarcDesktopHostEvidenceBinding(adoption: opened.adoption),
+                        sidecarSHA256: sidecarSHA256)
+                    durableBatch = (batch, batchURL)
+                    let bound = batch.observations
+                    observations = bound.map(\.observation)
+                    requests = try bound.map { try HarcSpeakerObservationRequestV1.boundRequest($0,
+                        negotiatedFeatureIDs: features, protocolVersion: opened.negotiated.protocolVersion) }
+                } else {
+                    selectedArtifactSHA256 = nil
+                    observations = try HarcDesktopClientTransferCoordinator.prepareSpeakerObservations(embeddings, origin: origin,
+                        canonicalID: canonicalID, pack: pack, sidecarSHA256: sidecarSHA256)
+                    requests = observations.map { observation in
+                        var request = Harc_V1_SubmitSpeakerObservationRequestV1()
+                        request.protocol = HarcProtocolVersion.v1.protobufV1()
+                        request.observation = Harc_V1_SpeakerEmbeddingObservationV1(observation)
+                        return request
+                    }
+                }
+                var decisions: [HarcDesktopSpeakerDecisionRecord] = []
+                for (observation, request) in zip(observations, requests) {
+                    try validate()
+                    let response = try await opened.connection
+                        .submitSpeakerObservation(
+                            request,
+                            authorization: authorization
+                        )
+                    try HarcDesktopClientTransferCoordinator.validateLibraryProtocol(
+                        response.hasProtocol,
+                        response.protocol
+                    )
+                    guard response.hasDecision else {
+                        throw HarcDesktopClientTransferError
+                            .malformedSpeakerResponse
+                    }
+                    let decision = try response.decision.domainValue()
+                    guard decision.operationID == observation.operationID,
+                          decision.recognitionPackRevision
+                            >= (observation.sourcePackRevision
+                                ?? decision.recognitionPackRevision) else {
+                        throw HarcDesktopClientTransferError
+                            .malformedSpeakerResponse
+                    }
+                    decisions.append(HarcDesktopSpeakerDecisionRecord(
+                        speakerIndex: Int(observation.speakerIndex),
+                        decision: decision
+                    ))
+                }
+
+                try validate()
+                let acceptedAt = Date()
+                if var batch = durableBatch {
+                    batch.value.completedAt = acceptedAt
+                    try batch.value.persist(to: batch.url)
+                }
+                let hasConcerns = decisions.contains {
+                    $0.decision.disposition != .matched
+                }
+                let marker = HarcDesktopSpeakerObservationMarker(
+                    canonicalRecordingID: canonicalID,
+                    sourcePackRevision: observations.first?.sourcePackRevision ?? pack?.revision,
+                    decisions: decisions,
+                    acceptedAt: acceptedAt,
+                    nextReviewAt: hasConcerns || selectedArtifactSHA256 != nil
+                        ? acceptedAt.addingTimeInterval(6 * 60 * 60)
+                        : nil,
+                    hostBinding: HarcDesktopHostEvidenceBinding(
+                        adoption: opened.adoption
+                    ),
+                    sidecarSHA256: sidecarSHA256,
+                    processingArtifactSHA256: selectedArtifactSHA256
+                )
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.sortedKeys]
+                try validate()
+                try HarcDesktopClientFiles.writeProtectedData(
+                    encoder.encode(marker),
+                    to: HarcDesktopClientTransferCoordinator.speakerObservationMarkerURL(
+                        origin: origin,
+                        clientRoot: clientRoot
+                    ),
+                    replacingExistingRegularFile: true
+                )
+                return nil
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                return error.localizedDescription
+            }
+        }
+
+        func submitProcessingArtifactIfPresent(
+            origin: OriginRecordingID,
+            opened: HarcDesktopOpenedHostConnection
+        ) async throws -> String? {
+            do {
+                // A retiring sender can still be inside an RPC. Defer this
+                // origin through normal backoff without cancelling the queue.
+                try Task.checkCancellation()
+                guard active.insert(origin).inserted else { return "Previous delivery is still finishing." }
+                defer { active.remove(origin) }
+                // Speaker rechecks must not rotate a completed processing artifact.
+                guard HarcDesktopClientTransferCoordinator.needsProcessingArtifact(origin: origin, clientRoot: clientRoot,
+                    expectedTrust: AdoptedTrustTuple(libraryID: opened.adoption.hostTrust.libraryID,
+                        hostAuthorityID: opened.adoption.hostTrust.hostAuthorityID)) else { return nil }
+                let generation = try authorize(opened.adoption, scope: .processingSubmitOwn)
+                let selection = try processingSelection(origin)
+                guard let submission = try durableProcessingSubmission(
+                    origin: origin,
+                    adoption: opened.adoption
+                ) else { return nil }
+                let authorization = try HarcProcessingAuthorization(
+                    openedSession: opened.session
+                )
+                let requests = HarcDesktopProcessingArtifactBuilder.requests(
+                    for: submission
+                )
+                guard let digest = submission.sidecarSHA256 else {
+                    throw HarcDesktopClientTransferError.invalidDurableProcessingSubmission
+                }
+                try checkGeneration(generation, adoption: opened.adoption, scope: .processingSubmitOwn,
+                    origin: origin, digest: digest, selection: selection)
+                let response = try await opened.connection.submitOwnArtifact(
+                    authorization: authorization,
+                    requestProducer: { [self] writer in
+                        // A transport may suspend before calling or retrying
+                        // the producer. Revalidate the inputs on every entry.
+                        try await checkGeneration(generation, adoption: opened.adoption,
+                            scope: .processingSubmitOwn, origin: origin, digest: digest, selection: selection)
+                        for request in requests {
+                            guard try await authorize(opened.adoption, scope: .processingSubmitOwn) == generation else {
+                                throw HarcDesktopClientTransferError.invalidSpeakerEvidence
+                            }
+                            try Task.checkCancellation()
+                            try await writer.write(request)
+                        }
+                    }
+                )
+                guard response.hasProtocol,
+                      response.protocol.major == 1,
+                      response.protocol.minor
+                        == opened.negotiated.protocolVersion.minor,
+                      response.disposition
+                        != Harc_V1_ProcessingSubmissionDispositionV1
+                            .processingSubmissionDispositionUnspecified else {
+                    throw HarcDesktopClientTransferError.malformedProcessingResponse
+                }
+                let marker = HarcDesktopProcessingMarker(
+                    exactSignedMetadataSHA256: Data(
+                        SHA256.hash(data: submission.exactSignedMetadata)
+                    ),
+                    disposition: response.disposition.rawValue,
+                    sidecarSHA256: submission.sidecarSHA256,
+                    acceptedAt: Date(),
+                    hostBinding: HarcDesktopHostEvidenceBinding(
+                        adoption: opened.adoption
+                    ),
+                    selectedEdgeBundleSHA256: response.hasStatus && response.status.hasSelectedEdgeBundleSha256
+                        ? response.status.selectedEdgeBundleSha256.value : nil
+                )
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.sortedKeys]
+                try checkGeneration(generation, adoption: opened.adoption, scope: .processingSubmitOwn,
+                    origin: origin, digest: digest, selection: selection)
+                try HarcDesktopClientFiles.writeProtectedData(
+                    encoder.encode(marker),
+                    to: HarcDesktopClientTransferCoordinator.processingMarkerURL(
+                        origin: origin,
+                        clientRoot: clientRoot
+                    ),
+                    replacingExistingRegularFile: true
+                )
+                return nil
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                return error.localizedDescription
+            }
+        }
+
+        enum PreparationStage: Sendable { case read, build, synchronize }
+
+        func durableProcessingSubmission(
+            origin: OriginRecordingID,
+            adoption: ValidatedClientAdoptionEvidence,
+            beforeStage: @Sendable (PreparationStage) throws -> Void = { _ in }
+        ) throws -> HarcDesktopProcessingSubmission? {
+            let trace = OSSignposter(subsystem: "com.harc.Harc", category: "ClientInventory")
+            let interval = trace.beginInterval("Prepare processing artifact", id: trace.makeSignpostID())
+            defer { trace.endInterval("Prepare processing artifact", interval) }
+            try beforeStage(.read)
+            try Task.checkCancellation()
+            let sidecarData = try Data(contentsOf: HarcDesktopClientTransferCoordinator.captureSidecarURL(origin: origin, clientRoot: clientRoot))
+            // The generation may have changed since inventory. Gate both
+            // replay and a fresh signature on the bytes consumed below.
+            let sidecar = try JSONDecoder().decode(HarcDesktopClientCaptureSidecar.self, from: sidecarData)
+            guard sidecar.capture.originRecordingID == origin, sidecar.capture.producingDeviceID == identity.deviceID,
+                  !sidecar.hasPendingLocalPublication, sidecar.transcript != nil else { return nil }
+            let sidecarSHA256 = Data(SHA256.hash(data: sidecarData))
+            let url = HarcDesktopClientTransferCoordinator.processingSubmissionURL(
                 origin: origin,
-                clientRoot: clientRoot,
-                adoption: adoption,
-                identity: identity, sidecarData: sidecarData
-            ) else { return nil }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        try HarcDesktopClientFiles.writeProtectedData(
-            encoder.encode(submission),
-            to: url, replacingExistingRegularFile: true
-        )
-        try DurableFileIO.synchronizeFileAndParent(at: url)
-        return submission
+                grantID: adoption.grant.grantID,
+                grantEpoch: adoption.grant.registryEpoch,
+                sidecarSHA256: sidecarSHA256, clientRoot: clientRoot
+            )
+            if let persisted = try HarcDesktopProcessingArtifactBuilder.reusableSubmission(
+                at: url, sidecarSHA256: sidecarSHA256, producerPublicKey: identity.publicKey) {
+                return persisted
+            }
+            try beforeStage(.build)
+            try Task.checkCancellation()
+            guard let submission = try HarcDesktopProcessingArtifactBuilder
+                .makeSubmission(
+                    origin: origin,
+                    clientRoot: clientRoot,
+                    adoption: adoption,
+                    identity: identity, sidecarData: sidecarData
+                ) else { return nil }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            try Task.checkCancellation()
+            try HarcDesktopClientFiles.writeProtectedData(
+                encoder.encode(submission),
+                to: url, replacingExistingRegularFile: true
+            )
+            try beforeStage(.synchronize)
+            try DurableFileIO.synchronizeFileAndParent(at: url)
+            return submission
+        }
+
     }
 
     nonisolated static func needsProcessingArtifact(
@@ -1622,7 +1764,7 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
             )
     }
 
-    static func processingSubmissionURL(
+    nonisolated static func processingSubmissionURL(
         origin: OriginRecordingID,
         grantID: GrantID,
         grantEpoch: UInt64,
@@ -1796,7 +1938,7 @@ final class HarcDesktopClientTransferCoordinator: ObservableObject {
             proposedPersonID: observation.proposedPersonID, proposedScore: observation.proposedScore)
     }
 
-    private static func validateLibraryProtocol(
+    private nonisolated static func validateLibraryProtocol(
         _ hasProtocol: Bool,
         _ value: Harc_V1_ProtocolVersionV1
     ) throws {

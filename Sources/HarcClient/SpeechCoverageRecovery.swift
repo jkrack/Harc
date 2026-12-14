@@ -10,15 +10,43 @@ enum SpeechCoverageRecovery {
         let failedRanges: [FailedChunkRange]
     }
 
+    /// Prefix maxima preserve nested and coincident intervals, even when
+    /// words arrive out of order. Each lookup implements the same strict
+    /// intersection test as a full scan: start < hi && end > lo.
+    struct IntervalIndex {
+        private let prefix: [(start: Int, furthestEnd: Int)]
+
+        init(_ intervals: [(start: Int, end: Int)]) {
+            var end = Int.min
+            prefix = intervals.sorted { $0.start < $1.start }.map {
+                end = max(end, $0.end)
+                return ($0.start, end)
+            }
+        }
+
+        func intersects(_ lo: Int, _ hi: Int) -> Bool {
+            var lower = 0
+            var upper = prefix.count
+            while lower < upper {
+                let mid = lower + (upper - lower) / 2
+                if prefix[mid].start < hi { lower = mid + 1 } else { upper = mid }
+            }
+            return lower > 0 && prefix[lower - 1].furthestEnd > lo
+        }
+    }
+
     static func recover(_ input: SessionTranscript, client: any TranscribingClient,
                         maximumRequests: Int = 8) async -> Result {
-        let lexical = input.words.filter { $0.text.contains { $0.isLetter || $0.isNumber } }
+        let lexical = IntervalIndex(input.words.compactMap { word in
+            word.text.contains { $0.isLetter || $0.isNumber } ? (word.startMs, word.endMs) : nil
+        })
         let priorFailures = input.processingCoverage?.failedRanges ?? []
+        let failed = IntervalIndex(priorFailures.map { ($0.startMs, $0.endMs) })
         var spans: [(start: Int, end: Int)] = []
         for segment in input.speakers.sorted(by: { $0.startMs < $1.startMs }) {
             guard segment.startMs >= 0, segment.endMs > segment.startMs,
-                  !lexical.contains(where: { $0.startMs < segment.endMs && $0.endMs > segment.startMs }),
-                  !priorFailures.contains(where: { $0.startMs < segment.endMs && $0.endMs > segment.startMs }) else { continue }
+                  !lexical.intersects(segment.startMs, segment.endMs),
+                  !failed.intersects(segment.startMs, segment.endMs) else { continue }
             if let last = spans.last, segment.startMs <= last.end {
                 spans[spans.count - 1].end = max(last.end, segment.endMs)
             } else { spans.append((segment.startMs, segment.endMs)) }
@@ -115,7 +143,7 @@ enum SpeechCoverageRecovery {
                         // Require actual interval support, and never duplicate
                         // neighboring words already present in the transcript.
                         guard lo < end, hi > start,
-                              !lexical.contains(where: { $0.startMs < hi && $0.endMs > lo }),
+                              !lexical.intersects(lo, hi),
                               !added.contains(where: { $0.startMs < hi && $0.endMs > lo }) else { return nil }
                         return Word(text: word.text, startMs: lo, endMs: hi)
                     }

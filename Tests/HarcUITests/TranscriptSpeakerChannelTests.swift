@@ -47,6 +47,28 @@ struct TranscriptSpeakerChannelTests {
         #expect(headColor != NSColor.labelColor)
     }
 
+    @Test("Partial speaker styling matches full styling across Unicode and newline edits")
+    func partialStyling() throws {
+        for replacement in ["new", "A😃: hello\nB: ", "", "\n"] {
+            let tv = makeTextView("Earlier: A\nB: text\nLast: C")
+            TranscriptDetailEditor.applySpeakerChannel(to: tv)
+            let storage = try #require(tv.textStorage)
+            let old = (storage.string as NSString).range(of: "B: ")
+            storage.replaceCharacters(in: old, with: replacement)
+            TranscriptDetailEditor.applySpeakerChannel(
+                to: tv, edit: NSRange(location: old.location, length: replacement.utf16.count)
+            )
+            let control = makeTextView(tv.string)
+            TranscriptDetailEditor.applySpeakerChannel(to: control)
+            let full = try #require(control.textStorage)
+            for offset in 0..<full.length {
+                let actual = storage.attribute(.foregroundColor, at: offset, effectiveRange: nil) as? NSColor
+                let expected = full.attribute(.foregroundColor, at: offset, effectiveRange: nil) as? NSColor
+                #expect(actual == expected)
+            }
+        }
+    }
+
     @Test("typing attributes are pinned to plain after applying the channel")
     func typingAttributesStayPlain() {
         let tv = makeTextView("Speaker 1: hello there")

@@ -6,6 +6,25 @@ import HarcCore
 @Suite("PromptTranscriptAdapter")
 struct PromptTranscriptAdapterTests {
 
+    @Test func intervalIndexMatchesFirstOriginalSpeakerAndHalfOpenOverlap() throws {
+        let speakers = [SpeakerSegment(speaker: 5, startMs: 15, endMs: 30),
+            SpeakerSegment(speaker: 9, startMs: 0, endMs: 40),
+            SpeakerSegment(speaker: 1, startMs: 15, endMs: 60)]
+        let ranges = try [SpeechOverlapRange(startMs: 20, endMs: 24),
+            SpeechOverlapRange(startMs: 2, endMs: 28), SpeechOverlapRange(startMs: 44, endMs: 48)]
+        let index = PromptIntervalIndex(speakers: speakers, overlaps: ranges)
+        for start in 0...62 {
+            for length in [0, 1, 3, 25] {
+                let word = Word(text: "a", startMs: start, endMs: start + length)
+                #expect(index.speaker(for: word) == word.resolvedSpeakerIndex(in: speakers))
+                let overlap = ranges.contains {
+                    start < $0.endMs && (start + length > $0.startMs || length == 0 && start == $0.startMs)
+                }
+                #expect(index.overlaps(word) == overlap)
+            }
+        }
+    }
+
     @Test func utteranceAttributionAndManualTextReachSummaryInput() throws {
         let utterances = [try AttributedTranscriptUtterance(text: "Untimed sentence", startMs: 0, endMs: 1000,
             speakerAttribution: WordSpeakerAttribution(speakerIndex: 1))]

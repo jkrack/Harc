@@ -6,6 +6,82 @@ import HarcCore
 
 @Suite("HarcSTTClient")
 struct HarcSTTClientTests {
+    @Test("queue cancellation and timeout remove only their own request", .timeLimit(.minutes(1)))
+    func boundedAdmission() async throws {
+        let gate = HarcSTTClient.Admission(capacity: 1)
+        let (hold, release) = AsyncStream<Void>.makeStream()
+        let (ready, started) = AsyncStream<Void>.makeStream()
+        let deadline = ContinuousClock.now + .seconds(10)
+        let owner = Task {
+            try await gate.perform(preview: false, deadline: deadline, seconds: 10) {
+                started.finish()
+                for await _ in hold { break }
+            }
+        }
+        for await _ in ready { break }
+        let pending = Task {
+            try await gate.perform(preview: false, deadline: deadline, seconds: 10) { 1 }
+        }
+        while await gate.waitingCount == 0 { await Task.yield() }
+        pending.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await pending.value }
+        await #expect(throws: ClientError.self) {
+            try await gate.perform(preview: false, deadline: .now + .milliseconds(50), seconds: 1) {}
+        }
+        #expect(await gate.waitingCount == 0)
+        release.finish()
+        try await owner.value
+        let value = try await gate.perform(preview: false, deadline: deadline, seconds: 10) { 2 }
+        #expect(value == 2)
+    }
+
+    @Test("an unterminated control response cannot grow without bound", .timeLimit(.minutes(1)))
+    func oversizedControlResponse() async throws {
+        let (server, client) = try makePair()
+        let responder = SocketTestResponder(fd: server) {
+            let _: IPCRequest = try Self.readOnlyBlocking(fd: server)
+            let block = Data(repeating: 65, count: 64 * 1024)
+            for _ in 0..<32 {
+                let sent = block.withUnsafeBytes { write(server, $0.baseAddress, $0.count) }
+                if sent <= 0 { break }
+            }
+        }
+        do {
+            _ = try await HarcSTTClient(connectedFd: client).status()
+            Issue.record("Accepted an oversized response")
+        } catch ClientError.ipcDecodeFailed(let reason) {
+            #expect(reason.contains("byte limit"))
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+        close(client)
+        try await responder.wait()
+    }
+
+    @Test func cancellationBeforeConnectCannotEscape() throws {
+        let lifetime = HarcSocketLifetime()
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        try #require(fd >= 0)
+        defer { lifetime.retire(); close(fd) }
+        try lifetime.attach(fd)
+        lifetime.cancel()
+        #expect(throws: CancellationError.self) { try lifetime.checkCancellation() }
+    }
+
+    @Test("cancel interrupts a silent response without closing the borrowed descriptor", .timeLimit(.minutes(1)))
+    func cancelSilentRead() async throws {
+        let (server, client) = try makePair()
+        defer { close(server); close(client) }
+        let task = Task { try await HarcSTTClient(connectedFd: client).roundTripWithTimeout(.status, seconds: 30) }
+        let request: IPCRequest = try await HarcBlockingIO.run { try Self.readOnlyBlocking(fd: server) }
+        #expect(request == .status)
+        let start = ContinuousClock.now
+        task.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+        #expect(start.duration(to: .now) < .seconds(3))
+        #expect(fcntl(client, F_GETFD) >= 0)
+    }
+
     @Test("missing or different transcription engine cannot acquire new-engine provenance")
     func resultEngineMismatch() throws {
         var result = TranscribeResult(text: "hello", words: [], speakers: [], processingMs: 1)

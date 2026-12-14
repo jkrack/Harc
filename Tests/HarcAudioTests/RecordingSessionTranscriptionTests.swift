@@ -88,6 +88,43 @@ struct RecordingSessionTranscriptionTests {
         return buf
     }
 
+    @Test("a failed final read preserves publishable audio without claiming a transcript")
+    func unreadableFinalMasterProducesAudioOnlyWarning() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let master = base.appendingPathComponent("master.wav")
+        let writer = try AudioFileWriter(url: master)
+        try writer.write(makeConstantBuffer(frames: 64_000))
+        try writer.close()
+        let original = try Data(contentsOf: master)
+        let start = Date()
+        let transcriber = ChunkedTranscriber(client: StubClient(results: []), livePreviewIntervalSeconds: 0)
+        await transcriber.start(audioURL: master)
+        await transcriber.stopPolling()
+        let closed = ClosedRecording(
+            audio: CapturedRecording(localMasterURL: master, startedAt: start, endedAt: start.addingTimeInterval(4)),
+            transcriber: transcriber
+        )
+        let parked = base.appendingPathComponent("parked.wav")
+        try FileManager.default.moveItem(at: master, to: parked)
+        let captured = await closed.finalized()
+        try FileManager.default.moveItem(at: parked, to: master)
+        #expect(captured.transcript == nil)
+        #expect(captured.speakerEmbeddings.isEmpty)
+        #expect(captured.warnings.contains {
+            if case .transcriptionFailed = $0 { return true }
+            return false
+        })
+        let committer = StandaloneRecordingCommitter(destination: RecordingDestination(baseDirectory: base))
+        guard case .standalonePublished(_, let result) = try await committer.commit(captured) else {
+            throw TestFailure.unexpectedCommitOutcome
+        }
+        #expect(try Data(contentsOf: result.wavURL) == original)
+        #expect(result.txtURL == nil)
+        #expect(result.jsonURL == nil)
+    }
+
     @Test("standalone commit publishes WAV and transcript siblings")
     func standaloneCommitPublishesAllArtifacts() async throws {
         let base = URL(fileURLWithPath: "/tmp/harc-rst-\(UUID().uuidString.prefix(8))")

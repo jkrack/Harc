@@ -20,6 +20,9 @@ struct HarcMobileRootView: View {
     @State private var captureAccessoryStartedAt: Date?
     @State private var libraryQuery = ""
     @State private var libraryDay: Date?
+    @State private var projectionDate = Date.now
+    @State private var libraryProjector = HarcMobileLibraryProjector()
+    @State private var unifiedLibraryGroups: [HarcMobileUnifiedLibraryGroup] = []
     @State private var presentedRecording: HarcMobileLocalRecording?
     @State private var presentedRecordingWasPartial = false
 
@@ -180,7 +183,6 @@ struct HarcMobileRootView: View {
               ) else { return }
         if case .storageExhausted = state { presentedRecordingWasPartial = true }
         else { presentedRecordingWasPartial = false }
-        model.transferCoordinator?.refreshLocalRecordings()
         presentedRecording = model.transferCoordinator?.localRecordings.first { $0.id == id }
     }
 
@@ -357,18 +359,32 @@ struct HarcMobileRootView: View {
             model.transferCoordinator?.refreshLocalRecordings()
             model.libraryCoordinator?.refresh()
         }
-        .onAppear { model.transferCoordinator?.refreshLocalRecordings() }
-        .onChange(of: model.captureCoordinator?.state) { previous, current in
-            guard previous == .stopping, current == .idle else { return }
-            model.transferCoordinator?.refreshLocalRecordings()
+        .onAppear { projectionDate = .now }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            projectionDate = .now
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+            projectionDate = .now
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
+            projectionDate = .now
+            libraryDay = nil
+        }
+        .task(id: libraryRevision) {
+            let revision = libraryRevision
+            guard let groups = try? await libraryProjector.groups(
+                for: revision,
+                local: model.transferCoordinator?.localRecordings ?? [],
+                host: model.libraryCoordinator?.recordings ?? []
+            ), !Task.isCancelled, libraryRevision == revision else { return }
+            unifiedLibraryGroups = groups
         }
     }
 
     private var libraryTimeline: some View {
         let day = libraryDay ?? Date.now
-        let recordings = unifiedLibraryGroups.flatMap(\.recordings).filter {
-            Calendar.current.isDate($0.startedAt, inSameDayAs: day)
-        }
+        let start = Calendar.current.startOfDay(for: day)
+        let recordings = unifiedLibraryGroups.first { $0.day == start }?.recordings ?? []
         return VStack(alignment: .leading, spacing: 8) {
             let summaryLayout = dynamicTypeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
@@ -395,9 +411,7 @@ struct HarcMobileRootView: View {
     }
 
     private var libraryDayPicker: some View {
-        let days = Array(Set(unifiedLibraryGroups.flatMap(\.recordings).map {
-            Calendar.current.startOfDay(for: $0.startedAt)
-        })).sorted(by: >)
+        let days = unifiedLibraryGroups.map(\.day)
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 Button("All") { libraryDay = nil }
@@ -481,10 +495,11 @@ struct HarcMobileRootView: View {
         }
     }
 
-    private var unifiedLibraryGroups: [HarcMobileUnifiedLibraryGroup] {
-        HarcMobileUnifiedLibrary.groups(
-            local: model.transferCoordinator?.localRecordings ?? [],
-            host: model.libraryCoordinator?.recordings ?? []
+    private var libraryRevision: HarcMobileLibraryProjector.Revision {
+        .init(
+            local: model.transferCoordinator?.localRevision,
+            host: model.libraryCoordinator?.recordingsRevision,
+            calendar: .current, now: projectionDate
         )
     }
 

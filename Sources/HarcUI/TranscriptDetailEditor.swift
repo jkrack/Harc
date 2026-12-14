@@ -124,7 +124,7 @@ public struct TranscriptDetailEditor: NSViewRepresentable {
     /// that speaker across the transcript, and turns get breathing room via
     /// paragraph spacing. Re-applied after every edit — the attributes are
     /// presentation only; the string stays plain.
-    static func applySpeakerChannel(to textView: NSTextView) {
+    static func applySpeakerChannel(to textView: NSTextView, edit: NSRange? = nil) {
         guard let storage = textView.textStorage else { return }
         let ns = storage.string as NSString
         guard ns.length > 0 else { return }
@@ -138,20 +138,31 @@ public struct TranscriptDetailEditor: NSViewRepresentable {
         let bodyStyle = NSMutableParagraphStyle()
         bodyStyle.lineSpacing = 2
 
+        // An ordinary keypress only changes the surrounding lines. Include
+        // both neighbors for newline insertion/deletion. Reloads and edits
+        // without reliable AppKit range information take the full path.
+        let affected: NSRange
+        if let edit, edit.location >= 0, edit.location <= ns.length,
+           edit.length >= 0, edit.length <= ns.length - edit.location {
+            let start = max(edit.location - 1, 0)
+            let end = min(NSMaxRange(edit) + 1, ns.length)
+            affected = ns.lineRange(for: NSRange(location: start, length: end - start))
+        } else {
+            affected = NSRange(location: 0, length: ns.length)
+        }
         storage.beginEditing()
-        // Reset the whole channel before re-applying, colors included.
+        // Reset the affected channel before re-applying, colors included.
         // NSTextView's typing attributes inherit from the insertion point,
         // and a later programmatic `textView.string =` restyles the ENTIRE
         // document with them — with the caret parked at a colored head,
         // one reload painted every body in Speaker 1's green. Only the
         // "Name:" heads may carry color; bodies stay label-colored.
-        let fullRange = NSRange(location: 0, length: ns.length)
-        storage.addAttribute(.font, value: baseFont, range: fullRange)
-        storage.addAttribute(.foregroundColor, value: NSColor.labelColor, range: fullRange)
-        storage.addAttribute(.paragraphStyle, value: bodyStyle, range: fullRange)
+        storage.addAttribute(.font, value: baseFont, range: affected)
+        storage.addAttribute(.foregroundColor, value: NSColor.labelColor, range: affected)
+        storage.addAttribute(.paragraphStyle, value: bodyStyle, range: affected)
 
-        var lineStart = 0
-        while lineStart < ns.length {
+        var lineStart = affected.location
+        while lineStart < NSMaxRange(affected) {
             var lineEnd = 0
             var contentsEnd = 0
             ns.getLineStart(nil, end: &lineEnd, contentsEnd: &contentsEnd,
@@ -162,7 +173,7 @@ public struct TranscriptDetailEditor: NSViewRepresentable {
                line.distance(from: line.startIndex, to: colon) <= 40 {
                 let name = line[..<colon].trimmingCharacters(in: .whitespaces)
                 if !name.isEmpty {
-                    let headLength = line.distance(from: line.startIndex, to: colon) + 1
+                    let headLength = line[...colon].utf16.count
                     let headRange = NSRange(location: lineStart, length: headLength)
                     storage.addAttribute(
                         .font,
@@ -251,6 +262,24 @@ public struct TranscriptDetailEditor: NSViewRepresentable {
             self.parent = parent
         }
 
+        private var pendingEdit: (range: NSRange, expectedLength: Int)?
+
+        public func textView(
+            _ textView: NSTextView,
+            shouldChangeTextIn affectedCharRange: NSRange,
+            replacementString: String?
+        ) -> Bool {
+            pendingEdit = nil
+            if parent.contentRole == .transcript, let replacementString, let storage = textView.textStorage {
+                let length = replacementString.utf16.count
+                pendingEdit = (
+                    NSRange(location: affectedCharRange.location, length: length),
+                    storage.length - affectedCharRange.length + length
+                )
+            }
+            return true
+        }
+
         public func textDidChange(_ notification: Notification) {
             guard let tv = notification.object as? NSTextView else { return }
             let newValue = tv.string
@@ -258,7 +287,11 @@ public struct TranscriptDetailEditor: NSViewRepresentable {
                 parent.text = newValue
             }
             if parent.contentRole == .transcript {
-                TranscriptDetailEditor.applySpeakerChannel(to: tv)
+                let edit = pendingEdit
+                pendingEdit = nil
+                TranscriptDetailEditor.applySpeakerChannel(
+                    to: tv, edit: edit?.expectedLength == tv.textStorage?.length ? edit?.range : nil
+                )
             }
         }
     }

@@ -170,9 +170,9 @@ public struct TranscriptDocument: Sendable {
         return document
     }
 
-    /// Atomic write of the edited text to `txtURL`, plus a best-effort stamp
-    /// of `manualEditAt` onto the JSON. JSON-stamp failures are logged to
-    /// stderr but don't fail the save.
+    /// Replace each file atomically. An expected mutable sidecar must
+    /// receive its manual edit stamp before a save may report success.
+    /// Missing legacy and immutable published sidecars require no stamp.
     ///
     /// When the target is an OKF `.md`, only the transcript section is
     /// replaced — frontmatter and summary on disk are preserved. (The store
@@ -186,6 +186,9 @@ public struct TranscriptDocument: Sendable {
     }
 
     private func saveCoordinated(editedText: String) throws -> URL {
+        // Validate before writing Markdown. A corrupt legacy sidecar must
+        // remain byte-for-byte recoverable and must not imply success.
+        let stamp = try preparedManualEditStamp()
         let payload: String
         if txtURL.pathExtension.lowercased() == "md" {
             if let existing = try? String(contentsOf: txtURL, encoding: .utf8),
@@ -201,7 +204,7 @@ public struct TranscriptDocument: Sendable {
             payload = editedText
         }
         let data = Data(payload.utf8)
-        let tmp = txtURL.appendingPathExtension("tmp")
+        let tmp = txtURL.appendingPathExtension(UUID().uuidString + ".tmp")
         try data.write(to: tmp, options: .atomic)
         do {
             if FileManager.default.fileExists(atPath: txtURL.path) {
@@ -214,38 +217,51 @@ public struct TranscriptDocument: Sendable {
             throw error
         }
 
-        stampManualEditAtOnJSON()
+        if let stamp { try stamp.data.write(to: stamp.url, options: .atomic) }
         return txtURL
     }
 
-    private func stampManualEditAtOnJSON() {
-        guard let jsonURL, jsonAvailable,
-              let data = try? Data(contentsOf: jsonURL) else { return }
+    private func preparedManualEditStamp() throws -> (url: URL, data: Data)? {
+        // Host and standalone publications can point at immutable,
+        // content-addressed speaker evidence. Edits belong in Markdown and
+        // the Library only for those artifacts.
+        guard jsonAvailable else { return nil }
+        guard let jsonURL else { throw CocoaError(.fileNoSuchFile) }
+        guard jsonURL.deletingLastPathComponent().lastPathComponent != ".harc-derived" else { return nil }
+        let data = try Data(contentsOf: jsonURL)
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .secondsSince1970
-        guard var transcript = try? decoder.decode(SessionTranscript.self, from: data) else {
-            FileHandle.standardError.write(Data(
-                "harc-editor: couldn't decode JSON to stamp manualEditAt: \(jsonURL.path)\n".utf8
-            ))
-            return
-        }
+        var transcript = try decoder.decode(SessionTranscript.self, from: data)
         transcript.manualEditAt = Date()
 
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .secondsSince1970
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let out = try? encoder.encode(transcript) else {
-            FileHandle.standardError.write(Data(
-                "harc-editor: couldn't re-encode JSON to stamp manualEditAt: \(jsonURL.path)\n".utf8
-            ))
-            return
+        return (jsonURL, try encoder.encode(transcript))
+    }
+}
+
+extension TranscriptDocument {
+    /// Speaker turns in flat text: line starts that look like "Name: ".
+    /// Computed at load; jumping moves the highlight (and the scroll) to the
+    /// start of the neighboring turn relative to the current highlight.
+    static func speakerTurnOffsets(in text: String) -> [Int] {
+        let ns = text as NSString
+        var offsets: [Int] = []
+        var lineStart = 0
+        while lineStart < ns.length {
+            var lineEnd = 0
+            var contentsEnd = 0
+            ns.getLineStart(nil, end: &lineEnd, contentsEnd: &contentsEnd,
+                            for: NSRange(location: lineStart, length: 0))
+            let line = ns.substring(with: NSRange(location: lineStart, length: contentsEnd - lineStart))
+            if let colon = line.firstIndex(of: ":"),
+               line.distance(from: line.startIndex, to: colon) <= 40,
+               !line[..<colon].trimmingCharacters(in: .whitespaces).isEmpty {
+                offsets.append(lineStart)
+            }
+            lineStart = lineEnd
         }
-        do {
-            try out.write(to: jsonURL, options: .atomic)
-        } catch {
-            FileHandle.standardError.write(Data(
-                "harc-editor: couldn't write stamped JSON: \(error.localizedDescription)\n".utf8
-            ))
-        }
+        return offsets
     }
 }

@@ -92,6 +92,18 @@ public final class LibraryViewModel: ObservableObject {
     private var hasUserChosenMonth = false
 
     public let store: RecordingStore
+    private let sizes: LibraryFileSizes
+    private(set) var accountingTask: Task<Void, Never>?
+    private var pendingInventory: AsyncStream<Inventory>.Continuation?
+    // A file or volume can change independently of the database row. Carry
+    // invalidation with every snapshot so coalescing never loses a refresh.
+    private var fileSizeGeneration: UInt64 = 0
+    private struct Inventory: Sendable {
+        let revision: UInt64
+        let fileSizeGeneration: UInt64
+        let rows: [Recording]
+    }
+
     private var observationTask: Task<Void, Never>?
     private var sessionObservationTask: Task<Void, Never>?
     private(set) var searchTask: Task<Void, Never>?
@@ -116,17 +128,24 @@ public final class LibraryViewModel: ObservableObject {
         self.init(store: store, fetchAllRecordings: { try await store.fetchAll() })
     }
 
-    init(store: RecordingStore, fetchAllRecordings: @escaping @Sendable () async throws -> [Recording]) {
+    init(store: RecordingStore,
+         fileSize: @escaping @Sendable (String) -> Int64? = LibraryFileSizes.read,
+         fetchAllRecordings: @escaping @Sendable () async throws -> [Recording]) {
+        self.sizes = LibraryFileSizes(read: fileSize)
         self.store = store
         self.fetchAllRecordings = fetchAllRecordings
     }
 
     public func start() {
+        guard observationTask == nil else { return }
+        fileSizeGeneration &+= 1
         Task { [weak self] in
             await self?.refreshOriginDeviceLabels()
         }
         $searchText
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .removeDuplicates()
+            .drop(while: { $0.isEmpty }) // The initial inventory arrives through observation.
             .debounce(for: .milliseconds(200), scheduler: RunLoop.main)
             .sink { [weak self] value in
                 self?.performSearch(value)
@@ -134,21 +153,16 @@ public final class LibraryViewModel: ObservableObject {
             .store(in: &cancellables)
 
         observationTask = Task { [weak self, store] in
-            guard let self else { return }
             for await list in store.observeAll(pinnedFirst: true) {
-                let totalBytes = await Self.storageBytes(for: list)
-                await MainActor.run {
-                    self.publishObservedRecordings(list, totalBytes: totalBytes)
-                }
+                guard !Task.isCancelled, let self else { return }
+                self.publishObservedRecordings(list)
             }
         }
 
         sessionObservationTask = Task { [weak self, store] in
-            guard let self else { return }
             for await list in store.observeSessionOverviews() {
-                await MainActor.run {
-                    self.sessions = list
-                }
+                guard !Task.isCancelled, let self else { return }
+                self.sessions = list
             }
         }
 
@@ -166,20 +180,22 @@ public final class LibraryViewModel: ObservableObject {
     }
 
     /// Applies one complete snapshot emitted by the store observation.
-    func publishObservedRecordings(_ list: [Recording], totalBytes: Int64) {
+    func publishObservedRecordings(_ list: [Recording], totalBytes: Int64? = nil) {
         observedListRevision &+= 1
         self.fullList = list
-        self.totalBytes = totalBytes
-        if self.searchText.isEmpty {
+        if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             self.recordings = self.apply(filter: self.filter, to: list)
         }
         // Search rank/snippets remain a query snapshot, but selected detail
         // source rows must follow same-path processing/sync replacements.
-        self.hits = Self.reconcileSearchHits(self.hits, with: list)
+        if !hits.isEmpty { hits = Self.reconcileSearchHits(hits, with: list) }
+        if let totalBytes { self.totalBytes = totalBytes }
+        else { scheduleAccounting(list) }
         self.alignCalendarToNewestRecordingIfNeeded(list)
     }
 
     static func reconcileSearchHits(_ hits: [TranscriptHit], with recordings: [Recording]) -> [TranscriptHit] {
+        guard !hits.isEmpty else { return [] }
         let byPath = Dictionary(recordings.map { ($0.wavPath, $0) }, uniquingKeysWith: { _, latest in latest })
         return hits.map { hit in
             var updated = hit
@@ -191,6 +207,12 @@ public final class LibraryViewModel: ObservableObject {
     /// Refetch everything the observations would have delivered had the
     /// write happened in-process.
     func refreshAfterExternalChange() {
+        fileSizeGeneration &+= 1
+        if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // A search updates hits only. Keep accounting scoped to the
+            // entire inventory even when a query is active.
+            scheduleAccounting(fullList)
+        }
         performSearch(searchText)
         Task { [weak self, store] in
             guard let self else { return }
@@ -201,6 +223,11 @@ public final class LibraryViewModel: ObservableObject {
     }
 
     public func stop() {
+        observedListRevision &+= 1
+        pendingInventory?.finish()
+        pendingInventory = nil
+        accountingTask?.cancel()
+        accountingTask = nil
         observationTask?.cancel()
         observationTask = nil
         sessionObservationTask?.cancel()
@@ -266,15 +293,12 @@ public final class LibraryViewModel: ObservableObject {
                     while !Task.isCancelled {
                         let revision = self.observedListRevision
                         let all = try await fetchAllRecordings()
-                        let totalBytes = await Self.storageBytes(for: all)
-                        // Store reads and file metadata checks suspend. A newer
+                        // Store reads suspend. A newer
                         // observation must not be replaced by this older snapshot.
                         try Task.checkCancellation()
                         guard self.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
                         guard revision == self.observedListRevision else { continue }
-                        self.fullList = all
-                        self.totalBytes = totalBytes
-                        self.recordings = self.apply(filter: self.filter, to: all)
+                        self.publishObservedRecordings(all)
                         self.hits = []
                         self.searchError = nil
                         break
@@ -323,14 +347,25 @@ public final class LibraryViewModel: ObservableObject {
         return "Search index unavailable: \(message)"
     }
 
-    nonisolated private static func storageBytes(for recordings: [Recording]) async -> Int64 {
-        recordings.reduce(Int64(0)) { total, recording in
-            let url = URL(fileURLWithPath: recording.wavPath)
-            guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize else {
-                return total
+    /// At most one metadata pass and one pending replacement. Never queue
+    /// an unbounded set of snapshots behind a slow or unavailable volume.
+    private func scheduleAccounting(_ list: [Recording]) {
+        if pendingInventory == nil {
+            let (stream, continuation) = AsyncStream<Inventory>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            pendingInventory = continuation
+            accountingTask = Task(priority: .utility) { [weak self, sizes] in
+                for await inventory in stream {
+                    guard !Task.isCancelled, self != nil else { return }
+                    let bytes = await sizes.total(inventory.rows, generation: inventory.fileSizeGeneration)
+                    guard !Task.isCancelled, let self else { return }
+                    guard self.observedListRevision == inventory.revision,
+                          self.fileSizeGeneration == inventory.fileSizeGeneration else { continue }
+                    self.totalBytes = bytes
+                }
             }
-            return total + Int64(size)
         }
+        pendingInventory?.yield(Inventory(revision: observedListRevision,
+            fileSizeGeneration: fileSizeGeneration, rows: list))
     }
 
     private func applyCurrent() {
@@ -401,5 +436,49 @@ public final class LibraryViewModel: ObservableObject {
         comps.month = parts[1]
         comps.day = parts[2]
         return Calendar.current.date(from: comps)
+    }
+}
+
+/// Cache only between explicit refreshes. Retry unavailable sizes and prune
+/// deleted or replaced rows on each observed snapshot.
+private actor LibraryFileSizes {
+    private struct Entry {
+        let id: CanonicalRecordingID
+        let revision: EntityRevision
+        let updated: Date
+        let bytes: Int64
+    }
+    private var cache: [String: Entry] = [:]
+    private var cachedGeneration: UInt64?
+    private let readSize: @Sendable (String) -> Int64?
+
+    init(read: @escaping @Sendable (String) -> Int64?) { readSize = read }
+
+    static func read(_ path: String) -> Int64? {
+        let url = URL(fileURLWithPath: path)
+        return (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
+    }
+
+    func total(_ rows: [Recording], generation: UInt64) -> Int64 {
+        if cachedGeneration != generation {
+            cache.removeAll()
+            cachedGeneration = generation
+        }
+        var next: [String: Entry] = [:]
+        var bytes: Int64 = 0
+        for row in rows {
+            guard !Task.isCancelled else { return 0 }
+            let path = row.wavPath
+            if let entry = cache[path], entry.id == row.canonicalID,
+               entry.revision == row.revision, entry.updated == row.updatedAt {
+                next[path] = entry
+                bytes += entry.bytes
+            } else if let size = autoreleasepool(invoking: { readSize(path) }) {
+                next[path] = Entry(id: row.canonicalID, revision: row.revision, updated: row.updatedAt, bytes: size)
+                bytes += size
+            }
+        }
+        cache = next
+        return bytes
     }
 }

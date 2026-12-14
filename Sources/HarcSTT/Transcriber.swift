@@ -38,6 +38,7 @@ public actor Transcriber {
     private var appleReady = false
     private var appleWarm = false
     private var asrManager: AsrManager?
+    private let statefulOperations = StatefulSpeechQueue()
     private var unifiedManager: StreamingUnifiedAsrManager?
     private let audioConverter = AudioConverter()
     private let vadGate: VADGate
@@ -53,9 +54,28 @@ public actor Transcriber {
     private static let sampleRate: Int = 16000
     static let shortClipVADBypassSeconds: Double = 30.0
 
+    struct AppleModels: Sendable {
+        let prepare: @Sendable (@escaping @Sendable (Double) async -> Void) async throws -> Void
+        let installed: @Sendable () async -> Bool
+        let preheat: @Sendable () async throws -> Void
+        let release: @Sendable () async -> Void
+    }
+
+    private let appleModels: AppleModels
+
+    init(appleModels: AppleModels) {
+        self.vadGate = VADGate()
+        self.engine = .apple
+        self.appleModels = appleModels
+    }
+
     public init(vadGate: VADGate = VADGate(), engine: ASREngine = .apple) {
         self.vadGate = vadGate
         self.engine = engine
+        appleModels = AppleModels(
+            prepare: AppleSpeechEngine.prepare, installed: AppleSpeechEngine.assetsInstalled,
+            preheat: AppleSpeechEngine.preheat, release: AppleSpeechEngine.releaseRetainedModels
+        )
     }
 
     public var isLoaded: Bool {
@@ -88,20 +108,82 @@ public actor Transcriber {
     /// re-enter during that window — each passing a naive `!isLoaded` guard
     /// and kicking off its own ~460 MB download. Everyone awaits the one
     /// in-flight load instead.
-    private var loadTask: Task<Void, Error>?
-    private var warmTask: Task<Void, Error>?
-    private var retainWarmthRequested = false
+    private enum Work { case load, warm }
+    private struct Waiter {
+        let work: Work
+        let warmth: UUID?
+        let continuation: CheckedContinuation<Void, Error>
+    }
+    private var operations: [Work: Task<Void, Never>] = [:]
+    private var waiters: [UUID: Waiter] = [:]
+    private var warmth = UUID()
+    private var releaseTask: Task<Void, Never>?
+    private var shuttingDown = false
+    var modelWaiterCountForTesting: Int { waiters.count }
+
+    /// The daemon owns the shared jobs. A disconnected caller only releases
+    /// its own continuation. Shutdown must join even a job with no callers.
+    func shutdown() async {
+        shuttingDown = true
+        let jobs = Array(operations.values)
+        for job in jobs { job.cancel() }
+        for id in waiters.keys { cancelWaiter(id) }
+        if appleWarm || operations[.warm] != nil || releaseTask != nil {
+            await releaseWarmth()
+        }
+        for job in jobs { await job.value }
+    }
 
     public func loadModels() async throws {
+        try Task.checkCancellation()
+        guard !shuttingDown else { throw CancellationError() }
         guard !isLoaded else { return }
-        if let existing = loadTask {
-            try await existing.value
-            return
+        try await waitFor(.load)
+    }
+
+    private func waitFor(_ work: Work, warmth generation: UUID? = nil) async throws {
+        try Task.checkCancellation()
+        guard !shuttingDown, generation == nil || warmth == generation else { throw CancellationError() }
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                waiters[id] = Waiter(work: work, warmth: generation, continuation: continuation)
+                if operations[work] == nil {
+                    operations[work] = Task { await run(work, warmth: generation) }
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id) }
         }
-        let task = Task { try await performLoad() }
-        loadTask = task
-        defer { loadTask = nil }
-        try await task.value
+        try Task.checkCancellation()
+    }
+
+    private func cancelWaiter(_ id: UUID) {
+        waiters.removeValue(forKey: id)?.continuation.resume(throwing: CancellationError())
+    }
+
+    private func run(_ work: Work, warmth generation: UUID?) async {
+        let result: Result<Void, Error>
+        do {
+            try Task.checkCancellation()
+            switch work {
+            case .load:
+                try await performLoad()
+            case .warm:
+                try await appleModels.preheat()
+                try Task.checkCancellation()
+                guard generation == warmth else { throw CancellationError() }
+                appleWarm = true
+            }
+            result = .success(())
+        } catch {
+            result = .failure(error)
+        }
+        operations[work] = nil
+        for (id, waiter) in waiters where waiter.work == work {
+            waiters[id] = nil
+            waiter.continuation.resume(with: result)
+        }
     }
 
     private func performLoad() async throws {
@@ -110,9 +192,10 @@ public actor Transcriber {
         do {
             switch engine {
             case .apple:
-                try await AppleSpeechEngine.prepare { [weak self] fraction in
+                try await appleModels.prepare { [weak self] fraction in
                     await self?.noteAppleDownloadProgress(fraction)
                 }
+                try Task.checkCancellation()
                 appleReady = true
             case .v2:
                 let manager = AsrManager(config: .default)
@@ -125,6 +208,7 @@ public actor Transcriber {
                     }
                 )
                 try await manager.loadModels(models)
+                try Task.checkCancellation()
                 self.asrManager = manager
             case .unified:
                 let manager = StreamingUnifiedAsrManager()
@@ -132,6 +216,7 @@ public actor Transcriber {
                     guard let self else { return }
                     Task { await self.noteDownloadProgress(progress) }
                 })
+                try Task.checkCancellation()
                 self.unifiedManager = manager
             }
         } catch {
@@ -185,13 +270,15 @@ public actor Transcriber {
     /// On-demand load retry: a daemon that failed its startup load (e.g.
     /// offline first launch) recovers on a later transcribe request once
     /// the cooldown has passed, instead of staying dead until restart.
-    private func ensureEngineLoaded() async throws {
+    private func ensureEngineLoaded(warmth generation: UUID? = nil) async throws {
         if isLoaded { return }
         guard Self.shouldAttemptLoad(lastFailedAt: lastFailedLoadAt) else {
             throw DaemonError.modelNotLoaded
         }
         do {
-            try await loadModels()
+            try await waitFor(.load, warmth: generation)
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             throw DaemonError.modelNotLoaded
         }
@@ -199,40 +286,41 @@ public actor Transcriber {
     }
 
     public func keepWarm() async throws {
-        if engine == .apple, appleReady, !(await AppleSpeechEngine.assetsInstalled()) {
+        let generation = warmth
+        if let releaseTask { await releaseTask.value }
+        try Task.checkCancellation()
+        guard !shuttingDown, warmth == generation else { throw CancellationError() }
+        if engine == .apple, appleReady, !(await appleModels.installed()) {
+            guard warmth == generation else { throw CancellationError() }
             appleReady = false
             appleWarm = false
-            retainWarmthRequested = false
             state = .idle
         }
-        try await ensureEngineLoaded()
-        guard engine == .apple else { return }
-        retainWarmthRequested = true
-        guard !appleWarm else { return }
-        if let existing = warmTask {
-            try await existing.value
-            appleWarm = retainWarmthRequested
-            return
-        }
-        let task = Task { try await AppleSpeechEngine.preheat() }
-        warmTask = task
-        defer { warmTask = nil }
-        try await task.value
-        if retainWarmthRequested {
-            appleWarm = true
-        } else {
-            await AppleSpeechEngine.releaseRetainedModels()
-            appleWarm = false
-        }
+        try await ensureEngineLoaded(warmth: generation)
+        try Task.checkCancellation()
+        guard !shuttingDown, warmth == generation else { throw CancellationError() }
+        guard engine == .apple, !appleWarm else { return }
+        try await waitFor(.warm, warmth: generation)
+        guard warmth == generation else { throw CancellationError() }
     }
 
     public func releaseWarmth() async {
         guard engine == .apple else { return }
-        retainWarmthRequested = false
-        warmTask?.cancel()
-        if let warmTask { _ = await warmTask.result }
-        await AppleSpeechEngine.releaseRetainedModels()
+        // Invalidate even a keep-alive still waiting for the shared download.
+        // New requests wait until the old preheat and release have both ended.
+        warmth = UUID()
         appleWarm = false
+        for (id, waiter) in waiters where waiter.warmth != nil { cancelWaiter(id) }
+        if let releaseTask { await releaseTask.value; return }
+        let warming = operations[.warm]
+        warming?.cancel()
+        let task = Task {
+            await warming?.value
+            await appleModels.release()
+            releaseTask = nil
+        }
+        releaseTask = task
+        await task.value
     }
 
     public func transcribe(
@@ -248,20 +336,21 @@ public actor Transcriber {
         }
         // OS-managed assets may have been evicted since startup. Re-enter the
         // visible preparation/retry lifecycle rather than claiming readiness.
-        if engine == .apple, appleReady, !(await AppleSpeechEngine.assetsInstalled()) {
+        if engine == .apple, appleReady, !(await appleModels.installed()) {
             appleReady = false
             appleWarm = false
-            retainWarmthRequested = false
             state = .idle
         }
         try await ensureEngineLoaded()
         try Task.checkCancellation()
         if engine == .apple {
-            return try await AppleSpeechEngine.transcribe(
+            var result = try await AppleSpeechEngine.transcribe(
                 audioPath: audioPath,
                 wantTimestamps: wantTimestamps,
                 retainModel: appleWarm
             )
+            result.vadApplied = false
+            return result
         }
 
         let samples: [Float]
@@ -276,7 +365,9 @@ public actor Transcriber {
             sampleCount: samples.count,
             sampleRate: Self.sampleRate
         ) {
-            return try await runEngine(on: samples, regions: nil, wantTimestamps: wantTimestamps)
+            var result = try await runEngine(on: samples, regions: nil, wantTimestamps: wantTimestamps)
+            result.vadApplied = false
+            return result
         }
 
         let vadStart = DispatchTime.now()
@@ -289,12 +380,14 @@ public actor Transcriber {
             FileHandle.standardError.write(Data(
                 "harc-stt: VAD failed (\(error.localizedDescription)) — falling back to full chunk transcription (\(samples.count) samples)\n".utf8
             ))
-            return try await runEngine(on: samples, regions: nil, wantTimestamps: wantTimestamps)
+            var result = try await runEngine(on: samples, regions: nil, wantTimestamps: wantTimestamps)
+            result.vadApplied = false
+            return result
         }
         let vadMs = Int((DispatchTime.now().uptimeNanoseconds - vadStart.uptimeNanoseconds) / 1_000_000)
 
         guard VADGate.hasMinimumVoicedDuration(segments) else {
-            return TranscribeResult(text: "", words: [], speakers: [], processingMs: vadMs)
+            return TranscribeResult(text: "", words: [], speakers: [], processingMs: vadMs, vadApplied: true)
         }
 
         let stitch = VoicedStitcher.stitch(
@@ -303,11 +396,13 @@ public actor Transcriber {
             sampleRate: Self.sampleRate,
             preservingGapsUpTo: 0.1
         )
-        return try await runEngine(
+        var result = try await runEngine(
             on: stitch.compactSamples,
             regions: stitch.regions,
             wantTimestamps: wantTimestamps
         )
+        result.vadApplied = true
+        return result
     }
 
     /// Engine dispatch — both engines share the VAD/stitch/remap pipeline.
@@ -322,12 +417,16 @@ public actor Transcriber {
             throw DaemonError.transcriptionFailed("Apple speech requires the original audio file")
         case .v2:
             guard let manager = asrManager else { throw DaemonError.modelNotLoaded }
-            var result = try await runParakeet(on: samples, with: manager, regions: regions)
+            var result = try await statefulOperations.perform {
+                try await self.runParakeet(on: samples, with: manager, regions: regions)
+            }
             if !wantTimestamps { result.words = [] }
             return result
         case .unified:
             guard let manager = unifiedManager else { throw DaemonError.modelNotLoaded }
-            var result = try await runUnified(on: samples, with: manager, regions: regions)
+            var result = try await statefulOperations.perform {
+                try await self.runUnified(on: samples, with: manager, regions: regions)
+            }
             if !wantTimestamps { result.words = [] }
             return result
         }
@@ -457,5 +556,40 @@ public actor Transcriber {
         guard sampleRate > 0 else { return false }
         let durationSeconds = Double(sampleCount) / Double(sampleRate)
         return durationSeconds > shortClipVADBypassSeconds
+    }
+}
+
+/// Actor reentrancy alone cannot protect reset → append → finish → timings.
+/// The daemon separately caps admission. Cancellation removes waiting jobs,
+/// while a running owner retains the lease through its last suspension.
+actor StatefulSpeechQueue {
+    private var busy = false
+    private var pending: [(UUID, CheckedContinuation<Void, Error>)] = []
+    var waitingCount: Int { pending.count }
+
+    func perform<T: Sendable>(_ operation: @Sendable () async throws -> T) async throws -> T {
+        try Task.checkCancellation()
+        if busy {
+            let id = UUID()
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    pending.append((id, continuation))
+                }
+            } onCancel: {
+                Task { await self.cancel(id) }
+            }
+        }
+        busy = true
+        defer {
+            if pending.isEmpty { busy = false }
+            else { pending.removeFirst().1.resume() }
+        }
+        try Task.checkCancellation()
+        return try await operation()
+    }
+
+    private func cancel(_ id: UUID) {
+        guard let i = pending.firstIndex(where: { $0.0 == id }) else { return }
+        pending.remove(at: i).1.resume(throwing: CancellationError())
     }
 }

@@ -7,6 +7,89 @@ import Testing
 
 @Suite("HarcTransferStore durable outbox")
 struct OutboxPersistenceTests {
+    @Test("a complete ordered inventory uses one SELECT at any history size")
+    func joinedInventoryStatementCount() throws {
+        let root = temporaryClientStoreDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let device = ClientStoreFixtures.device()
+        let store = try HarcTransferStore(
+            rootDirectory: root, installationDeviceID: device,
+            storageAttributes: RecordingStorageAttributes()
+        )
+        let machine = RecordingOutboxStateMachine()
+        let encodedMachine = try ClientStoreCoding.encode(machine)
+        var previous = 0
+        for count in [100, 1_000, 5_000] {
+            // Seed in a single fixture transaction. This measures enumeration,
+            // never a shortcut through the production registration barriers.
+            try store.database.write { db in
+                let captures = try db.makeStatement(sql: """
+                    INSERT INTO finalized_captures (origin_device_id, origin_recording_uuid,
+                        finalized_capture_json, master_path, master_file_state, persisted_at_ms)
+                    VALUES (?, ?, ?, ?, 'present', ?)
+                    """)
+                let outboxes = try db.makeStatement(sql: """
+                    INSERT INTO recording_outbox (origin_device_id, origin_recording_uuid,
+                        state, state_machine_json, updated_at_ms)
+                    VALUES (?, ?, ?, ?, ?)
+                    """)
+                for index in (previous + 1)...count {
+                    let uuid = ClientStoreFixtures.uuid(UInt32(index))
+                    let origin = OriginRecordingID(deviceID: device, recordingUUID: uuid)
+                    let payload = try ClientStoreCoding.encode(ClientStoreFixtures.capture(origin: origin))
+                    try captures.execute(arguments: [
+                        device.rawBytes, uuid.uuidString.lowercased(), payload,
+                        root.appendingPathComponent("\(index).wav").path, index
+                    ])
+                    try outboxes.execute(arguments: [
+                        device.rawBytes, uuid.uuidString.lowercased(), machine.state.rawValue,
+                        encodedMachine, index
+                    ])
+                }
+            }
+            var selects = 0
+            try store.database.queue.writeWithoutTransaction { db in
+                db.trace { event in
+                    if case .statement(let statement) = event,
+                       statement.sql.uppercased().hasPrefix("SELECT") { selects += 1 }
+                }
+            }
+            let start = ContinuousClock.now
+            let inventory = try store.recordingOutboxes()
+            let elapsed = start.duration(to: .now)
+            try store.database.queue.writeWithoutTransaction { db in db.trace(nil) }
+            print("outbox rows=\(count) SELECTs=\(selects) elapsed=\(elapsed)")
+            #expect(selects == 1)
+            #expect(inventory.count == count)
+            #expect(inventory.last?.finalizedCapture.capture.originRecordingID.recordingUUID
+                == ClientStoreFixtures.uuid(UInt32(count)))
+            previous = count
+        }
+    }
+
+    @Test("inventory rejects orphaned or inconsistent outbox rows")
+    func joinedInventoryRejectsInconsistency() throws {
+        let root = temporaryClientStoreDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let origin = ClientStoreFixtures.origin()
+        let store = try HarcTransferStore(
+            rootDirectory: root, installationDeviceID: origin.deviceID,
+            storageAttributes: RecordingStorageAttributes()
+        )
+        _ = try store.persistFinalizedCapture(
+            ClientStoreFixtures.capture(origin: origin),
+            masterFileURL: root.appendingPathComponent("master.wav")
+        )
+        try store.database.write { db in
+            try db.execute(sql: "UPDATE recording_outbox SET state = 'committed'")
+        }
+        #expect(throws: ClientStoreError.self) { try store.recordingOutboxes() }
+        try store.database.write { db in
+            try db.execute(sql: "DELETE FROM recording_outbox")
+        }
+        #expect(throws: ClientStoreError.self) { try store.recordingOutboxes() }
+    }
+
     @Test("recording outbox enumeration survives relaunch in capture order")
     func durableRecordingEnumeration() throws {
         let root = temporaryClientStoreDirectory()
@@ -133,11 +216,13 @@ struct OutboxPersistenceTests {
         #expect(mappings.count == 1)
         #expect(mappings[0].identity == task)
         #expect(mappings[0].state == .persistedBeforeResume)
+        #expect(try reopened.activeBackgroundUploadIDs() == [attempt.uploadID])
 
         let taskResult = try reopened.reconcileBackgroundTasks(observedSystemTasks: [])
         #expect(taskResult.batchesToReschedule == [batch.batchID])
         #expect(taskResult.orphanedSystemTasks.isEmpty)
         #expect(try reopened.taskMappings()[0].state == .missingFromSystem)
+        #expect(try reopened.activeBackgroundUploadIDs().isEmpty)
 
         let inspector = StubArtifactInspector(existingURLs: [])
         let artifacts = try reopened.reconcileLocalArtifacts(inspector: inspector)

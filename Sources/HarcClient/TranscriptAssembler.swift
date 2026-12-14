@@ -6,28 +6,50 @@ import HarcCore
 /// when ChunkResult is constructed (chunker-side chunks carry their startMs).
 public final class TranscriptAssembler {
     private var chunks: [ChunkResult] = []
+    private var stitched: [ChunkResult] = []
+    private var joinedText = ""
+    private var wordCount = 0
+    public private(set) var currentEndMs = 0
 
     public init() {}
 
     public func add(_ chunk: ChunkResult) {
-        chunks.append(chunk)
+        // Keep equal-start ordering stable. In the ordinary append path,
+        // process just the new seam. Late retries invalidate the suffix:
+        // trimming one seam can change the predecessor at the next seam.
+        let position = chunks.lastIndex { $0.startMs <= chunk.startMs }.map { $0 + 1 } ?? 0
+        chunks.insert(chunk, at: position)
+        currentEndMs = max(currentEndMs, chunk.endMs)
+        if position < stitched.count {
+            stitched.removeSubrange(position...)
+            joinedText = ""
+            wordCount = 0
+            for item in stitched { appendText(item.text) }
+        }
     }
 
-    /// Chunks in session-time order. Retried chunks (e.g. a chunk that
-    /// waited out a first-run model download) can be added late; sorting
-    /// by startMs keeps the transcript in spoken order regardless.
-    private var orderedChunks: [ChunkResult] {
-        chunks.sorted { $0.startMs < $1.startMs }
+    private func appendText(_ text: String) {
+        guard !text.isEmpty else { return }
+        if !joinedText.isEmpty { joinedText += " " }
+        joinedText += text
+        wordCount += text.split(separator: " ").count
     }
 
-    /// Ordered chunks with boundary overlaps stitched away. Computed at
-    /// read time so `add` stays idempotent and retry-safe.
-    private var stitchedChunks: [ChunkResult] {
-        Self.stitchAdjacent(orderedChunks)
+    private func updateStitching() {
+        let first = stitched.count
+        guard first < chunks.count else { return }
+        Self.appendStitched(chunks[first...], to: &stitched)
+        for item in stitched[first...] { appendText(item.text) }
     }
 
     public var currentJoinedText: String {
-        stitchedChunks.map(\.text).filter { !$0.isEmpty }.joined(separator: " ")
+        updateStitching()
+        return joinedText
+    }
+
+    var currentWordCount: Int {
+        updateStitching()
+        return wordCount
     }
 
     // MARK: - Overlap stitching
@@ -45,10 +67,17 @@ public final class TranscriptAssembler {
     /// NEVER by joining `Word` entries, which are SentencePiece token-level
     /// and reassemble into garbled words (the live-preview lesson).
     static func stitchAdjacent(_ ordered: [ChunkResult]) -> [ChunkResult] {
-        guard ordered.count > 1 else { return ordered }
-        var out: [ChunkResult] = [ordered[0]]
-        for next in ordered.dropFirst() {
-            let prev = out[out.count - 1]
+        var out: [ChunkResult] = []
+        appendStitched(ordered[...], to: &out)
+        return out
+    }
+
+    private static func appendStitched(_ ordered: ArraySlice<ChunkResult>, to out: inout [ChunkResult]) {
+        for next in ordered {
+            guard let prev = out.last else {
+                out.append(next)
+                continue
+            }
             let overlapMs = prev.endMs - next.startMs
             guard overlapMs > 0, !prev.text.isEmpty, !next.text.isEmpty else {
                 out.append(next)
@@ -89,7 +118,6 @@ public final class TranscriptAssembler {
                 processingMs: next.processingMs
             ))
         }
-        return out
     }
 
     /// How many leading whitespace-words of `nextHead` duplicate the end of
@@ -123,12 +151,6 @@ public final class TranscriptAssembler {
         return best >= 2 ? best : nil
     }
 
-    /// Session-time end of the newest committed chunk — the boundary past
-    /// which live-preview text is genuinely new rather than a duplicate.
-    public var currentEndMs: Int {
-        chunks.map(\.endMs).max() ?? 0
-    }
-
     public func finalize(
         startedAt: Date,
         endedAt: Date,
@@ -139,7 +161,7 @@ public final class TranscriptAssembler {
         // Rebase per-chunk word/speaker timings into session-global time.
         var allWords: [Word] = []
         var allSpeakers: [SpeakerSegment] = []
-        let chunks = stitchedChunks
+        let chunks = stitched
         for chunk in chunks {
             let offset = chunk.startMs
             for w in chunk.words {
