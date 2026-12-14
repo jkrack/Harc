@@ -40,7 +40,8 @@ public enum FrontmostAppPaster {
     public static func copyAndPaste(
         _ text: String,
         dwellMs: UInt64 = 150,
-        restoreClipboard: Bool = false
+        restoreClipboard: Bool = false,
+        expectedBundleID: String? = nil
     ) async throws {
         // Verify AX up front so accessibilityDenied propagates to the caller.
         // synthesizeCmdV re-checks defensively; passing `false` here means we
@@ -50,12 +51,6 @@ public enum FrontmostAppPaster {
         guard AXIsProcessTrustedWithOptions(opts) else {
             throw PasteError.accessibilityDenied
         }
-
-        let pb = NSPasteboard.general
-        let snapshot = restoreClipboard ? snapshotPasteboard(pb) : nil
-        pb.clearContents()
-        pb.setString(text, forType: .string)
-        let changeCountAfterWrite = pb.changeCount
 
         // Resign key so focus returns to whatever was frontmost before us —
         // but only when a Harc window actually holds key. Hiding
@@ -67,6 +62,18 @@ public enum FrontmostAppPaster {
 
         // Small delay, then synthesize ⌘V — awaited, so failures propagate.
         try await Task.sleep(for: .milliseconds(Int(dwellMs)))
+        // A dictation can be cancelled or lose its target during the dwell.
+        // Keep the pasteboard write and keystroke in one main-actor turn.
+        try Task.checkCancellation()
+        if let expectedBundleID, frontmostBundleID() != expectedBundleID {
+            throw PasteError.noFrontmostApp
+        }
+        let pb = NSPasteboard.general
+        let snapshot = restoreClipboard ? snapshotPasteboard(pb) : nil
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        let changeCountAfterWrite = pb.changeCount
+
         try synthesizeCmdV()
 
         if let snapshot {

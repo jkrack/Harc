@@ -1,8 +1,65 @@
 import AVFoundation
 import Foundation
+import os
 import HarcAudioMobile
 import HarcDomain
 import Observation
+import UIKit
+
+@MainActor
+protocol HarcMobileCaptureEngine: AnyObject {
+    var captureFormat: AVAudioFormat { get }
+    func startCapture(input: HarcMobileCaptureInput, format: AVAudioFormat) throws
+    func stopCapture()
+}
+
+extension AVAudioEngine: HarcMobileCaptureEngine {
+    var captureFormat: AVAudioFormat { inputNode.outputFormat(forBus: 0) }
+
+    func startCapture(input: HarcMobileCaptureInput, format: AVAudioFormat) throws {
+        HarcMobileAudioTapInstaller.install(on: inputNode, format: format, captureInput: input)
+        prepare()
+        try start()
+    }
+
+    func stopCapture() {
+        inputNode.removeTap(onBus: 0)
+        stop()
+    }
+}
+
+@MainActor
+struct HarcMobileCaptureHardware {
+    var requestPermission: () async -> Bool = {
+        await withCheckedContinuation { continuation in
+            AVAudioApplication.requestRecordPermission { allowed in
+                continuation.resume(returning: allowed)
+            }
+        }
+    }
+    var activate: (_ configuring: Bool) throws -> any HarcMobileCaptureEngine = { configuring in
+        let session = AVAudioSession.sharedInstance()
+        if configuring {
+            try session.setCategory(.record, mode: .measurement, options: [.allowBluetoothHFP])
+        }
+        try session.setActive(true)
+        return AVAudioEngine()
+    }
+    var deactivate: () throws -> Void = {
+        try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+    var canStart: @MainActor () -> Bool = {
+        UIApplication.shared.isProtectedDataAvailable && UIApplication.shared.applicationState == .active
+    }
+}
+
+@MainActor
+protocol HarcMobileCaptureActivity {
+    func start(startedAt: Date, durableSeconds: @escaping () -> Double, stop: @escaping () -> Void)
+    func finish()
+}
+
+extension HarcMobileLiveActivity: HarcMobileCaptureActivity {}
 
 @MainActor
 @Observable
@@ -42,10 +99,15 @@ final class HarcMobileCaptureCoordinator {
     private let producingDeviceID: DeviceID
     private let locations: HarcMobileCaptureLocations
     private let audioLevelMeter = HarcMobileAudioLevelMeter()
-    private let liveActivity = HarcMobileLiveActivity()
+    private let liveActivity: any HarcMobileCaptureActivity
+    private let hardware: HarcMobileCaptureHardware
+    private let storageAttributes: any HarcMobileCaptureStorageAttributeApplying
     private let storageExhaustionAfterCanonicalBytesForTesting: UInt64?
-    private let onFinalized: @MainActor (HarcMobileFinalizedMaster) throws -> Void
-    private var engine: AVAudioEngine?
+    private let storage: HarcMobileStorageWorker
+    private let onFinalized: @MainActor (HarcMobileFinalizedMaster) async throws -> Void
+    private var captureID: UUID?
+    private var observationID: UUID?
+    private var engine: (any HarcMobileCaptureEngine)?
     private var pipeline: HarcMobileCapturePipeline?
     private var captureInput: HarcMobileCaptureInput?
     private var activeRoute: CaptureRouteDescriptor?
@@ -56,11 +118,20 @@ final class HarcMobileCaptureCoordinator {
         producingDeviceID: DeviceID,
         locations: HarcMobileCaptureLocations,
         storageExhaustionAfterCanonicalBytesForTesting: UInt64? = nil,
+        hardware: HarcMobileCaptureHardware = HarcMobileCaptureHardware(),
+        liveActivity: any HarcMobileCaptureActivity = HarcMobileLiveActivity(),
+        storageAttributes: any HarcMobileCaptureStorageAttributeApplying =
+            FoundationHarcMobileCaptureStorageAttributes(),
+        storage: HarcMobileStorageWorker = HarcMobileStorageWorker(),
         onCaptureActivityChanged: @escaping @MainActor (Bool) -> Void = { _ in },
         onFinalized: @escaping @MainActor (
             HarcMobileFinalizedMaster
-        ) throws -> Void
+        ) async throws -> Void
     ) {
+        self.storage = storage
+        self.hardware = hardware
+        self.liveActivity = liveActivity
+        self.storageAttributes = storageAttributes
         self.onCaptureActivityChanged = onCaptureActivityChanged
         self.producingDeviceID = producingDeviceID
         self.locations = locations
@@ -79,17 +150,25 @@ final class HarcMobileCaptureCoordinator {
         return nil
     }
 
+    private struct CaptureFormat: @unchecked Sendable {
+        let value: AVAudioFormat
+    }
+
     func start() async {
         guard state == .idle || isTerminalState else { return }
+        let trace = OSSignposter(subsystem: "com.harc.Harc", category: "Recording")
+        let interval = trace.beginInterval("Start recording", id: trace.makeSignpostID())
+        defer { trace.endInterval("Start recording", interval) }
+        let id = UUID()
+        captureID = id
         audioLevelMeter.reset()
         HarcMobilePlaybackSession.shared.beginCapture()
         state = .requestingPermission
-        let granted = await withCheckedContinuation { continuation in
-            AVAudioApplication.requestRecordPermission { allowed in
-                continuation.resume(returning: allowed)
-            }
-        }
+        let granted = await hardware.requestPermission()
+        trace.emitEvent("Permission returned")
+        guard captureID == id else { return }
         guard granted else {
+            captureID = nil
             HarcMobilePlaybackSession.shared.endCapture()
             state = .failed("Microphone access is required to record.")
             return
@@ -98,53 +177,53 @@ final class HarcMobileCaptureCoordinator {
         state = .starting
         var candidatePipeline: HarcMobileCapturePipeline?
         do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(
-                .record,
-                mode: .measurement,
-                options: [.allowBluetoothHFP]
-            )
-            try session.setActive(true)
-
-            let engine = AVAudioEngine()
-            let input = engine.inputNode
-            let format = input.outputFormat(forBus: 0)
+            try Task.checkCancellation()
+            guard hardware.canStart() else { throw CocoaError(.fileWriteNoPermission) }
+            let engine = try hardware.activate(true)
+            let format = engine.captureFormat
             guard format.sampleRate > 0, format.channelCount > 0 else {
                 throw HarcMobileAudioConversionError.unsupportedInputFormat
             }
             let startedAt = Date()
             let startedMonotonic = DispatchTime.now().uptimeNanoseconds
-            let pipeline = try HarcMobileCapturePipeline(
-                locations: locations,
-                producingDeviceID: producingDeviceID,
-                inputFormat: format,
-                tapFrameCapacity: Self.handoffFrameCapacity(
-                    inputSampleRate: format.sampleRate
-                ),
-                captureStartedAt: startedAt,
-                captureStartedMonotonicNanoseconds: startedMonotonic,
-                levelMeter: audioLevelMeter,
-                storageExhaustionAfterCanonicalBytesForTesting:
-                    storageExhaustionAfterCanonicalBytesForTesting
-            ) { [weak self] result in
+            let capacity = Self.handoffFrameCapacity(inputSampleRate: format.sampleRate)
+            let completion: HarcMobileCapturePipeline.Completion = { [weak self] result in
                 Task { @MainActor [weak self] in
-                    await self?.pipelineCompleted(result)
+                    await self?.pipelineCompleted(result, id: id)
                 }
             }
-            let captureInput = pipeline.initialInput
+            // AVAudioFormat is immutable here. Only the format snapshot crosses
+            // queues, never an audio engine, node, or session.
+            let snapshot = CaptureFormat(value: format)
+            let pipeline = try await storage.perform {
+                [locations, producingDeviceID, audioLevelMeter, storageAttributes,
+                 storageExhaustionAfterCanonicalBytesForTesting] in
+                try HarcMobileCapturePipeline(
+                    locations: locations, producingDeviceID: producingDeviceID,
+                    inputFormat: snapshot.value, tapFrameCapacity: capacity,
+                    captureStartedAt: startedAt,
+                    captureStartedMonotonicNanoseconds: startedMonotonic,
+                    levelMeter: audioLevelMeter, storageAttributes: storageAttributes,
+                    storageExhaustionAfterCanonicalBytesForTesting:
+                        storageExhaustionAfterCanonicalBytesForTesting,
+                    completion: completion
+                )
+            }
             candidatePipeline = pipeline
-            HarcMobileAudioTapInstaller.install(
-                on: input,
-                format: format,
-                captureInput: captureInput
-            )
-            engine.prepare()
-            try engine.start()
+            try Task.checkCancellation()
+            guard captureID == id, hardware.canStart() else { throw CocoaError(.fileWriteNoPermission) }
+            guard engine.captureFormat == format else {
+                throw HarcMobileAudioConversionError.unsupportedInputFormat
+            }
+            let captureInput = pipeline.initialInput
+            // Installing the tap precedes a throwing engine start. Own both
+            // resources before that call so the catch path can undo both.
             self.engine = engine
+            try engine.startCapture(input: captureInput, format: format)
             self.pipeline = pipeline
             self.captureInput = captureInput
             activeRoute = Self.routeDescriptor(
-                session.currentRoute,
+                AVAudioSession.sharedInstance().currentRoute,
                 sampleRate: format.sampleRate,
                 channelCount: UInt32(format.channelCount)
             )
@@ -154,16 +233,19 @@ final class HarcMobileCaptureCoordinator {
             liveActivity.start(
                 startedAt: startedAt,
                 durableSeconds: { [weak self] in self?.durableAudioSeconds ?? 0 },
-                stop: { [weak self] in self?.stop() }
+                stop: { [weak self] in
+                    guard self?.captureID == id else { return }
+                    self?.stop()
+                }
             )
         } catch {
+            captureID = nil
             teardownEngine()
             captureInput = nil
-            candidatePipeline?.abandonBeforeStart()
-            try? AVAudioSession.sharedInstance().setActive(
-                false,
-                options: .notifyOthersOnDeactivation
-            )
+            if let candidatePipeline {
+                try? await storage.perform { candidatePipeline.abandonBeforeStart() }
+            }
+            try? hardware.deactivate()
             HarcMobilePlaybackSession.shared.endCapture()
             state = .failed(error.localizedDescription)
         }
@@ -171,6 +253,13 @@ final class HarcMobileCaptureCoordinator {
 
     func stop() {
         finishCapture(reason: .userStopped, discontinuity: nil)
+    }
+
+    /// A writer admitted before a lock or background transition must not
+    /// arm the microphone after a quick return to the foreground. An ongoing
+    /// recording keeps its background entitlement and its own completion.
+    func invalidatePendingStart() {
+        if state == .starting { captureID = nil }
     }
 
     func resetTerminalState() {
@@ -190,34 +279,39 @@ final class HarcMobileCaptureCoordinator {
         discontinuity: HarcMobileTerminalCaptureDiscontinuity?
     ) {
         guard case .recording = state, let pipeline else { return }
+        retireCapturePath()
+        pipeline.requestFinish(reason: reason, discontinuity: discontinuity)
+    }
+
+    /// User Stop and spontaneous writer termination converge here. Stop
+    /// accepting callbacks synchronously, before registration can suspend.
+    private func retireCapturePath() {
+        guard case .recording = state else { return }
+        OSSignposter(subsystem: "com.harc.Harc", category: "Recording").emitEvent("Stop accepting audio")
         state = .stopping
+        removeObservers()
         liveActivity.finish()
         teardownEngine()
         activeRoute = nil
         captureInput = nil
         isReconfiguring = false
-        pipeline.requestFinish(reason: reason, discontinuity: discontinuity)
     }
 
     private func pipelineCompleted(
-        _ result: Result<HarcMobileFinalizedMaster, any Error>
+        _ result: Result<HarcMobileFinalizedMaster, any Error>,
+        id: UUID
     ) async {
-        liveActivity.finish()
+        guard captureID == id, pipeline != nil else { return }
+        retireCapturePath()
+        captureID = nil
         defer { HarcMobilePlaybackSession.shared.endCapture() }
         audioLevelMeter.reset()
         pipeline = nil
-        captureInput = nil
-        isReconfiguring = false
-        removeObservers()
         do {
-            let deactivate = {
-                try AVAudioSession.sharedInstance().setActive(
-                    false, options: .notifyOthersOnDeactivation
-                )
-            }
+            let deactivate = hardware.deactivate
             switch result {
             case .success(let master):
-                try Self.persistBeforeDeactivating(
+                try await Self.persistBeforeDeactivating(
                     master, persist: onFinalized, deactivate: deactivate
                 )
                 state = Self.terminalState(
@@ -235,13 +329,17 @@ final class HarcMobileCaptureCoordinator {
 
     static func persistBeforeDeactivating(
         _ master: HarcMobileFinalizedMaster,
-        persist: (HarcMobileFinalizedMaster) throws -> Void,
+        persist: @MainActor (HarcMobileFinalizedMaster) async throws -> Void,
         deactivate: () throws -> Void
-    ) throws {
+    ) async throws {
+        let trace = OSSignposter(subsystem: "com.harc.Harc", category: "Recording")
+        let interval = trace.beginInterval("Register recording", id: trace.makeSignpostID())
+        defer { trace.endInterval("Register recording", interval) }
         // Audio-session teardown must never prevent durable outbox registration.
         // A failed store insert is recovered from finalized metadata on launch.
         do {
-            try persist(master)
+            try await persist(master)
+            trace.emitEvent("Outbox registered")
         } catch {
             try? deactivate()
             throw error
@@ -260,13 +358,16 @@ final class HarcMobileCaptureCoordinator {
 
     private func teardownEngine() {
         guard let engine else { return }
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        engine.stopCapture()
         self.engine = nil
     }
 
     private func installObservers() {
         removeObservers()
+        // A queued notification from a previous engine must also be
+        // ignored after a successful route replacement in this capture.
+        let generation = UUID()
+        observationID = generation
         let center = NotificationCenter.default
         observers = [
             center.addObserver(
@@ -280,6 +381,7 @@ final class HarcMobileCaptureCoordinator {
                       AVAudioSession.InterruptionType(rawValue: typeValue)
                         == .began else { return }
                 Task { @MainActor [weak self] in
+                    guard self?.observationID == generation else { return }
                     self?.finishCapture(
                         reason: .systemEnded,
                         discontinuity: HarcMobileTerminalCaptureDiscontinuity(
@@ -300,6 +402,7 @@ final class HarcMobileCaptureCoordinator {
                     ] as? AVAudioSessionRouteDescription
                 ).flatMap { Self.routeDescriptor($0) }
                 Task { @MainActor [weak self] in
+                    guard self?.observationID == generation else { return }
                     let current = AVAudioSession.sharedInstance()
                     let currentRoute = Self.routeDescriptor(
                         current.currentRoute,
@@ -328,6 +431,7 @@ final class HarcMobileCaptureCoordinator {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
+                    guard self?.observationID == generation else { return }
                     self?.finishCapture(
                         reason: .systemEnded,
                         discontinuity: HarcMobileTerminalCaptureDiscontinuity(
@@ -343,6 +447,7 @@ final class HarcMobileCaptureCoordinator {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
+                    guard self?.observationID == generation else { return }
                     let session = AVAudioSession.sharedInstance()
                     self?.finishCapture(
                         reason: .systemEnded,
@@ -366,6 +471,7 @@ final class HarcMobileCaptureCoordinator {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
+                    guard self?.observationID == generation else { return }
                     let session = AVAudioSession.sharedInstance()
                     await self?.rebuildCapturePath(
                         discontinuity: HarcMobileTerminalCaptureDiscontinuity(
@@ -401,11 +507,8 @@ final class HarcMobileCaptureCoordinator {
         teardownEngine()
         var replacementPrepared = false
         do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setActive(true)
-            let replacementEngine = AVAudioEngine()
-            let node = replacementEngine.inputNode
-            let format = node.outputFormat(forBus: 0)
+            let replacementEngine = try hardware.activate(false)
+            let format = replacementEngine.captureFormat
             guard format.sampleRate > 0, format.channelCount > 0 else {
                 throw HarcMobileAudioConversionError.unsupportedInputFormat
             }
@@ -418,29 +521,23 @@ final class HarcMobileCaptureCoordinator {
                 discontinuity: discontinuity
             )
             replacementPrepared = true
-            guard case .recording = state else {
-                isReconfiguring = false
-                return
+            guard self.pipeline === pipeline, case .recording = state else { return }
+            guard replacementEngine.captureFormat == format else {
+                throw HarcMobileAudioConversionError.unsupportedInputFormat
             }
             self.engine = replacementEngine
             self.captureInput = replacement
-            HarcMobileAudioTapInstaller.install(
-                on: node,
-                format: format,
-                captureInput: replacement
-            )
-            replacementEngine.prepare()
-            try replacementEngine.start()
+            try replacementEngine.startCapture(input: replacement, format: format)
             activeRoute = Self.routeDescriptor(
-                session.currentRoute,
+                AVAudioSession.sharedInstance().currentRoute,
                 sampleRate: format.sampleRate,
                 channelCount: UInt32(format.channelCount)
             )
             isReconfiguring = false
             installObservers()
         } catch {
+            guard self.pipeline === pipeline, case .recording = state else { return }
             isReconfiguring = false
-            guard case .recording = state else { return }
             finishCapture(
                 reason: .systemEnded,
                 discontinuity: replacementPrepared ? nil : discontinuity
@@ -463,6 +560,7 @@ final class HarcMobileCaptureCoordinator {
     }
 
     private func removeObservers() {
+        observationID = nil
         for observer in observers {
             NotificationCenter.default.removeObserver(observer)
         }

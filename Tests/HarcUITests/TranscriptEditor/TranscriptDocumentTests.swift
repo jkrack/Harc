@@ -223,6 +223,25 @@ struct TranscriptDocumentTests {
         #expect(transcript.manualEditAt != nil)
     }
 
+    @Test("Saving user edits never mutates a content-addressed transcript")
+    func immutableEvidenceIsPreserved() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let wav = dir.appendingPathComponent("session.wav")
+        let derived = dir.appendingPathComponent(".harc-derived")
+        try FileManager.default.createDirectory(at: derived, withIntermediateDirectories: true)
+        let json = derived.appendingPathComponent("host-transcript-fixture.json")
+        try writeJSON(SessionTranscript(
+            startedAt: Date(), endedAt: Date(), audioPath: wav.path,
+            joinedText: "original", words: [], speakers: [], chunks: []
+        ), to: json)
+        let original = try Data(contentsOf: json)
+        let recording = Recording(wavPath: wav.path, jsonPath: json.path, startedAt: Date())
+        _ = try TranscriptDocument.load(recording: recording).save(editedText: "new")
+        #expect(try Data(contentsOf: json) == original)
+        #expect(TranscriptDocument.load(recording: recording).initialText == "new")
+    }
+
     @Test("save succeeds even when JSON is missing (no stamp, no throw)")
     func saveWithoutJSON() throws {
         let dir = try makeTempDir()

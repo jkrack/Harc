@@ -26,82 +26,116 @@ public extension DictationRecording {
     func currentAudioURL() async -> URL? { nil }
 }
 
+import Synchronization
+
 public actor MicDictationRecorder: DictationRecording {
     private let mic: any MicCaptureSource
-    nonisolated(unsafe) private let mixer = AudioMixer()
-    nonisolated(unsafe) private var writer: AudioFileWriter?
-
+    private let destination: URL
+    private let write: @Sendable (AudioFileWriter, AVAudioPCMBuffer) throws -> Void
+    private nonisolated let integrityFailed = Atomic(false)
     public nonisolated let levels: AsyncStream<Float>
     nonisolated private let levelsContinuation: AsyncStream<Float>.Continuation
 
-    private var cacheURL: URL?
-    private var pumpTask: Task<Void, Never>?
+    private var pumpTask: Task<Void, Error>?
+    private var stopTask: Task<Void, Never>?
+    private var started = false
 
     public init(mic: any MicCaptureSource = MicCapture()) {
+        self.init(mic: mic, destination: Self.newCacheURL())
+    }
+
+    init(
+        mic: any MicCaptureSource, destination: URL,
+        write: @escaping @Sendable (AudioFileWriter, AVAudioPCMBuffer) throws -> Void = { try $0.write($1) }
+    ) {
         self.mic = mic
-        var cont: AsyncStream<Float>.Continuation!
-        self.levels = AsyncStream(bufferingPolicy: .bufferingNewest(2)) { cont = $0 }
-        self.levelsContinuation = cont
+        self.destination = destination
+        self.write = write
+        (levels, levelsContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(2))
     }
 
     public func start() async throws {
+        guard !started else { throw AudioError.audioEngineFailed("dictation already started") }
+        started = true
         try await mic.requestPermission()
-        let cache = Self.newCacheURL()
-        self.cacheURL = cache
-        self.writer = try AudioFileWriter(url: cache)
-        let stream = try await mic.start()
-        self.pumpTask = Task.detached { [self, carrier = DictationStreamCarrier(stream: stream)] in
-            for await buffer in carrier.stream {
-                self.ingest(buffer)
+        try Task.checkCancellation()
+        await mic.setIntegrityHandler { [weak self] _ in
+            self?.integrityFailed.store(true, ordering: .relaxed)
+        }
+        try Task.checkCancellation()
+        let writer = try AudioFileWriter(url: destination)
+        let stream: AsyncStream<AVAudioPCMBuffer>
+        do {
+            stream = try await mic.start()
+            try Task.checkCancellation()
+        } catch {
+            await stopSource()
+            try? writer.close()
+            try? FileManager.default.removeItem(at: destination)
+            throw error
+        }
+        // Transfer both mutable components to one consumer. No concurrent
+        // close from the actor while draining (or aborting) the writer.
+        pumpTask = Task.detached { [weak self, levelsContinuation, write,
+                                    carrier = DictationStreamCarrier(stream: stream)] in
+            defer { levelsContinuation.finish() }
+            let mixer = AudioMixer()
+            do {
+                for await buffer in carrier.stream {
+                    let mono = try mixer.processMic(buffer)
+                    try write(writer, mono)
+                    levelsContinuation.yield(Self.level(mono))
+                }
+                try writer.close()
+            } catch {
+                try? writer.close()
+                await self?.stopSource()
+                throw error
             }
         }
     }
 
-    /// `nonisolated` so the pump task can call it without hopping the actor and
-    /// without moving the non-Sendable buffer across an isolation boundary.
-    /// The pump is the only caller and runs single-threaded, so the
-    /// `nonisolated(unsafe)` mixer/writer are never touched concurrently.
-    nonisolated private func ingest(_ buffer: AVAudioPCMBuffer) {
-        do {
-            let mono = try mixer.processMic(buffer)
-            try writer?.write(mono)
-            levelsContinuation.yield(Self.level(mono))
-        } catch {
-            // Best-effort: drop a bad buffer rather than tearing down capture.
-        }
-    }
-
     public func currentAudioURL() async -> URL? {
-        cacheURL
+        pumpTask == nil ? nil : destination
     }
 
     public func stop() async throws -> URL {
-        await finishCapture()
-        guard let cache = cacheURL else {
+        guard let pump = pumpTask else {
             throw AudioError.audioEngineFailed("dictation stop called before start")
         }
-        try writer?.close()
-        writer = nil
-        cacheURL = nil
-        return cache
+        pumpTask = nil
+        // MicCaptureSource.stop finishes the stream. Normal Stop must drain
+        // every accepted buffer before finalizing the WAV, never cancel it.
+        await stopSource()
+        do {
+            try await pump.value
+            guard !integrityFailed.load(ordering: .relaxed) else {
+                throw AudioError.audioEngineFailed("Dictation audio was interrupted. Please try again.")
+            }
+            return destination
+        } catch {
+            try? FileManager.default.removeItem(at: destination)
+            throw error
+        }
     }
 
     public func cancel() async {
-        await finishCapture()
-        try? writer?.close()
-        writer = nil
-        if let cache = cacheURL {
-            try? FileManager.default.removeItem(at: cache)
-        }
-        cacheURL = nil
+        guard let pump = pumpTask else { return }
+        pumpTask = nil
+        pump.cancel()
+        await stopSource()
+        _ = await pump.result
+        try? FileManager.default.removeItem(at: destination)
     }
 
-    private func finishCapture() async {
-        await mic.stop()
-        pumpTask?.cancel()
-        _ = await pumpTask?.value
-        pumpTask = nil
-        levelsContinuation.finish()
+    private func stopSource() async {
+        if let stopTask {
+            await stopTask.value
+            return
+        }
+        let task = Task { [mic] in await mic.stop() }
+        stopTask = task
+        await task.value
     }
 
     static func newCacheURL() -> URL {

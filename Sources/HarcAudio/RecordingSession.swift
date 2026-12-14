@@ -1,4 +1,5 @@
 import Foundation
+import os
 @preconcurrency import AVFoundation
 @preconcurrency import AVFAudio
 import HarcClient
@@ -135,6 +136,9 @@ public actor RecordingSession {
     /// through the ordinary chunking path rather than needing a second one.
     public func start(at date: Date, preRoll: [Int16] = [],
                       prepareCapture: @Sendable (URL) throws -> Void = { _ in }) async throws {
+        let trace = OSSignposter(subsystem: "com.harc.Harc", category: "Recording")
+        let interval = trace.beginInterval("Start recording", id: trace.makeSignpostID())
+        defer { trace.endInterval("Start recording", interval) }
         try await mic.requestPermission()
         do {
             try await systemAudio.requestPermission()
@@ -186,7 +190,9 @@ public actor RecordingSession {
             await transcriber.start(audioURL: cache)
         }
 
+        trace.emitEvent("Request microphone stream")
         let micStream = try await mic.start()
+        trace.emitEvent("Microphone stream started")
         let sysStream: AsyncStream<AVAudioPCMBuffer>?
         if systemAudioAvailable {
             do {
@@ -244,6 +250,9 @@ public actor RecordingSession {
     /// Release capture devices and make every accepted frame durable. The
     /// returned finalizer belongs only to this recording, even after a new start.
     public func closeCapture() async throws -> ClosedRecording {
+        let trace = OSSignposter(subsystem: "com.harc.Harc", category: "Recording")
+        let interval = trace.beginInterval("Close recording", id: trace.makeSignpostID())
+        defer { trace.endInterval("Close recording", interval) }
         captureActive = false
         captureProgressTask?.cancel()
         captureProgressTask = nil
@@ -253,6 +262,7 @@ public actor RecordingSession {
         // value and transcription. Sample it at the stop-accepting boundary,
         // before pump draining, writer close, retries, or diarization can add
         // non-capture latency to the recording's duration.
+        trace.emitEvent("Inputs stopped")
         let endedAt = Date()
         let endedMonotonicNanoseconds = DispatchTime.now().uptimeNanoseconds
         // Drain, don't cancel: both capture streams were just finished, so
@@ -280,6 +290,7 @@ public actor RecordingSession {
         guard let writer, let cache = cacheURL, let startedAt else {
             throw AudioError.audioEngineFailed("stop called before start")
         }
+        trace.emitEvent("Pump drained")
         do { try writer.close() }
         catch {
             integrity.observe(.mixed, .writerFailure)

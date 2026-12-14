@@ -331,14 +331,7 @@ extension HarcWindowRootView {
             _ = await (observation, inspectorData)
         }
         .onChange(of: transcriptSearchText) { _, _ in
-            transcriptSearchIndex = 0
-            syncFindHighlight()
-        }
-        .onChange(of: editorText) { _, _ in
-            editorTextDidChange()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
-            flushPendingDetailEditsForTermination()
+            updateTranscriptSearch()
         }
         .onReceive(playerModel.$currentTime) { time in
             updatePlaybackHighlight(at: time)
@@ -449,7 +442,7 @@ extension HarcWindowRootView {
     }
 
     private var hasTranscriptContent: Bool {
-        !editorText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        editorText.rangeOfCharacter(from: .whitespacesAndNewlines.inverted) != nil
     }
 
     var transcriptEditorBody: some View {
@@ -465,8 +458,8 @@ extension HarcWindowRootView {
                     subtitle: err
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if editorText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                      !editorDirty, detailDocument?.initialText.isEmpty != false {
+            } else if !editorDirty, lastAutosaveAt == nil,
+                      detailDocument?.initialText.isEmpty != false, !hasTranscriptContent {
                 EmptyStateView(
                     icon: "doc.text.magnifyingglass",
                     title: "No transcript available",
@@ -475,7 +468,14 @@ extension HarcWindowRootView {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 TranscriptDetailEditor(
-                    text: $editorText,
+                    text: Binding(
+                        get: { editorText },
+                        set: { [generation = transcriptLoadGeneration] text in
+                            guard generation == transcriptLoadGeneration, editorText != text else { return }
+                            editorText = text
+                            editorTextDidChange()
+                        }
+                    ),
                     highlightRange: editorHighlight,
                     onCommandClick: { offset in seekToWord(atCharOffset: offset) },
                     timestampForOffset: { offset in
@@ -485,6 +485,7 @@ extension HarcWindowRootView {
                         return detailDocument?.wordIndex.wordAt(charOffset: offset)?.word.startMs
                     }
                 )
+                .disabled(bridge.transcriptEditingSuspended)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 // AppKit rulers may otherwise draw outside the frame
                 // SwiftUI assigns during split-view relayout, producing
@@ -497,55 +498,50 @@ extension HarcWindowRootView {
     // MARK: - Editing lifecycle
 
     func editorTextDidChange() {
-        guard let doc = detailDocument else { return }
-        // Undo can return to the initially loaded text after another edit has
-        // already autosaved. Compare with the persisted text, not the load
-        // snapshot, so that undo is itself saved.
-        guard editorText != (lastSavedEditorText ?? doc.initialText) || editorDirty else { return }
+        guard let doc = detailDocument, let key = editorKey else { return }
+        // Undo back to the loaded text must supersede an earlier in-flight
+        // save too. Every actual binding mutation gets its own revision.
         editorDirty = true
-        // Word ranges no longer line up once the text shifts — stop
-        // highlighting rather than highlight the wrong words. This is the
-        // subtle version of the old "timestamps approximate" banner.
+        editorRevision = UUID()
+        editorSaveError = nil
         editorHighlight = nil
-        scheduleAutosave()
-    }
-
-    /// Autosave on pause: ~2s after the last keystroke. ⌘S flushes
-    /// immediately; switching selection flushes synchronously.
-    func scheduleAutosave() {
-        autosaveTask?.cancel()
-        autosaveTask = Task { [text = editorText] in
-            try? await Task.sleep(for: .seconds(2))
-            guard !Task.isCancelled else { return }
-            await performAutosave(text: text)
-        }
-    }
-
-    func performAutosave(text: String) async {
-        guard let doc = detailDocument, editorDirty else { return }
-        do {
-            _ = try doc.save(editedText: text)
-            if let id = doc.recordingID {
-                try await store.updateTranscriptText(id: id, text: text)
+        updateTranscriptSearch()
+        speakerBoundaries = []
+        let edit = TranscriptSaveCoordinator.Edit(
+            key: key, generation: transcriptLoadGeneration, revision: editorRevision,
+            document: doc, previous: lastSavedEditorText ?? doc.initialText, text: editorText
+        )
+        bridge.transcriptSaves.stage(edit, commit: { [store] id, text in
+            try await store.updateTranscriptText(id: id, text: text)
+        }) { saved, result in
+            guard editorKey == saved.key, transcriptLoadGeneration == saved.generation,
+                  editorRevision == saved.revision else { return }
+            switch result {
+            case .success(let receipt):
+                detailDocument = receipt.document
+                speakerBoundaries = receipt.boundaries
+                transcriptText = saved.text
+                editorDirty = false
+                editorSaveError = nil
+                lastSavedEditorText = saved.text
+                lastAutosaveAt = Date()
+                offerVocabularyCorrections(receipt.corrections)
+            case .failure(let error):
+                editorSaveError = "Couldn't save: \(error.localizedDescription)"
             }
-            editorDirty = (editorText != text)
-            editorSaveError = nil
-            lastAutosaveAt = Date()
-            offerVocabularyCorrections(newText: text)
-        } catch {
-            editorSaveError = "Couldn't save: \(error.localizedDescription)"
         }
     }
 
-    /// Corrections should feed the vocabulary (#101): diff the edit against
-    /// the last saved text, offer "Always replace X → Y" for
-    /// proper-noun-ish fixes. One click adds; nothing is ever added
-    /// silently; dismissals hold for the session.
-    func offerVocabularyCorrections(newText: String) {
-        defer { lastSavedEditorText = newText }
-        guard let old = lastSavedEditorText, old != newText else { return }
+    func saveDetailNow() {
+        guard let key = editorKey, editorDirty else { return }
+        // A previously failed draft may have been restored in a new view.
+        if editorSaveError != nil { editorTextDidChange() }
+        bridge.transcriptSaves.flush(key)
+    }
+
+    func offerVocabularyCorrections(_ corrections: [VocabularyCorrectionDetector.Candidate]) {
         let existing = Set(prefs.vocabulary.entries.map { $0.from.lowercased() })
-        let fresh = VocabularyCorrectionDetector.detect(old: old, new: newText)
+        let fresh = corrections
             .filter { !existing.contains($0.from.lowercased()) }
             .filter { !dismissedVocabPairs.contains($0) }
         guard !fresh.isEmpty else { return }
@@ -590,47 +586,12 @@ extension HarcWindowRootView {
         }
     }
 
-    /// Synchronous flush used when the selection is about to change — the
-    /// debounce must not lose the last two seconds of typing.
     func flushPendingDetailEdits(previousSelection: LibrarySelection?) {
-        autosaveTask?.cancel()
-        guard case .recording(let wavPath) = previousSelection,
-              let doc = detailDocument, editorDirty else { return }
-        let text = editorText
-        let recID = doc.recordingID
-        Task.detached { [store] in
-            _ = try? doc.save(editedText: text)
-            if let recID {
-                try? await store.updateTranscriptText(id: recID, text: text)
-            }
-            _ = wavPath
-        }
-        // Commit any pending title edit through the same exit.
+        guard case .recording(let wavPath) = previousSelection, editorDirty else { return }
+        saveDetailNow()
         if let rec = libraryVM.recordings.first(where: { $0.wavPath == wavPath }) {
             commitTitle(for: rec)
         }
-    }
-
-    /// ⌘Q inside the 2 s debounce used to drop the edit on the floor: the
-    /// on-screen state promised a save that never ran. At termination the
-    /// async flush shape is useless — a detached Task doesn't outlive the
-    /// process — so this one blocks: the OKF file save is synchronous, and
-    /// the DB write gets a bounded wait. Blocking the main thread for up to
-    /// a few seconds during quit is the correct trade against losing text.
-    func flushPendingDetailEditsForTermination() {
-        autosaveTask?.cancel()
-        guard let doc = detailDocument, editorDirty else { return }
-        let text = editorText
-        _ = try? doc.save(editedText: text)
-        if let id = doc.recordingID {
-            let done = DispatchSemaphore(value: 0)
-            Task.detached { [store] in
-                try? await store.updateTranscriptText(id: id, text: text)
-                done.signal()
-            }
-            _ = done.wait(timeout: .now() + 3)
-        }
-        editorDirty = false
     }
 
     func commitTitle(for recording: Recording) {
@@ -781,8 +742,7 @@ extension HarcWindowRootView {
             }
             .keyboardShortcut("f", modifiers: [.command])
             Button("Save transcript now") {
-                autosaveTask?.cancel()
-                Task { await performAutosave(text: editorText) }
+                saveDetailNow()
             }
             .keyboardShortcut("s", modifiers: [.command])
             .disabled(recordingDetailSection != .transcript)
@@ -806,10 +766,26 @@ extension HarcWindowRootView {
         transcriptSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    var transcriptSearchMatches: [TranscriptSearchMatch] {
+    /// Status, both buttons and the highlight share a single search result.
+    /// A delayed search cannot replace results for a new query or document.
+    func updateTranscriptSearch() {
+        transcriptSearchTask?.cancel()
+        transcriptSearchMatches = []
+        transcriptSearchIndex = 0
         let query = transcriptSearchQuery
-        guard !query.isEmpty else { return [] }
-        return TranscriptFind.matches(in: editorText, query: query)
+        guard !query.isEmpty else {
+            editorHighlight = nil
+            return
+        }
+        let generation = transcriptLoadGeneration
+        let revision = editorRevision
+        transcriptSearchTask = Task { [text = editorText] in
+            let matches = await TranscriptFind.search(in: text, query: query)
+            guard !Task.isCancelled, generation == transcriptLoadGeneration,
+                  revision == editorRevision, query == transcriptSearchQuery else { return }
+            transcriptSearchMatches = matches
+            syncFindHighlight()
+        }
     }
 
     var transcriptSearchStatus: String {
@@ -841,29 +817,6 @@ extension HarcWindowRootView {
         guard !matches.isEmpty else { return }
         transcriptSearchIndex = (transcriptSearchIndex - 1 + matches.count) % matches.count
         syncFindHighlight()
-    }
-
-    /// Speaker turns in flat text: line starts that look like "Name: ".
-    /// Computed at load; jumping moves the highlight (and the scroll) to the
-    /// start of the neighboring turn relative to the current highlight.
-    nonisolated static func speakerTurnOffsets(in text: String) -> [Int] {
-        let ns = text as NSString
-        var offsets: [Int] = []
-        var lineStart = 0
-        while lineStart < ns.length {
-            var lineEnd = 0
-            var contentsEnd = 0
-            ns.getLineStart(nil, end: &lineEnd, contentsEnd: &contentsEnd,
-                            for: NSRange(location: lineStart, length: 0))
-            let line = ns.substring(with: NSRange(location: lineStart, length: contentsEnd - lineStart))
-            if let colon = line.firstIndex(of: ":"),
-               line.distance(from: line.startIndex, to: colon) <= 40,
-               !line[..<colon].trimmingCharacters(in: .whitespaces).isEmpty {
-                offsets.append(lineStart)
-            }
-            lineStart = lineEnd
-        }
-        return offsets
     }
 
     func jumpToSpeakerBoundary(forward: Bool) {

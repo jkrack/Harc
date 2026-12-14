@@ -9,9 +9,18 @@ enum HarcMobileUploadPreparation {
     @MainActor
     static func artifacts<Artifact>(
         origin: OriginRecordingID, store: HarcTransferStore,
+        storage: HarcMobileStorageWorker = HarcMobileStorageWorker(),
         encode: @MainActor () async throws -> [Artifact]
     ) async throws -> [Artifact]? {
-        guard try store.uploadBeginIntent(for: origin) == nil else { return nil }
+        let needsEncoding = try await storage.perform {
+            guard let active = try store.activeAdoption() else {
+                throw HarcMobileTransferError.notPaired
+            }
+            _ = try store.authorizingAdoption(for: active.tuple, requiredScope: .recordingUploadOwn)
+            return try store.uploadBeginIntent(for: origin) == nil
+        }
+        guard needsEncoding else { return nil }
+        try Task.checkCancellation()
         return try await encode()
     }
 
@@ -62,8 +71,10 @@ enum HarcMobileUploadPreparation {
             }
             boundTuple = attempt.trustTuple
         } else {
-            // A new local capture has no frozen Host binding yet. The normal
-            // connector/uploader still requires an authorizing adoption.
+            // This is only an admission hint. Current authenticated session,
+            // upload scope and frozen bindings remain mandatory at send time.
+            guard let active = try store.activeAdoption() else { throw HarcMobileTransferError.notPaired }
+            guard active.hasActiveGrantStatus else { throw HarcMobileHostSessionConnectorError.pairingRepairRequired }
             return true
         }
         guard let active = try store.activeAdoption() else { return false }
@@ -77,7 +88,7 @@ enum HarcMobileTransferWorkQueue {
     static func drain<Work, ID: Hashable>(
         identity: (Work) -> ID,
         next: () -> Work?,
-        shouldAttempt: (Work) throws -> Bool,
+        shouldAttempt: (Work) async throws -> Bool,
         process: (Work) async throws -> Void,
         skipped: (Work) -> Void,
         failed: (Work, any Error) throws -> Void
@@ -86,7 +97,7 @@ enum HarcMobileTransferWorkQueue {
         while !Task.isCancelled, let work = next() {
             guard attempted.insert(identity(work)).inserted else { skipped(work); continue }
             do {
-                guard try shouldAttempt(work) else { skipped(work); continue }
+                guard try await shouldAttempt(work) else { skipped(work); continue }
                 try await process(work)
             } catch {
                 // The failure callback may throw for a true global stop.
@@ -94,5 +105,19 @@ enum HarcMobileTransferWorkQueue {
                 try failed(work, error)
             }
         }
+    }
+}
+
+/// The serial encoder samples this flag between chunks, never on an audio tap.
+/// A paused pass leaves completed immutable chunks for exact verification on retry.
+final class HarcMobileEncodingGate: @unchecked Sendable {
+    enum Paused: Error { case captureActive }
+    private let lock = NSLock()
+    private var active = false
+
+    func setActive(_ active: Bool) { lock.withLock { self.active = active } }
+
+    func check() throws {
+        if lock.withLock({ active }) { throw Paused.captureActive }
     }
 }

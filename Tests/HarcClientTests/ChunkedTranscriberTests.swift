@@ -47,6 +47,279 @@ struct ChunkedTranscriberTests {
         try file.write(from: buf)
     }
 
+    private actor HeldFirstChunk: TranscribingClient {
+        var held: CheckedContinuation<Void, Never>?
+        var calls = 0
+        var wasCancelled = false
+
+        func transcribe(audioPath: String, diarize: Bool, vad: Bool) async throws -> TranscribeResult {
+            calls += 1
+            if calls == 1 {
+                #expect(try AVAudioFile(forReading: URL(fileURLWithPath: audioPath)).length == 32_000)
+                await withCheckedContinuation { held = $0 }
+                wasCancelled = Task.isCancelled
+            }
+            return TranscribeResult(text: "first", words: [], speakers: [], processingMs: 1)
+        }
+        func release() {
+            held?.resume()
+            held = nil
+        }
+    }
+
+    @Test("Stop completes before a held preview, retains its WAV and rejects its late text")
+    func stopDoesNotWaitForPreview() async throws {
+        actor HeldPreview: TranscribingClient {
+            var held: CheckedContinuation<Void, Never>?
+            var paths: [String] = []
+            var retired = false
+            var completed = false
+
+            func transcribe(audioPath: String, diarize: Bool, vad: Bool) async throws -> TranscribeResult {
+                paths.append(audioPath)
+                if paths.count == 1 {
+                    await withCheckedContinuation { held = $0 }
+                    retired = Task.isCancelled
+                    return TranscribeResult(text: "obsolete", words: [], speakers: [], processingMs: 1)
+                }
+                return TranscribeResult(text: "final", words: [], speakers: [], processingMs: 1)
+            }
+
+            func markCompleted() { completed = true }
+
+            func release() {
+                held?.resume()
+                held = nil
+            }
+        }
+        let url = tempWAVPath()
+        defer { try? FileManager.default.removeItem(at: url) }
+        try writeSineWAV(to: url, seconds: 4)
+        let client = HeldPreview()
+        let transcriber = ChunkedTranscriber(
+            client: client, vadEnabled: false, livePreviewIntervalSeconds: 0.01, livePreviewWindowSeconds: 1.5
+        )
+        await transcriber.start(audioURL: url)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while await client.held == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(await client.held != nil)
+        let previewPath = try #require(await client.paths.first)
+        #expect(try AVAudioFile(forReading: URL(fileURLWithPath: previewPath)).length == 24_000)
+        let stop = Task {
+            let result = try await transcriber.finalize(startedAt: Date(), endedAt: Date())
+            await client.markCompleted()
+            return result
+        }
+        let limit = ContinuousClock.now + .seconds(3)
+        while await !client.completed, ContinuousClock.now < limit {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await client.completed)
+        #expect(await client.paths.count == 2)
+        #expect(FileManager.default.fileExists(atPath: previewPath))
+        await client.release()
+        let result = try await stop.value
+        #expect(result.transcript.joinedText == "final")
+        let cleanupLimit = ContinuousClock.now + .seconds(3)
+        while FileManager.default.fileExists(atPath: previewPath), ContinuousClock.now < cleanupLimit {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await client.retired)
+        #expect(!FileManager.default.fileExists(atPath: previewPath))
+        var updates: [String] = []
+        for await update in await transcriber.updates { updates.append(update.joinedTextSoFar) }
+        #expect(updates == ["final"])
+    }
+
+    @Test("sparse energetic audio retries only if the VAD gate could have been applied")
+    func vadApplicationGatesRetry() async throws {
+        let url = tempWAVPath()
+        defer { try? FileManager.default.removeItem(at: url) }
+        try writeSineWAV(to: url, seconds: 4)
+        let cases: [(String, Bool?, [Bool])] = [
+            ("apple-speech-transcriber", nil, [true]),
+            ("apple-speech-transcriber", false, [true]),
+            ("legacy", false, [true]),
+            ("legacy", true, [true, false]),
+            ("legacy", nil, [true, false])
+        ]
+        for (engine, applied, expected) in cases {
+            let first = TranscribeResult(text: "test", words: [], speakers: [], processingMs: 1,
+                                         sttModelID: engine, vadApplied: applied)
+            let decoded = try JSONDecoder().decode(TranscribeResult.self, from: JSONEncoder().encode(first))
+            #expect(decoded.vadApplied == applied)
+            let client = FakeClient(results: [decoded])
+            let transcriber = ChunkedTranscriber(client: client, livePreviewIntervalSeconds: 0)
+            await transcriber.start(audioURL: url)
+            let result = try await transcriber.finalize(startedAt: Date(), endedAt: Date())
+            #expect(await client.calls.map(\.vad) == expected)
+            #expect(result.transcript.joinedText == "test")
+        }
+    }
+
+    @Test("a slow display receives the latest snapshot while all committed chunks survive")
+    func newestDisplaySnapshot() async throws {
+        let url = tempWAVPath()
+        defer { try? FileManager.default.removeItem(at: url) }
+        try writeSineWAV(to: url, seconds: 2.5)
+        let client = FakeClient(results: ["a", "b", "c"].map {
+            TranscribeResult(text: $0, words: [], speakers: [], processingMs: 1)
+        })
+        let transcriber = ChunkedTranscriber(client: client, vadEnabled: false, chunkDurationSeconds: 1,
+                                             livePreviewIntervalSeconds: 0, chunkOverlapSeconds: 0)
+        await transcriber.start(audioURL: url)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while await client.calls.count < 2, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let final = try await transcriber.finalize(startedAt: Date(), endedAt: Date())
+        #expect(final.transcript.chunks.map(\.text) == ["a", "b", "c"])
+        var snapshots: [String] = []
+        for await update in await transcriber.updates { snapshots.append(update.joinedTextSoFar) }
+        #expect(snapshots == ["a b c"])
+    }
+
+    @Test("a held first decoder leaves bounded catch-up slices and an exact final remainder")
+    func boundedCatchUp() async throws {
+        let url = tempWAVPath()
+        defer { try? FileManager.default.removeItem(at: url) }
+        try writeSineWAV(to: url, seconds: 9.25)
+        let original = try Data(contentsOf: url)
+        let client = HeldFirstChunk()
+        let transcriber = ChunkedTranscriber(
+            client: client, vadEnabled: false, chunkDurationSeconds: 2,
+            livePreviewIntervalSeconds: 0, chunkOverlapSeconds: 0
+        )
+        await transcriber.start(audioURL: url)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while await client.held == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        await transcriber.stopPolling()
+        try #require(await client.held != nil)
+        await client.release()
+        let result = try await transcriber.finalize(startedAt: Date(), endedAt: Date())
+        #expect(await !client.wasCancelled)
+        #expect(result.transcript.chunks.map(\.startMs) == [0, 2_000, 4_000, 6_000, 8_000])
+        #expect(result.transcript.chunks.map(\.endMs) == [2_000, 4_000, 6_000, 8_000, 9_250])
+        #expect(result.transcript.processingCoverage == .complete)
+        #expect(try Data(contentsOf: url) == original)
+    }
+
+    @Test("an unreadable final extent cannot turn two of four seconds into complete coverage")
+    func inaccessibleTailFailsFinalization() async throws {
+        let url = tempWAVPath()
+        let parked = tempWAVPath()
+        defer {
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: parked)
+        }
+        try writeSineWAV(to: url, seconds: 4)
+        let original = try Data(contentsOf: url)
+        let client = HeldFirstChunk()
+        let transcriber = ChunkedTranscriber(
+            client: client, vadEnabled: false, chunkDurationSeconds: 2,
+            livePreviewIntervalSeconds: 0, chunkOverlapSeconds: 0
+        )
+        await transcriber.start(audioURL: url)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while await client.held == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        await transcriber.stopPolling()
+        try #require(await client.held != nil)
+        try FileManager.default.moveItem(at: url, to: parked)
+        await client.release()
+        let start = Date()
+        // The wall clock deliberately disagrees with the recording length.
+        do {
+            let result = try await transcriber.finalize(startedAt: start, endedAt: start.addingTimeInterval(9))
+            Issue.record("Unknown final extent returned chunk ends \(result.transcript.chunks.map(\.endMs)), coverage \(String(describing: result.transcript.processingCoverage))")
+        } catch ClientError.chunkerFailed {
+            // Audio-first recovery may retry from the intact master.
+        }
+        try FileManager.default.moveItem(at: parked, to: url)
+        #expect(try Data(contentsOf: url) == original)
+        #expect(await client.calls == 1)
+    }
+
+    @Test("temporary slice errors retry the same cursor or publish visible frame-derived gaps",
+          arguments: [false, true])
+    func temporaryTailWriteFailure(recover: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("fixture.wav")
+        try writeSineWAV(to: url, seconds: 4)
+        let original = try Data(contentsOf: url)
+        let client = HeldFirstChunk()
+        let transcriber = ChunkedTranscriber(
+            client: client, vadEnabled: false, chunkDurationSeconds: 2,
+            livePreviewIntervalSeconds: 0, chunkOverlapSeconds: 0
+        )
+        await transcriber.setFinalSliceDirectory { attempt in
+            recover && attempt > 0 ? root : root.appendingPathComponent("does-not-exist")
+        }
+        await transcriber.start(audioURL: url)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while await client.held == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        await transcriber.stopPolling()
+        try #require(await client.held != nil)
+        await client.release()
+        let start = Date()
+        let result = try await transcriber.finalize(startedAt: start, endedAt: start.addingTimeInterval(9))
+        #expect(await !client.wasCancelled)
+        #expect(result.transcript.chunks.map(\.endMs) == [2_000, 4_000])
+        #expect(try Data(contentsOf: url) == original)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == ["fixture.wav"])
+        if recover {
+            #expect(await client.calls == 2)
+            #expect(result.transcript.processingCoverage == .complete)
+            #expect(await transcriber.failedRanges.isEmpty)
+        } else {
+            #expect(await client.calls == 1)
+            let marker = UntranscribedAudioMarker.text(startMs: 2_000, endMs: 4_000)
+            #expect(result.transcript.joinedText == "first " + marker)
+            #expect(result.transcript.processingCoverage?.failedRanges == [
+                .init(startMs: 2_000, endMs: 4_000, reasonCode: "stt.slice_failed")
+            ])
+            try TranscriptWriter.writeSiblings(transcript: result.transcript, nextTo: url)
+            let markdown = try String(contentsOf: root.appendingPathComponent("fixture.md"), encoding: .utf8)
+            #expect(OKFMarkdown.extractTranscript(from: markdown) == "first " + marker)
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .secondsSince1970
+            let json = try decoder.decode(SessionTranscript.self, from: Data(contentsOf: root.appendingPathComponent("fixture.json")))
+            #expect(json.processingCoverage == result.transcript.processingCoverage)
+        }
+    }
+
+    @Test("short final PCM cannot be mistaken for a complete recording")
+    func shortFinalMaster() async throws {
+        let url = tempWAVPath()
+        defer { try? FileManager.default.removeItem(at: url) }
+        try writeSineWAV(to: url, seconds: 4)
+        let bytes = try Data(contentsOf: url)
+        try bytes.dropLast(32_000).write(to: url)
+        let client = FakeClient(results: [])
+        let transcriber = ChunkedTranscriber(client: client, livePreviewIntervalSeconds: 0)
+        await transcriber.start(audioURL: url)
+        await #expect(throws: ClientError.self) {
+            try await transcriber.finalize(startedAt: Date(), endedAt: Date())
+        }
+        #expect(await client.calls.isEmpty)
+        // A fresh attempt can read the fully restored original master.
+        try bytes.write(to: url)
+        let retry = ChunkedTranscriber(client: client, vadEnabled: false, livePreviewIntervalSeconds: 0)
+        await retry.start(audioURL: url)
+        let result = try await retry.finalize(startedAt: Date(), endedAt: Date())
+        #expect(result.transcript.processingCoverage == .complete)
+        #expect(result.transcript.chunks.map(\.endMs) == [4_000])
+    }
+
     @Test("finalize assembles chunk results with rebased word timings")
     func assemblesMultipleChunks() async throws {
         let url = tempWAVPath()
@@ -742,6 +1015,8 @@ struct ChunkedTranscriberLivePreviewTests {
             return first
         }
         let callsBeforeStop = await fake.calls.count
+        // RecordingSession closes the growing writer before finalization.
+        file.close()
         _ = try await transcriber.finalize(startedAt: Date(), endedAt: Date())
 
         #expect(callsBeforeStop >= 1, "expected at least one preview pass while recording")

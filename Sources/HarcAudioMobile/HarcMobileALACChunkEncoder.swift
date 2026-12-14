@@ -39,7 +39,8 @@ public struct HarcMobileALACChunkEncoder: Sendable {
         _ master: HarcMobileFinalizedMaster,
         locations: HarcMobileCaptureLocations,
         attributes: any HarcMobileCaptureStorageAttributeApplying =
-            FoundationHarcMobileCaptureStorageAttributes()
+            FoundationHarcMobileCaptureStorageAttributes(),
+        beforeChunk: () throws -> Void = {}
     ) throws -> [HarcMobileEncodedChunkArtifact] {
         try locations.prepare(attributes: attributes)
         let descriptor = try HarcMobileCaptureFileSystem.openExistingRegularFile(
@@ -59,6 +60,7 @@ public struct HarcMobileALACChunkEncoder: Sendable {
         var artifacts: [HarcMobileEncodedChunkArtifact] = []
         artifacts.reserveCapacity(chunkCount)
         for index in 0..<chunkCount {
+            try beforeChunk()
             let start = UInt64(index) * Self.framesPerChunk
             let frames = min(
                 Self.framesPerChunk,

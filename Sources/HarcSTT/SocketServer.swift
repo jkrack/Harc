@@ -75,7 +75,7 @@ public final class SocketServer: @unchecked Sendable {
         }
 
         self.serverFd = fd
-        let (stream, cont) = AsyncStream<Int32>.makeStream()
+        let (stream, cont) = AsyncStream<Int32>.makeStream(bufferingPolicy: .bufferingOldest(8))
         self.clients = stream
         self.continuation = cont
 
@@ -118,8 +118,11 @@ public final class SocketServer: @unchecked Sendable {
                     continue
                 }
                 if Self.isAuthorizedPeer(clientFd), isListening {
-                    if case .terminated = continuation.yield(clientFd) {
-                        close(clientFd)
+                    switch continuation.yield(clientFd) {
+                    case .enqueued: break
+                    case .dropped(let rejected): close(rejected)
+                    case .terminated: close(clientFd)
+                    @unknown default: close(clientFd)
                     }
                 } else {
                     close(clientFd)

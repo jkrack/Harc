@@ -167,3 +167,116 @@ struct TranscriberTests {
 extension Tag {
     @Tag static var slow: Self
 }
+
+@Suite("Speech model ownership", .timeLimit(.minutes(1)))
+struct TranscriberOwnershipTests {
+    private actor Models {
+        var loads = 0
+        var preheats = 0
+        var releases = 0
+        private var loadGate: CheckedContinuation<Void, Never>?
+        private var heatGate: CheckedContinuation<Void, Never>?
+
+        // Like an OS-managed operation, the first load and preheat ignore
+        // cancellation until explicitly released by the test.
+        func prepare() async {
+            loads += 1
+            if loads == 1 { await withCheckedContinuation { loadGate = $0 } }
+        }
+        func preheat() async {
+            preheats += 1
+            if preheats == 1 { await withCheckedContinuation { heatGate = $0 } }
+        }
+        func resumeLoad() { loadGate?.resume(); loadGate = nil }
+        func resumeHeat() { heatGate?.resume(); heatGate = nil }
+        func release() { releases += 1 }
+
+        nonisolated func transcriber() -> Transcriber {
+            Transcriber(appleModels: Transcriber.AppleModels(
+                prepare: { _ in await self.prepare() }, installed: { true },
+                preheat: { await self.preheat() }, release: { await self.release() }
+            ))
+        }
+    }
+
+    private func until(_ predicate: () async -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !(await predicate()) {
+            try #require(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    @Test("Disconnecting the first caller frees its slot without interrupting the shared download")
+    func disconnect() async throws {
+        let models = Models()
+        let transcriber = models.transcriber()
+        let first = Task { try await transcriber.loadModels() }
+        try await until { await models.loads == 1 }
+        let second = Task { try await transcriber.loadModels() }
+        try await until { await transcriber.modelWaiterCountForTesting == 2 }
+        first.cancel()
+        try await until { await transcriber.modelWaiterCountForTesting == 1 }
+        await #expect(throws: CancellationError.self) { try await first.value }
+        await models.resumeLoad()
+        try await second.value
+        #expect(await models.loads == 1)
+        #expect(await transcriber.isLoaded)
+        #expect(await transcriber.modelWaiterCountForTesting == 0)
+    }
+
+    @Test("Opt-out during cold startup retires only the pending warmth request")
+    func releaseDuringLoad() async throws {
+        let models = Models()
+        let transcriber = models.transcriber()
+        let keep = Task { try await transcriber.keepWarm() }
+        try await until { await models.loads == 1 }
+        let load = Task { try await transcriber.loadModels() }
+        try await until { await transcriber.modelWaiterCountForTesting == 2 }
+        await transcriber.releaseWarmth()
+        await #expect(throws: CancellationError.self) { try await keep.value }
+        await models.resumeLoad()
+        try await load.value
+        #expect(await models.preheats == 0)
+        #expect(await models.releases == 1)
+        #expect(await transcriber.isLoaded)
+        #expect(await !transcriber.isWarm)
+    }
+
+    @Test("Release joins late preheat before a newer keep-alive acquires retention")
+    func releaseDuringPreheat() async throws {
+        let models = Models()
+        let transcriber = models.transcriber()
+        let old = Task { try await transcriber.keepWarm() }
+        try await until { await models.loads == 1 }
+        await models.resumeLoad()
+        try await until { await models.preheats == 1 }
+        let release = Task { await transcriber.releaseWarmth() }
+        try await until { await transcriber.modelWaiterCountForTesting == 0 }
+        await #expect(throws: CancellationError.self) { try await old.value }
+        let fresh = Task { try await transcriber.keepWarm() }
+        #expect(await models.releases == 0)
+        await models.resumeHeat()
+        await release.value
+        try await fresh.value
+        #expect(await models.preheats == 2)
+        #expect(await models.releases == 1)
+        #expect(await transcriber.isWarm)
+    }
+
+    @Test("Shutdown cancels and joins an unowned download without publishing it")
+    func shutdown() async throws {
+        let models = Models()
+        let transcriber = models.transcriber()
+        let load = Task { try await transcriber.loadModels() }
+        try await until { await models.loads == 1 }
+        let shutdown = Task { await transcriber.shutdown() }
+        try await until { await transcriber.modelWaiterCountForTesting == 0 }
+        await #expect(throws: CancellationError.self) { try await load.value }
+        await models.resumeLoad()
+        await shutdown.value
+        #expect(await !transcriber.isLoaded)
+        await #expect(throws: CancellationError.self) { try await transcriber.loadModels() }
+        #expect(await models.loads == 1)
+    }
+}

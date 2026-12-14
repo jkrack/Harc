@@ -1,4 +1,6 @@
 import Foundation
+import Combine
+import Synchronization
 import Testing
 import HarcStore
 import HarcClient
@@ -8,6 +10,92 @@ import HarcCore
 @Suite("Library refresh publication")
 @MainActor
 struct LibraryRefreshPublicationTests {
+    @Test("whitespace restores the current scoped rows after a search", .timeLimit(.minutes(1)))
+    func whitespaceRestoresUpdatedInventory() async throws {
+        let fixture = try await Fixture.make()
+        let library = fixture.library
+        defer { library.stop(); try? FileManager.default.removeItem(at: fixture.directory) }
+        await fixture.gate.release()
+        library.filter = .day(fixture.today.startedAt)
+        library.searchText = "pricing"
+        library.refreshAfterExternalChange()
+        await library.searchTask?.value
+        #expect(library.hits.first?.recording.id == fixture.today.id)
+
+        try await fixture.store.rename(id: #require(fixture.today.id), title: "Current title")
+        library.searchText = " \n\t"
+        library.refreshAfterExternalChange()
+        await library.searchTask?.value
+        #expect(library.hits.isEmpty)
+        #expect(library.recordings.count == 1)
+        #expect(library.recordings.first?.title == "Current title")
+        library.publishObservedRecordings([fixture.older])
+        #expect(library.recordings.isEmpty)
+    }
+
+    @Test("refresh and restart recheck a replaced WAV without a row change", .timeLimit(.minutes(1)))
+    func recheckUnchangedRows() async throws {
+        let fixture = try await Fixture.make()
+        let library = fixture.library
+        let wav = URL(fileURLWithPath: fixture.today.wavPath)
+        let (stream, updates) = AsyncStream<Int64>.makeStream()
+        let subscription = library.$totalBytes.dropFirst().sink { updates.yield($0) }
+        var totals = stream.makeAsyncIterator()
+        defer {
+            subscription.cancel()
+            updates.finish()
+            library.stop()
+            try? FileManager.default.removeItem(at: fixture.directory)
+        }
+        await fixture.gate.release()
+        try Data(repeating: 0, count: 73).write(to: wav, options: .atomic)
+        library.start()
+        #expect(await totals.next() == 73)
+        try Data(repeating: 1, count: 99).write(to: wav, options: .atomic)
+        library.refreshAfterExternalChange()
+        #expect(await totals.next() == 99)
+        library.searchText = "pricing"
+        try Data(repeating: 2, count: 125).write(to: wav, options: .atomic)
+        library.refreshAfterExternalChange()
+        #expect(await totals.next() == 125)
+        library.stop()
+        try FileManager.default.removeItem(at: wav)
+        library.start()
+        #expect(await totals.next() == 0)
+    }
+
+    @Test("blocked size lookup cannot delay rows or overwrite a newer total", .timeLimit(.minutes(1)))
+    func sizesFollowLatestInventory() async throws {
+        let fixture = try await Fixture.make()
+        defer { fixture.library.stop(); try? FileManager.default.removeItem(at: fixture.directory) }
+        let release = DispatchSemaphore(value: 0)
+        let (entered, signal) = AsyncStream<Void>.makeStream()
+        let calls = Mutex(0)
+        let library = LibraryViewModel(store: fixture.store, fileSize: { path in
+            let n = calls.withLock { $0 += 1; return $0 }
+            if n == 1 {
+                signal.yield(())
+                signal.finish()
+                #expect(release.wait(timeout: .now() + 5) == .success)
+            }
+            return path.hasSuffix("today.wav") ? 111 : 222
+        }, fetchAllRecordings: { [] })
+        defer { release.signal(); library.stop() }
+        library.publishObservedRecordings([fixture.today])
+        for await _ in entered { break }
+        #expect(library.recordings == [fixture.today])
+        for _ in 0..<100 { library.publishObservedRecordings([fixture.today, fixture.older]) }
+        library.publishObservedRecordings([fixture.older])
+        #expect(library.recordings == [fixture.older])
+        #expect(library.totalBytes == 0)
+        release.signal()
+        for await size in library.$totalBytes.values where size != 0 {
+            #expect(size == 222)
+            break
+        }
+        #expect(calls.withLock { $0 } == 2)
+    }
+
     @Test("late empty refresh keeps the current filter and a newer observed rename", .timeLimit(.minutes(1)))
     func lateEmptyRefreshCannotOverwriteObservation() async throws {
         let fixture = try await Fixture.make()

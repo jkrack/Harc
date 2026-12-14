@@ -1019,7 +1019,8 @@ public actor RecordingStore {
     /// AsyncStream that re-emits the full list of (non-deleted, pinned-first)
     /// recordings on any insert/update/delete. Backed by GRDB's ValueObservation.
     public nonisolated func observeAll(pinnedFirst: Bool = true) -> AsyncStream<[Recording]> {
-        let (stream, cont) = AsyncStream<[Recording]>.makeStream()
+        // Every element is a complete replacement, never a mutation log.
+        let (stream, cont) = AsyncStream<[Recording]>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let obs = ValueObservation.tracking { db -> [Recording] in
             var request = Recording.filter(Recording.Columns.deletedAt == nil)
             if pinnedFirst {

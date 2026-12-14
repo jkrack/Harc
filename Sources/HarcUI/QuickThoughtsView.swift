@@ -254,11 +254,11 @@ struct QuickThoughtsView: View {
             switch dictationState.phase {
             case .listening:
                 Button("Stop and Add", systemImage: "stop.fill") {
-                    Task { await dictation.stopAndInsert() }
+                    dictation.requestStop()
                 }
                 .buttonStyle(.borderedProminent)
                 Button(dictationState.confirmingCancel ? "Discard Speech" : "Cancel") {
-                    Task { await dictation.cancel() }
+                    dictation.requestCancellation()
                 }
             case .requestingMic:
                 ProgressView("Starting microphone…").controlSize(.small)

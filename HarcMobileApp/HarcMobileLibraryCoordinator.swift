@@ -6,6 +6,45 @@ import HarcIdentity
 import HarcProtocol
 import HarcTransfer
 import Observation
+import os.lock
+
+/// Each owner gets a serial lane for blocking storage operations. Once
+/// admitted, durable work reports its result even if the requester cancels.
+/// Replaceable cache work can be retired before it acquires protected files.
+struct HarcMobileStorageWorker: Sendable {
+    private let queue: DispatchQueue
+
+    init(label: String = "com.harc.mobile.capture-storage") {
+        queue = DispatchQueue(label: label, qos: .userInitiated)
+    }
+
+    func performUnlessCancelled<Value: Sendable>(
+        _ operation: @escaping @Sendable () throws -> Value
+    ) async throws -> Value {
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            let value = try await perform {
+                guard !cancelled.withLock({ $0 }) else { throw CancellationError() }
+                return try operation()
+            }
+            try Task.checkCancellation()
+            return value
+        } onCancel: {
+            cancelled.withLock { $0 = true }
+        }
+    }
+
+    func perform<Value: Sendable>(
+        _ operation: @escaping @Sendable () throws -> Value
+    ) async throws -> Value {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                continuation.resume(with: Result(catching: operation))
+            }
+        }
+    }
+}
 
 struct HarcLibraryAudioPolicy: Equatable, Sendable {
     let allowsDownload: Bool
@@ -149,7 +188,10 @@ final class HarcMobileLibraryCoordinator {
     }
 
     private(set) var state: State = .loadingCache
-    private(set) var recordings: [LibraryRecordingSummary] = []
+    private(set) var recordingsRevision = UUID()
+    private(set) var recordings: [LibraryRecordingSummary] = [] {
+        didSet { recordingsRevision = UUID() }
+    }
     private(set) var isRefreshing = false
     private(set) var searchResults: [SearchResult] = []
     private(set) var isSearching = false
@@ -163,6 +205,9 @@ final class HarcMobileLibraryCoordinator {
     private let identity: InstallationSigningIdentity
     private let transferStore: HarcTransferStore
     private let cache: HarcLibraryCache
+    private let cacheWorker = HarcMobileStorageWorker(label: "com.harc.client.library-cache")
+    private var initialView: Task<Void, Never>?
+    private var viewGeneration: UUID?
     private let routeURL: URL
     private var refreshTask: Task<Void, Never>?
     private var activeRefreshID: UUID?
@@ -184,7 +229,15 @@ final class HarcMobileLibraryCoordinator {
         self.routeURL = routeURL
         self.audioPolicy = audioPolicy
         self.refreshSessionOpener = refreshSessionOpener
-        loadCachedView()
+        scheduleCachedView()
+    }
+
+    private func scheduleCachedView() {
+        initialView?.cancel()
+        initialView = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            await loadCachedView()
+        }
     }
 
     func applyAudioPolicy(_ policy: HarcLibraryAudioPolicy) throws {
@@ -206,11 +259,12 @@ final class HarcMobileLibraryCoordinator {
     }
 
     func setForeground(_ foreground: Bool) {
+        let resumed = !isForeground && foreground
         isForeground = foreground
         if foreground {
             // A background bootstrap could not read the completely protected
             // cache. Restore its rows before a Host attempt, even when unpaired.
-            loadCachedView()
+            if resumed { scheduleCachedView() }
             refresh()
         } else {
             shutdown()
@@ -218,6 +272,9 @@ final class HarcMobileLibraryCoordinator {
     }
 
     func shutdown() {
+        viewGeneration = nil
+        initialView?.cancel()
+        initialView = nil
         if isRefreshing { state = .cancelled }
         activeRefreshID = nil
         refreshTask?.cancel()
@@ -298,7 +355,7 @@ final class HarcMobileLibraryCoordinator {
                     mayRestartSnapshot: true
                 )
                 try await opened.connection.shutdownGracefully()
-                loadCachedView()
+                await loadCachedView()
                 let conflicted = conflicts.contains {
                     $0.operationID == signed.queued.operationID
                 }
@@ -410,7 +467,7 @@ final class HarcMobileLibraryCoordinator {
 
     func resetLibraryCache() throws {
         try cache.clearCachedLibraryProjection()
-        loadCachedView()
+        scheduleCachedView()
         refresh()
     }
 
@@ -694,6 +751,8 @@ final class HarcMobileLibraryCoordinator {
         var operation = HarcMobileLibraryRefreshOperation.openingSession
         do {
             try checkCurrentRefresh(id)
+            await initialView?.value
+            try checkCurrentRefresh(id)
             let session = try await openRefreshSession()
             do {
                 try checkCurrentRefresh(id)
@@ -719,8 +778,10 @@ final class HarcMobileLibraryCoordinator {
                 operation = .finishing
                 try await session.finish()
                 try checkCurrentRefresh(id)
-                loadCachedView()
-                state = .ready(lastUpdated: try cache.state()?.updatedAt)
+                let loaded = await loadCachedView()
+                try checkCurrentRefresh(id)
+                guard loaded else { return }
+                state = .ready(lastUpdated: lastUpdatedAt)
             } catch {
                 await session.abort()
                 throw error
@@ -732,7 +793,8 @@ final class HarcMobileLibraryCoordinator {
             )
         } catch {
             guard activeRefreshID == id, !Task.isCancelled else { return }
-            loadCachedView()
+            await loadCachedView()
+            guard activeRefreshID == id, !Task.isCancelled else { return }
             let message = HarcMobileLibraryRefreshPresentation.failureMessage(
                 error,
                 operation: operation,
@@ -939,7 +1001,7 @@ final class HarcMobileLibraryCoordinator {
         mayRestartSnapshot: Bool,
         includeSpeakerProfiles: Bool = true
     ) async throws {
-        let current = try cache.state()
+        let current = try await cacheWorker.performUnlessCancelled { [cache] in try cache.state() }
         if current?.libraryID != opened.adoption.hostTrust.libraryID {
             try await replaceFromSnapshot(
                 transport: opened.connection,
@@ -1171,25 +1233,18 @@ final class HarcMobileLibraryCoordinator {
             pageToken = page.nextPageToken
         }
 
-        recordings.sort { $0.canonicalID < $1.canonicalID }
-        tombstones.sort { $0.canonicalID < $1.canonicalID }
-        let snapshot = try AnchoredLibrarySnapshot(
-            libraryID: libraryID,
-            anchor: ChangeCursor(started.snapshotAnchor),
-            recordings: recordings,
-            tombstones: tombstones
-        )
-        if started.hasRecordingCount {
-            guard started.recordingCount == UInt64(recordings.count) else {
-                throw HarcMobileLibraryError.malformedResponse
-            }
+        guard !started.hasRecordingCount || started.recordingCount == UInt64(recordings.count),
+              !started.hasTombstoneCount || started.tombstoneCount == UInt64(tombstones.count) else {
+            throw HarcMobileLibraryError.malformedResponse
         }
-        if started.hasTombstoneCount {
-            guard started.tombstoneCount == UInt64(tombstones.count) else {
-                throw HarcMobileLibraryError.malformedResponse
-            }
+        try await cacheWorker.performUnlessCancelled { [cache, recordings, tombstones] in
+            let snapshot = try AnchoredLibrarySnapshot(
+                libraryID: libraryID, anchor: ChangeCursor(started.snapshotAnchor),
+                recordings: recordings.sorted { $0.canonicalID < $1.canonicalID },
+                tombstones: tombstones.sorted { $0.canonicalID < $1.canonicalID }
+            )
+            try cache.replace(with: snapshot)
         }
-        try cache.replace(with: snapshot)
     }
 
     // Internal so fixtures exercise the production recovery loop through the RPC contract.
@@ -1205,7 +1260,9 @@ final class HarcMobileLibraryCoordinator {
             guard pages <= 2_000 else {
                 throw HarcMobileLibraryError.malformedResponse
             }
-            let after = try cache.state()?.changeCursor ?? .zero
+            let after = try await cacheWorker.performUnlessCancelled { [cache] in
+                try cache.state()?.changeCursor ?? .zero
+            }
             var request = Harc_V1_ListChangesRequestV1()
             request.protocol = HarcProtocolVersion.v1.protobufV1()
             request.afterCursor = after.rawValue
@@ -1258,15 +1315,12 @@ final class HarcMobileLibraryCoordinator {
                       through > after || response.changes.isEmpty else {
                     throw HarcMobileLibraryError.malformedResponse
                 }
-                try cache.apply(
-                    try ClientLibraryDelta(
-                        libraryID: libraryID,
-                        after: after,
-                        through: through,
-                        recordings: recordings,
-                        tombstones: tombstones
-                    )
-                )
+                try await cacheWorker.performUnlessCancelled { [cache, recordings, tombstones] in
+                    try cache.apply(ClientLibraryDelta(
+                        libraryID: libraryID, after: after, through: through,
+                        recordings: recordings, tombstones: tombstones
+                    ))
+                }
                 if response.changes.isEmpty { return }
             case .listChangesDispositionUnspecified,
                  .UNRECOGNIZED(_):
@@ -1275,28 +1329,34 @@ final class HarcMobileLibraryCoordinator {
         }
     }
 
-    private func loadCachedView() {
+    @discardableResult
+    private func loadCachedView() async -> Bool {
+        guard isForeground, !Task.isCancelled else { return false }
+        let generation = UUID()
+        viewGeneration = generation
         do {
-            let cacheState = try cache.state()
-            lastUpdatedAt = cacheState?.updatedAt
-            recordings = try cache.recordings().sorted {
-                if $0.startedAt != $1.startedAt {
-                    return $0.startedAt > $1.startedAt
+            let (updated, rows, pack) = try await cacheWorker.performUnlessCancelled { [cache, recordings] in
+                let state = try cache.state()
+                let next = try cache.recordings().sorted {
+                    if $0.startedAt != $1.startedAt { return $0.startedAt > $1.startedAt }
+                    return $0.canonicalID < $1.canonicalID
                 }
-                return $0.canonicalID < $1.canonicalID
+                let recognition = try state.flatMap { try cache.speakerRecognitionPack(libraryID: $0.libraryID) }
+                return (state?.updatedAt, next == recordings ? nil : next, recognition)
             }
-            if let libraryID = cacheState?.libraryID {
-                recognitionPack = try cache.speakerRecognitionPack(
-                    libraryID: libraryID
-                )
-            } else {
-                recognitionPack = nil
-            }
+            guard isForeground, viewGeneration == generation else { return false }
+            lastUpdatedAt = updated
+            if let rows { recordings = rows }
+            recognitionPack = pack
             loadQueueView()
+            return true
         } catch {
+            guard isForeground, viewGeneration == generation, !Task.isCancelled else { return false }
             recordings = []
             lastUpdatedAt = nil
+            recognitionPack = nil
             state = .failed("Protected Library cache could not be read.")
+            return false
         }
     }
 

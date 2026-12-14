@@ -220,6 +220,7 @@ struct HarcMobileLibraryRefreshPresentationTests {
             #expect(coordinator.recordings.isEmpty)
             fixture.cache.resumeProtectedDataAccess()
             coordinator.setForeground(true)
+            try await waitUntil { coordinator.recordings == [fixture.original] }
             #expect(coordinator.recordings == [fixture.original])
             try await waitUntil { !coordinator.isRefreshing }
             #expect(coordinator.recordings == [fixture.original])

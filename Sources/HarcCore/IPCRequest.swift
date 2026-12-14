@@ -58,6 +58,9 @@ public struct TranscribeRequest: Codable, Equatable, Sendable {
     public var wantTimestamps: Bool
     public var diarize: Bool
     public var vad: Bool
+    /// Optional so ordinary requests keep their original encoding.
+    public var preview: Bool?
+    public var cancelOnDisconnect: Bool?
 
     public init(
         audioPath: String,
@@ -74,7 +77,7 @@ public struct TranscribeRequest: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case audioPath, language, wantTimestamps, diarize, vad
+        case audioPath, language, wantTimestamps, diarize, vad, preview, cancelOnDisconnect
     }
 
     public init(from decoder: Decoder) throws {
@@ -83,14 +86,34 @@ public struct TranscribeRequest: Codable, Equatable, Sendable {
         self.language = try c.decodeIfPresent(String.self, forKey: .language) ?? "en"
         self.wantTimestamps = try c.decodeIfPresent(Bool.self, forKey: .wantTimestamps) ?? true
         self.diarize = try c.decodeIfPresent(Bool.self, forKey: .diarize) ?? true
+        cancelOnDisconnect = try c.decodeIfPresent(Bool.self, forKey: .cancelOnDisconnect)
+        preview = try c.decodeIfPresent(Bool.self, forKey: .preview)
         self.vad = try c.decodeIfPresent(Bool.self, forKey: .vad) ?? true
     }
 }
 
 public struct DiarizeRequest: Codable, Equatable, Sendable {
+    public var cancelOnDisconnect: Bool?
     public var audioPath: String
 
     public init(audioPath: String) {
         self.audioPath = audioPath
+    }
+}
+
+extension IPCRequest {
+    /// Legacy clients half-close after sending. Only opted-in clients
+    /// reserve EOF as a cancellation signal until they receive a response.
+    package var monitorsDisconnect: Bool {
+        switch self {
+        case .transcribe(let r): r.preview == true || r.cancelOnDisconnect == true
+        case .diarize(let r): r.cancelOnDisconnect == true
+        default: false
+        }
+    }
+
+    package var isPreview: Bool {
+        if case .transcribe(let request) = self { return request.preview == true }
+        return false
     }
 }

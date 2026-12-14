@@ -1,4 +1,5 @@
 import Foundation
+import Dispatch
 import CoreML
 import FluidAudio
 import HarcCore
@@ -14,6 +15,11 @@ import HarcCore
 ///   mapped to stable `Int` via an insertion-order dictionary inside the actor
 /// - `startTimeSeconds`/`endTimeSeconds` are `Float`, not `Double`
 public actor Diarizer: DiarizeService {
+    // A whole recording is one synchronous tracker operation. Keep the
+    // tracker serial without occupying a cooperative worker across windows.
+    private nonisolated let executor = DispatchSerialQueue(label: "Harc.Diarizer", qos: .userInitiated)
+    public nonisolated var unownedExecutor: UnownedSerialExecutor { executor.asUnownedSerialExecutor() }
+
     /// Returned by `diarizeWithEmbeddings` — both the segment timeline and
     /// the per-speaker centroid embeddings, in the wire-shape ready for
     /// `DiarizeResult`.
@@ -32,7 +38,6 @@ public actor Diarizer: DiarizeService {
     private var shortExtractor: EmbeddingExtractor?
     private var segmentationModel: MLModel?
     private var maskFrames = 0
-    private let audioConverter = AudioConverter()
 
     public init() {}
 
@@ -56,6 +61,7 @@ public actor Diarizer: DiarizeService {
         guard manager == nil else { return }
         let m = Self.makeManager()
         let models = try await DiarizerModels.download()
+        try Task.checkCancellation()
         shortExtractor = EmbeddingExtractor(embeddingModel: models.embeddingModel)
         segmentationModel = models.segmentationModel
         maskFrames = models.embeddingModel.modelDescription.inputDescriptionsByName["mask"]?.multiArrayConstraint?.shape.last?.intValue ?? 0
@@ -70,33 +76,28 @@ public actor Diarizer: DiarizeService {
     public func diarizeWithEmbeddings(audioPath: String) async throws -> DiarizationOutput {
         guard let m = manager else { throw DaemonError.modelNotLoaded }
 
-        let samples: [Float]
-        do {
-            samples = try audioConverter.resampleAudioFile(path: audioPath)
-        } catch {
-            throw DaemonError.audioLoadFailed(error.localizedDescription)
-        }
-
         // Each request is a complete recording. Keep speaker tracking across
         // its windows, never across independent recordings.
         m.speakerManager.reset()
         let windowSize = Int(DiarizerConfig.default.chunkDuration.rounded()) * 16_000
-        var allSegments: [TimedSpeakerSegment] = []
+        var aggregates: [String: Aggregate] = [:]
+        var speakerIndexByID: [String: Int] = [:]
+        var segments: [SpeakerSegment] = []
         var speakerDatabase: [String: [Float]]?
         var overlapRanges: [SpeechOverlapRange] = []
         var shortRawSegmentation: [[Float]] = []
         guard let segmentationModel else { throw DaemonError.modelNotLoaded }
         let segmentationProcessor = SegmentationProcessor()
-        for window in DiarizationWindowPlan.windows(sampleCount: samples.count, windowSize: windowSize) {
+        let shortSamples = try DiarizationAudioReader.read(path: audioPath, windowSize: windowSize) { window, samples in
             let raw = try segmentationProcessor.getSegments(
-                audioChunk: samples[window.source], segmentationModel: segmentationModel
+                audioChunk: samples, segmentationModel: segmentationModel
             ).segments.first ?? []
             overlapRanges.append(contentsOf: try Self.rawOverlapRanges(
                 raw, sourceStartSample: window.source.lowerBound, ownedSamples: window.owned
             ))
             if samples.count < windowSize { shortRawSegmentation = raw }
             let result = try m.performCompleteDiarization(
-                samples[window.source], atTime: Double(window.source.lowerBound) / 16_000
+                samples, atTime: Double(window.source.lowerBound) / 16_000
             )
             let ownedStart = Float(window.owned.lowerBound) / 16_000
             let ownedEnd = Float(window.owned.upperBound) / 16_000
@@ -104,50 +105,25 @@ public actor Diarizer: DiarizeService {
                 let start = max(segment.startTimeSeconds, ownedStart)
                 let end = min(segment.endTimeSeconds, ownedEnd)
                 guard end > start else { continue }
-                allSegments.append(TimedSpeakerSegment(
-                    speakerId: segment.speakerId, embedding: segment.embedding,
-                    startTimeSeconds: start, endTimeSeconds: end, qualityScore: segment.qualityScore
-                ))
+                let id = segment.speakerId
+                let index = speakerIndexByID[id] ?? speakerIndexByID.count
+                speakerIndexByID[id] = index
+                segments.append(SpeakerSegment(speaker: index,
+                    startMs: Int(start * 1000), endMs: Int(end * 1000)))
+                aggregates[id, default: Aggregate()].add(embedding: segment.embedding,
+                    durationMs: Int((end - start) * 1000))
             }
             speakerDatabase = result.speakerDatabase
         }
-
-        // Map FluidAudio's String speakerIds to stable sequential Ints,
-        // preserving insertion order. We need the mapping in two passes —
-        // once for segments, once for the per-speaker embedding rollup.
-        var speakerIndexByID: [String: Int] = [:]
-        var segments: [SpeakerSegment] = []
-        segments.reserveCapacity(allSegments.count)
-        for seg in allSegments {
-            let idx: Int
-            if let existing = speakerIndexByID[seg.speakerId] {
-                idx = existing
-            } else {
-                idx = speakerIndexByID.count
-                speakerIndexByID[seg.speakerId] = idx
-            }
-            segments.append(SpeakerSegment(
-                speaker: idx,
-                startMs: Int(seg.startTimeSeconds * 1000),
-                endMs: Int(seg.endTimeSeconds * 1000)
-            ))
-        }
-
-        // Build per-speaker centroid + duration aggregates.
-        // Preferred: FluidAudio's `speakerDatabase` is the authoritative
-        // averaged centroid map keyed by speakerId. Fallback: weighted-
-        // average the per-segment `embedding` vectors.
-        var speakers = Self.buildSpeakerEmbeddingRows(
-            segments: allSegments,
-            speakerIndexByID: speakerIndexByID,
-            speakerDatabase: speakerDatabase
-        )
+        try Task.checkCancellation()
+        var speakers = Self.embeddingRows(aggregates, speakerIndexByID: speakerIndexByID,
+            speakerDatabase: speakerDatabase)
 
         // Manager pads the segmentation window to ten seconds before handing
         // it to the embedder. For short recordings that defeats the extractor's
         // native repeat-padding of real audio and its matching activity mask.
         // Re-extract identity only; never repeat published audio or timestamps.
-        if samples.count < windowSize {
+        if !shortSamples.isEmpty {
             // Tracking can omit an overlapping channel when it lacks enough clean
             // audio for an embedding. Keep raw segmentation independent of that
             // reduced timeline before selecting identity samples.
@@ -162,7 +138,7 @@ public actor Diarizer: DiarizeService {
                     )
                     let activeFrames = mask.reduce(Float(0), +)
                     guard activeFrames >= DiarizerConfig.default.minActiveFramesCount else { continue }
-                    guard let vector = try shortExtractor.getEmbeddings(audio: samples, masks: [mask]).first,
+                    guard let vector = try shortExtractor.getEmbeddings(audio: shortSamples, masks: [mask]).first,
                           vector.allSatisfy(\.isFinite) else { continue }
                     let norm = sqrt(vector.reduce(Float(0)) { $0 + $1 * $1 })
                     guard norm.isFinite, norm > 0 else { continue }
@@ -285,35 +261,33 @@ public actor Diarizer: DiarizeService {
         speakerIndexByID: [String: Int],
         speakerDatabase: [String: [Float]]?
     ) -> [SpeakerEmbeddingRow] {
-        // Aggregate totalMs and segmentCount per speaker.
-        struct Agg {
-            var totalMs: Int = 0
-            var segmentCount: Int = 0
-            var weightedSum: [Float] = []
+        var aggregates: [String: Aggregate] = [:]
+        for segment in segments {
+            aggregates[segment.speakerId, default: Aggregate()].add(embedding: segment.embedding,
+                durationMs: Int((segment.endTimeSeconds - segment.startTimeSeconds) * 1000))
         }
-        var aggBySpeaker: [String: Agg] = [:]
-        for seg in segments {
-            var agg = aggBySpeaker[seg.speakerId] ?? Agg()
-            let durMs = Int((seg.endTimeSeconds - seg.startTimeSeconds) * 1000)
-            agg.totalMs += max(0, durMs)
-            agg.segmentCount += 1
-            // Build weighted sum vector for fallback path. Skip if seg
-            // embedding is empty (defensive — FluidAudio sometimes returns
-            // a zero-length placeholder).
-            if !seg.embedding.isEmpty {
-                if agg.weightedSum.isEmpty {
-                    agg.weightedSum = [Float](repeating: 0, count: seg.embedding.count)
-                }
-                if agg.weightedSum.count == seg.embedding.count {
-                    let w = Float(max(0, durMs))
-                    for i in 0..<seg.embedding.count {
-                        agg.weightedSum[i] += seg.embedding[i] * w
-                    }
-                }
-            }
-            aggBySpeaker[seg.speakerId] = agg
-        }
+        return embeddingRows(aggregates, speakerIndexByID: speakerIndexByID, speakerDatabase: speakerDatabase)
+    }
 
+    /// Keep only one fallback sum per speaker, never a vector per timeline segment.
+    private struct Aggregate {
+        var totalMs = 0
+        var segmentCount = 0
+        var weightedSum: [Float] = []
+
+        mutating func add(embedding: [Float], durationMs: Int) {
+            let duration = max(0, durationMs)
+            totalMs += duration
+            segmentCount += 1
+            guard !embedding.isEmpty else { return }
+            if weightedSum.isEmpty { weightedSum = [Float](repeating: 0, count: embedding.count) }
+            guard weightedSum.count == embedding.count else { return }
+            for i in embedding.indices { weightedSum[i] += embedding[i] * Float(duration) }
+        }
+    }
+
+    private static func embeddingRows(_ aggBySpeaker: [String: Aggregate], speakerIndexByID: [String: Int],
+        speakerDatabase: [String: [Float]]?) -> [SpeakerEmbeddingRow] {
         var rows: [SpeakerEmbeddingRow] = []
         rows.reserveCapacity(aggBySpeaker.count)
         for (speakerId, agg) in aggBySpeaker {

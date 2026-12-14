@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import HarcCore
 import FluidAudio
@@ -6,6 +7,35 @@ import Testing
 
 @Suite("Diarization context and identity boundaries")
 struct DiarizationWindowPlanTests {
+    @Test("streaming preserves every model input and ownership boundary", arguments: [16000, 44100, 48000])
+    func streamingMatchesFullFile(rate: Int) throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let channels: AVAudioChannelCount = rate == 44100 ? 2 : 1
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: channels))
+        let file = try AVAudioFile(forWriting: url, settings: format.settings)
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4096))
+        for channel in 0..<Int(channels) {
+            for i in 0..<4096 { buffer.floatChannelData![channel][i] = Float((i * (channel + 1)) % 71) / 100 }
+        }
+        let count = rate * 16 + 3
+        for offset in stride(from: 0, to: count, by: 4096) {
+            buffer.frameLength = AVAudioFrameCount(min(4096, count - offset))
+            try file.write(from: buffer)
+        }
+        file.close()
+        let reference = try AudioConverter().resampleAudioFile(url)
+        for size in [160_000, reference.count + 1] {
+            var seen: [DiarizationWindowPlan.Window] = []
+            let short = try DiarizationAudioReader.read(path: url.path, windowSize: size) { window, samples in
+                seen.append(window)
+                #expect(samples.elementsEqual(reference[window.source]))
+            }
+            #expect(seen == DiarizationWindowPlan.windows(sampleCount: reference.count, windowSize: size))
+            #expect(short.elementsEqual(size > reference.count ? reference : []))
+        }
+    }
+
     @Test func shortEmbeddingMaskExcludesOverlapSilenceAndOtherSpeakers() {
         let segments = [SpeakerSegment(speaker: 0, startMs: 0, endMs: 400),
                         SpeakerSegment(speaker: 1, startMs: 200, endMs: 600)]

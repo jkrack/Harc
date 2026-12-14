@@ -13,6 +13,9 @@ import HarcStore
 /// declarative without forcing AppDelegate to grow a SwiftUI hosting layer.
 @MainActor
 public final class HarcAppBridge: ObservableObject {
+    /// App lifetime, without broadcasting each keystroke to other surfaces.
+    public let transcriptSaves = TranscriptSaveCoordinator()
+    @Published public var transcriptEditingSuspended = false
     public let recordingState: RecordingState
     public let trayState: PostStopTrayState
     /// Narrow observable for the always-visible menu-bar label. Re-renders

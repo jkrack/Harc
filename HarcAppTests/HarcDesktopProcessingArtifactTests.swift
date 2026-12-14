@@ -5,12 +5,116 @@ import HarcTransfer
 import HarcClient
 import HarcCore
 import HarcDomain
+@testable import HarcIdentity
 import HarcProtocol
+import HarcStore
 import Testing
 @testable import Harc
 
 @Suite("Desktop processing artifact framing")
 struct HarcDesktopProcessingArtifactTests {
+    @Test("slice failure survives Library projection and signed coverage, unknown extent cannot be signed")
+    func sliceFailureProjection() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let identity = InstallationSigningIdentity(key: InstallationSigningKey(
+            keychainSoftware: ClientStoreFixtures.signingKey()))
+        let adoption = ClientStoreFixtures.adoption(
+            tuple: ClientStoreFixtures.tuple(library: 1, authorityByte: 2), keyByte: 2,
+            transportEpoch: 1, transportByte: 3, grantEpoch: 1, grantByte: 4,
+            scopes: [.recordingUploadOwn, .processingSubmitOwn])
+        let capture = ClientStoreFixtures.capture(frames: 64_000)
+        let master = root.appendingPathComponent("fixture.wav")
+        let marker = UntranscribedAudioMarker.text(startMs: 2_000, endMs: 4_000)
+        let transcript = SessionTranscript(
+            startedAt: capture.captureStartedAt, endedAt: capture.captureEndedAt,
+            audioPath: master.path, joinedText: "first " + marker, words: [], speakers: [], chunks: [],
+            processingCoverage: .init(failedRanges: [
+                .init(startMs: 2_000, endMs: 4_000, reasonCode: "stt.slice_failed")
+            ]))
+        func sidecar(_ result: SessionTranscript?) -> HarcDesktopClientCaptureSidecar {
+            HarcDesktopClientCaptureSidecar(capture: capture, transcript: result,
+                speakerEmbeddings: nil, persistedAt: capture.captureEndedAt)
+        }
+        let library = try await RecordingStore.inMemory()
+        let row = try await HarcDesktopClientLocalRecovery.reconcilePersistedCapture(
+            .init(masterURL: master, sidecarURL: root.appendingPathComponent("fixture.capture.json"),
+                  sidecar: sidecar(transcript)), store: library, currentModelID: "fixture")
+        #expect(row.recording.transcriptText == transcript.joinedText)
+        func submission(_ result: SessionTranscript?) throws -> HarcDesktopProcessingSubmission? {
+            try HarcDesktopProcessingArtifactBuilder.makeSubmission(
+                origin: capture.originRecordingID, clientRoot: root, adoption: adoption, identity: identity,
+                sidecarData: JSONEncoder().encode(sidecar(result)), now: capture.captureEndedAt)
+        }
+        #expect(try submission(nil) == nil)
+        let signed = try #require(try submission(transcript))
+        let verified = try HarcAuthenticatedSignedObjectV1.decodeAndAuthenticate(
+            signed.exactSignedMetadata, using: identity.publicKey, purpose: .historicalEvidence)
+        let bundle = try HarcProcessingBundleV1.decode(signed.exactBundle, totalCanonicalFrames: 64_000)
+        guard case .processingArtifact(let payload) = verified.payload,
+              case .coverage(_, let evidence) = bundle.entries[2] else {
+            Issue.record("Expected authenticated processing metadata and coverage entry")
+            return
+        }
+        #expect(payload.message.exactBundleSha256.value == bundle.exactSHA256)
+        #expect(payload.message.coverage == evidence.coverage)
+        #expect(evidence.coverage.coveredRanges.map(\.endFrameExclusive) == [32_000])
+        #expect(evidence.coverage.failedRanges.map(\.frames.startFrame) == [32_000])
+        #expect(evidence.coverage.failedRanges.map(\.frames.endFrameExclusive) == [64_000])
+        #expect(evidence.coverage.failedRanges.map(\.reasonCode) == ["stt.slice_failed"])
+    }
+
+    @Test @MainActor func durablePreparationLeavesMainActorAvailable() async throws {
+        let root = temporaryClientStoreDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let identity = InstallationSigningIdentity(key: InstallationSigningKey(
+            keychainSoftware: ClientStoreFixtures.signingKey()))
+        let adoption = ClientStoreFixtures.adoption(tuple: ClientStoreFixtures.tuple(library: 1, authorityByte: 2),
+            keyByte: 2, transportEpoch: 1, transportByte: 3, grantEpoch: 1, grantByte: 4,
+            scopes: [.recordingUploadOwn, .processingSubmitOwn])
+        let capture = ClientStoreFixtures.capture(frames: 64_000)
+        let directory = root.appendingPathComponent("Captures", isDirectory: true)
+        try HarcDesktopClientFiles.requireDirectory(directory)
+        let store = try HarcTransferStore(rootDirectory: root, installationDeviceID: identity.deviceID,
+            storageAttributes: RecordingStorageAttributes())
+        let cache = try HarcLibraryCache(rootDirectory: root, storageAttributes: RecordingStorageAttributes())
+        let worker = HarcDesktopClientTransferCoordinator.ArtifactWorker(identity: identity, store: store,
+            libraryCache: cache, clientRoot: root)
+        let transcript = SessionTranscript(startedAt: capture.captureStartedAt, endedAt: capture.captureEndedAt,
+            audioPath: "fixture.wav", joinedText: "synthetic speech", words: [], speakers: [], chunks: [],
+            processingCoverage: .init())
+        let data = try JSONEncoder().encode(HarcDesktopClientCaptureSidecar(capture: capture,
+            transcript: transcript, speakerEmbeddings: nil, persistedAt: capture.captureEndedAt))
+        let origin = capture.originRecordingID
+        try data.write(to: directory.appendingPathComponent(origin.recordingUUID.uuidString.lowercased() + ".capture.json"))
+        let (stream, events) = AsyncStream<String>.makeStream()
+        let initial = try await worker.durableProcessingSubmission(origin: origin, adoption: adoption) { stage in
+            let release = DispatchSemaphore(value: 0)
+            let start = ContinuousClock.now
+            Task { @MainActor in
+                events.yield(String(describing: stage))
+                print("Artifact main actor response", stage, start.duration(to: .now))
+                release.signal()
+            }
+            #expect(release.wait(timeout: .now() + 2) == .success)
+        }
+        events.finish()
+        var stages: [String] = []
+        for await stage in stream { stages.append(stage) }
+        #expect(stages == ["read", "build", "synchronize"])
+        let first = try #require(initial)
+        let replay = try await worker.durableProcessingSubmission(origin: origin, adoption: adoption)
+        #expect(first.exactSignedMetadata == replay?.exactSignedMetadata)
+        #expect(first.exactBundle == replay?.exactBundle)
+        let pending = HarcDesktopClientCaptureSidecar(capture: capture, transcript: transcript,
+            speakerEmbeddings: nil, pendingSpeakerProjection: .init(replacing: nil), persistedAt: capture.captureEndedAt)
+        try JSONEncoder().encode(pending).write(to: directory.appendingPathComponent(
+            origin.recordingUUID.uuidString.lowercased() + ".capture.json"))
+        let deferred = try await worker.durableProcessingSubmission(origin: origin, adoption: adoption)
+        #expect(deferred == nil)
+    }
+
     @Test func processingStatusPreservesOptionalSelectedArtifactDigest() throws {
         var status = Harc_V1_ProcessingStatusV1()
         let absent = try Harc_V1_ProcessingStatusV1(serializedBytes: status.serializedData())

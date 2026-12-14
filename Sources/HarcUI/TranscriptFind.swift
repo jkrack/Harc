@@ -1,12 +1,17 @@
 import Foundation
 
-struct TranscriptSearchMatch: Equatable {
+struct TranscriptSearchMatch: Equatable, Sendable {
     let segmentID: UUID?
     let occurrenceIndex: Int
     let range: NSRange
 }
 
 enum TranscriptFind {
+    @concurrent
+    static func search(in text: String, query: String) async -> [TranscriptSearchMatch] {
+        matches(in: text, query: query)
+    }
+
     static func matches(in text: String, query: String, segmentID: UUID? = nil) -> [TranscriptSearchMatch] {
         guard !query.isEmpty else { return [] }
 
@@ -15,6 +20,7 @@ enum TranscriptFind {
         var matches: [TranscriptSearchMatch] = []
 
         while searchRange.length > 0 {
+            if Task.isCancelled { return [] }
             let found = source.range(
                 of: query,
                 options: [.caseInsensitive, .diacriticInsensitive],

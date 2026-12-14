@@ -8,6 +8,45 @@ import HarcCore
 /// Only work and the explicit keep-alive request refresh the idle clock.
 @Suite("Daemon idle clock")
 struct DaemonIdleClockTests {
+    @Test("slow readers leave room for status and retire when the daemon stops", .timeLimit(.minutes(1)))
+    func shutdownJoinsSilentClients() async throws {
+        let path = "/tmp/harc-workers-\(UUID().uuidString.prefix(8)).sock"
+        let daemon = Daemon(socketPath: path, idleTimeout: 600, preloadModels: false)
+        let running = Task { try await daemon.run() }
+        defer { running.cancel() }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !FileManager.default.fileExists(atPath: path), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        var clients: [Int32] = []
+        defer { for fd in clients { close(fd) } }
+        for _ in 0..<12 {
+            clients.append(try await onSocketTestThread { try Self.connectBlocking(socketPath: path) })
+        }
+        while await daemon.connectionCountForTesting < 12, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await daemon.connectionCountForTesting == 12)
+        let start = ContinuousClock.now
+        guard case .status = try await roundTrip(.status, socketPath: path) else {
+            Issue.record("Status request failed")
+            return
+        }
+        let response = start.duration(to: .now)
+        _ = try await roundTrip(.shutdown, socketPath: path)
+        try await running.value
+        print("Twelve silent peers, status", response, "status through shutdown", start.duration(to: .now))
+        #expect(await daemon.connectionCountForTesting == 0)
+        #expect(!FileManager.default.fileExists(atPath: path))
+        for fd in clients {
+            let bytes = try await onSocketTestThread {
+                var byte: UInt8 = 0
+                return read(fd, &byte, 1)
+            }
+            #expect(bytes == 0)
+        }
+    }
+
     @Test("status polling does not reset lastActivity")
     func statusDoesNotResetIdleClock() async throws {
         let socketPath = "/tmp/harc-idle-\(UUID().uuidString.prefix(8)).sock"
@@ -68,28 +107,8 @@ struct DaemonIdleClockTests {
     }
 
     private static func roundTripBlocking(_ request: IPCRequest, socketPath: String) throws -> IPCResponse {
-        var addr = sockaddr_un()
-        addr.sun_family = sa_family_t(AF_UNIX)
-        _ = withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
-            socketPath.withCString { cpath in
-                memcpy(ptr, cpath, min(strlen(cpath) + 1, MemoryLayout.size(ofValue: ptr.pointee)))
-            }
-        }
-        let addrLen = socklen_t(MemoryLayout<sockaddr_un>.size)
-
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw DaemonError.socketCreationFailed(errno) }
+        let fd = try connectBlocking(socketPath: socketPath)
         defer { close(fd) }
-        var timeout = timeval(tv_sec: 5, tv_usec: 0)
-        _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-
-        let connResult = withUnsafePointer(to: &addr) { ap in
-            ap.withMemoryRebound(to: sockaddr.self, capacity: 1) { sp in
-                connect(fd, sp, addrLen)
-            }
-        }
-        guard connResult == 0 else { throw DaemonError.socketBindFailed(errno) }
-
         var reqData = try JSONEncoder().encode(request)
         reqData.append(0x0A)
         _ = reqData.withUnsafeBytes { write(fd, $0.baseAddress, reqData.count) }
@@ -108,5 +127,30 @@ struct DaemonIdleClockTests {
 
         let nl = buf.firstIndex(of: 0x0A) ?? buf.endIndex
         return try JSONDecoder().decode(IPCResponse.self, from: buf.prefix(upTo: nl))
+    }
+
+    private static func connectBlocking(socketPath: String) throws -> Int32 {
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        _ = withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
+            socketPath.withCString { cpath in
+                memcpy(ptr, cpath, min(strlen(cpath) + 1, MemoryLayout.size(ofValue: ptr.pointee)))
+            }
+        }
+        let addrLen = socklen_t(MemoryLayout<sockaddr_un>.size)
+
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw DaemonError.socketCreationFailed(errno) }
+        var timeout = timeval(tv_sec: 5, tv_usec: 0)
+        _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+
+        let connResult = withUnsafePointer(to: &addr) { ap in
+            ap.withMemoryRebound(to: sockaddr.self, capacity: 1) { sp in
+                connect(fd, sp, addrLen)
+            }
+        }
+        guard connResult == 0 else { let code = errno; close(fd); throw DaemonError.socketBindFailed(code) }
+
+        return fd
     }
 }

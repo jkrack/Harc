@@ -515,32 +515,26 @@ extension HarcTransferStore {
     /// order so a client can resume encoding or transfer after relaunch.
     public func recordingOutboxes() throws -> [StoredRecordingOutbox] {
         try database.read { db in
-            let rows = try Row.fetchAll(
+            // Preserve both sides so damage cannot silently make a recording
+            // disappear from recovery. Decode each capture and machine once.
+            let rows = try Row.fetchCursor(
                 db,
                 sql: """
-                    SELECT finalized_capture_json
-                    FROM finalized_captures
-                    WHERE origin_device_id = ?
-                    ORDER BY persisted_at_ms, origin_recording_uuid
+                    SELECT fc.*, ro.upload_id, ro.state, ro.state_machine_json,
+                           ro.integrity_block_code, ro.integrity_block_detail,
+                           ro.updated_at_ms
+                    FROM finalized_captures fc
+                    FULL OUTER JOIN recording_outbox ro USING (origin_device_id, origin_recording_uuid)
+                    WHERE COALESCE(fc.origin_device_id, ro.origin_device_id) = ?
+                    ORDER BY fc.persisted_at_ms, fc.origin_recording_uuid
                     """,
                 arguments: [installationDeviceID.rawBytes]
             )
-            return try rows.map { row in
-                let capture: FinalizedCapture = try ClientStoreCoding.decode(
-                    FinalizedCapture.self,
-                    from: row["finalized_capture_json"],
-                    field: "finalizedCapture"
-                )
-                guard let outbox = try recordingOutbox(
-                    capture.originRecordingID,
-                    in: db
-                ) else {
-                    throw ClientStoreError.missingRow(
-                        entity: "recording outbox"
-                    )
-                }
-                return outbox
+            var inventory: [StoredRecordingOutbox] = []
+            while let row = try rows.next() {
+                inventory.append(try decodeRecordingOutbox(row))
             }
+            return inventory
         }
     }
 
@@ -1740,6 +1734,35 @@ extension HarcTransferStore {
         try database.read { db in try taskMappings(in: db) }
     }
 
+    /// Scheduling hint only. A mapping grants neither authorization nor
+    /// evidence of delivery. Never fetch bodies, credentials or ACK blobs merely
+    /// to defer foreground retries to the current background task owner.
+    public func activeBackgroundUploadIDs() throws -> Set<UploadID> {
+        try database.read { db in
+            let rows = try Row.fetchCursor(db, sql: """
+                SELECT m.batch_id, b.upload_id, b.descriptor_json
+                FROM background_task_mappings m
+                LEFT JOIN upload_batches b ON b.batch_id = m.batch_id
+                WHERE m.state IN ('persistedBeforeResume', 'observedBySystem')
+                """)
+            var ids = Set<UploadID>()
+            while let row = try rows.next() {
+                guard let bytes = row["descriptor_json"] as Data? else {
+                    throw ClientStoreError.missingRow(entity: "background batch")
+                }
+                let descriptor = try ClientStoreCoding.decode(
+                    ImmutableAudioBatchDescriptor.self, from: bytes, field: "backgroundBatch"
+                )
+                guard (row["batch_id"] as String) == descriptor.batchID.description,
+                      (row["upload_id"] as String) == descriptor.uploadID.description else {
+                    throw ClientStoreError.corruptStoredValue(field: "backgroundBatch.bindings")
+                }
+                ids.insert(descriptor.uploadID)
+            }
+            return ids
+        }
+    }
+
     /// Explicit user-reviewed recovery for a background response previously
     /// classified as a security failure. Automatic reconciliation never calls
     /// this API and therefore cannot weaken a durable security block.
@@ -2356,7 +2379,7 @@ extension HarcTransferStore {
         guard let row = try Row.fetchOne(
             db,
             sql: """
-                SELECT fc.*, ro.upload_id, ro.state_machine_json,
+                SELECT fc.*, ro.upload_id, ro.state, ro.state_machine_json,
                        ro.integrity_block_code, ro.integrity_block_detail,
                        ro.updated_at_ms
                 FROM finalized_captures fc
@@ -2365,6 +2388,16 @@ extension HarcTransferStore {
                 """,
             arguments: originArguments(origin)
         ) else { return nil }
+        return try decodeRecordingOutbox(row)
+    }
+
+    private func decodeRecordingOutbox(_ row: Row) throws -> StoredRecordingOutbox {
+        guard let payload = row["finalized_capture_json"] as Data? else {
+            throw ClientStoreError.missingRow(entity: "finalized capture")
+        }
+        guard let encodedMachine = row["state_machine_json"] as Data? else {
+            throw ClientStoreError.missingRow(entity: "recording outbox")
+        }
         guard let fileState = LocalTransferArtifactState(
             rawValue: row["master_file_state"] as String
         ) else {
@@ -2372,10 +2405,24 @@ extension HarcTransferStore {
         }
         let capture: FinalizedCapture = try ClientStoreCoding.decode(
             FinalizedCapture.self,
-            from: row["finalized_capture_json"],
+            from: payload,
             field: "finalizedCapture"
         )
-        let uploadID = (row["upload_id"] as String?).flatMap(UUID.init(uuidString:)).map(UploadID.init)
+        let machine = try ClientStoreCoding.decode(
+            RecordingOutboxStateMachine.self, from: encodedMachine, field: "recordingOutbox"
+        )
+        let origin = capture.originRecordingID
+        guard (row["origin_device_id"] as Data) == origin.deviceID.rawBytes,
+              (row["origin_recording_uuid"] as String) == origin.recordingUUID.uuidString.lowercased(),
+              (row["state"] as String) == machine.state.rawValue else {
+            throw ClientStoreError.corruptStoredValue(field: "recordingOutbox.bindings")
+        }
+        let uploadID = try (row["upload_id"] as String?).map { rawValue in
+            guard let uuid = UUID(uuidString: rawValue) else {
+                throw ClientStoreError.corruptStoredValue(field: "recordingOutbox.uploadID")
+            }
+            return UploadID(uuid)
+        }
         return StoredRecordingOutbox(
             finalizedCapture: StoredFinalizedCapture(
                 capture: capture,
@@ -2384,11 +2431,7 @@ extension HarcTransferStore {
                 persistedAt: ClientStoreCoding.date(milliseconds: row["persisted_at_ms"])
             ),
             uploadID: uploadID,
-            stateMachine: try ClientStoreCoding.decode(
-                RecordingOutboxStateMachine.self,
-                from: row["state_machine_json"],
-                field: "recordingOutbox"
-            ),
+            stateMachine: machine,
             integrityBlock: try decodeIntegrityBlock(row),
             updatedAt: ClientStoreCoding.date(milliseconds: row["updated_at_ms"])
         )

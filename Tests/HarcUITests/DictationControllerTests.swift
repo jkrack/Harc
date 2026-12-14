@@ -1,6 +1,7 @@
 import Testing
 import Foundation
 import Combine
+@preconcurrency import AVFoundation
 import HarcAudio
 @testable import HarcUI
 
@@ -27,6 +28,7 @@ private final class SpyPaster: DictationPasting {
     var appName: String?
     /// When set, `insert` throws instead of recording.
     var insertError: Error?
+    var beforeInsert: (() async -> Void)?
     private(set) var inserted: [String] = []
     private(set) var copied: [String] = []
     init(frontmost: String?, appName: String? = nil) {
@@ -36,6 +38,8 @@ private final class SpyPaster: DictationPasting {
     func frontmostBundleID() -> String? { frontmost }
     func frontmostAppName() -> String? { appName }
     func insert(_ text: String) async throws {
+        await beforeInsert?()
+        try Task.checkCancellation()
         if let insertError { throw insertError }
         inserted.append(text)
     }
@@ -537,6 +541,17 @@ private actor AsyncGate {
     private var continuations: [CheckedContinuation<Void, Never>] = []
     private var isOpen = false
 
+    func waitUntilBlocked() async {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while continuations.isEmpty {
+            guard !Task.isCancelled, ContinuousClock.now < deadline else {
+                Issue.record("The expected dictation stage was never reached")
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
     func wait() async {
         if isOpen { return }
         await withCheckedContinuation { continuations.append($0) }
@@ -546,6 +561,243 @@ private actor AsyncGate {
         isOpen = true
         for continuation in continuations { continuation.resume() }
         continuations.removeAll()
+    }
+}
+
+private actor SuspendedRecorder: DictationRecording {
+    nonisolated let levels = AsyncStream<Float> { $0.finish() }
+    let startGate: AsyncGate?
+    let stopGate: AsyncGate?
+    let clip: URL?
+    private(set) var stopped = false
+    private(set) var cancelled = false
+
+    init(start: AsyncGate? = nil, stop: AsyncGate? = nil, clip: URL? = nil) {
+        self.clip = clip
+        startGate = start
+        stopGate = stop
+    }
+
+    func currentAudioURL() async -> URL? { clip }
+    func start() async throws { await startGate?.wait() }
+    func stop() async throws -> URL {
+        stopped = true
+        await stopGate?.wait()
+        if let clip { return clip }
+        return FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+    }
+    func cancel() async { cancelled = true }
+}
+
+@Suite("Cancelled dictation attempts", .serialized)
+@MainActor
+struct DictationAttemptTests {
+    enum Stage: CaseIterable, Sendable {
+        case permission, start, stop, transcription, copy, transform, delivery, quickThought
+    }
+
+    @Test("Late work cannot affect the next attempt", arguments: Stage.allCases)
+    func cancelAndRestart(stage: Stage) async {
+        let gate = AsyncGate()
+        let first = SuspendedRecorder(start: stage == .start ? gate : nil, stop: stage == .stop ? gate : nil)
+        let second = SuspendedRecorder()
+        let state = DictationState()
+        let paster = SpyPaster(frontmost: "com.example.editor")
+        if stage == .delivery { paster.beforeInsert = { await gate.wait() } }
+        let prefs = HarcPreferences()
+        prefs.dictationInsertsAtCursor = stage != .copy
+        var restarting = false
+        var effects = [String]()
+        let controller = DictationController(
+            state: state, recordingState: RecordingState(), prefs: prefs,
+            recorderFactory: { restarting ? second : first },
+            transcribe: { _ in
+                if [.transcription, .copy, .quickThought].contains(stage) { await gate.wait() }
+                return "old"
+            },
+            paster: paster,
+            activeMode: {
+                DictationMode(id: "test.llm", name: "Test", symbolName: "sparkles",
+                              postProcess: .llm, instruction: "Rewrite.", includeSelectedText: true)
+            },
+            transform: { _, _, _ in
+                if stage == .transform { await gate.wait() }
+                return "edited"
+            },
+            captureContext: { _, _ in DictationContext(selectedText: restarting ? "new" : "old") },
+            micPermission: {
+                if stage == .permission && !restarting {
+                    await gate.wait()
+                    return .denied
+                }
+                return .granted
+            }, hasInputDevice: { true }
+        )
+        controller.onDelivered = { effects.append($0.text) }
+        controller.onNeedsAccessibility = { effects.append("accessibility") }
+        let a = Task {
+            if stage == .quickThought {
+                await controller.startQuickThought { effects.append($0) }
+            } else {
+                await controller.start()
+            }
+            if stage != .permission && stage != .start { await controller.stopAndInsert() }
+        }
+        await gate.waitUntilBlocked()
+        await controller.cancel()
+        #expect(state.phase == .idle)
+        restarting = true
+        await controller.start()
+        #expect(state.phase == .listening)
+        state.setLivePartial("new preview")
+        await gate.open()
+        await a.value
+        #expect(state.phase == .listening)
+        #expect(state.context.selectedText == "new")
+        #expect(state.livePartialText == "new preview")
+        #expect(state.notice == nil)
+        #expect(effects.isEmpty)
+        #expect(paster.inserted.isEmpty)
+        #expect(paster.copied.isEmpty)
+        await controller.cancel()
+        #expect(await second.cancelled)
+    }
+
+    @Test("A late deep-link result cannot paste into the requester or overwrite a new attempt")
+    func lateLinkResult() async throws {
+        let gate = AsyncGate()
+        let state = DictationState()
+        let paster = SpyPaster(frontmost: "com.example.requester")
+        let controller = DictationController(
+            state: state, recordingState: RecordingState(), prefs: HarcPreferences(),
+            recorderFactory: { SuspendedRecorder() },
+            transcribe: { _ in await gate.wait(); return "old" },
+            paster: paster, micPermission: { .granted }, hasInputDevice: { true }
+        )
+        var history = 0
+        controller.onDelivered = { _ in history += 1 }
+        controller.requestDeepLinkDictation(oneShot: nil)
+        controller.confirmPendingDeepLink()
+        try await waitUntil(timeout: .seconds(5)) { state.phase == .listening }
+        guard state.phase == .listening else { return }
+        let ending = Task { await controller.stopAndInsert() }
+        await gate.waitUntilBlocked()
+        controller.requestDeepLinkDictation(oneShot: nil)
+        await controller.start()
+        await gate.open()
+        await ending.value
+        #expect(state.phase == .listening)
+        #expect(history == 0)
+        #expect(paster.inserted.isEmpty && paster.copied.isEmpty)
+        await controller.cancel()
+    }
+
+    @Test("Focus changes during speech leave the text on the clipboard")
+    func focusChanged() async {
+        let state = DictationState()
+        let prefs = HarcPreferences()
+        prefs.dictationInsertsAtCursor = true
+        let paster = SpyPaster(frontmost: "com.example.editor")
+        let controller = DictationController(
+            state: state, recordingState: RecordingState(), prefs: prefs,
+            recorderFactory: { SuspendedRecorder() },
+            transcribe: { _ in paster.frontmost = "com.example.other"; return "safe" },
+            paster: paster, micPermission: { .granted }, hasInputDevice: { true }
+        )
+        await controller.start()
+        await controller.stopAndInsert()
+        #expect(paster.copied == ["safe"])
+        #expect(paster.inserted.isEmpty)
+    }
+
+    @Test("A delayed rolling preview holds its own file and cannot replace the final pass or the next HUD")
+    func boundedPreview() async throws {
+        let clip = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: clip) }
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let samples = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_000 * 30))
+        samples.frameLength = samples.frameCapacity
+        samples.floatChannelData![0].initialize(repeating: 0.1, count: Int(samples.frameLength))
+        let writer = try AudioFileWriter(url: clip)
+        try writer.write(samples)
+        try writer.close()
+        let state = DictationState()
+        let paster = SpyPaster(frontmost: "com.example.editor")
+        let gate = AsyncGate()
+        var previewPath: String?
+        var finalFrames: AVAudioFramePosition?
+        var recorders = [SuspendedRecorder(clip: clip), SuspendedRecorder()]
+        let controller = DictationController(
+            state: state, recordingState: RecordingState(), prefs: HarcPreferences(),
+            recorderFactory: { recorders.removeFirst() },
+            transcribe: { path in
+                finalFrames = try AVAudioFile(forReading: URL(fileURLWithPath: path)).length
+                return "complete"
+            },
+            transcribePreview: { path in
+                previewPath = path
+                await gate.wait()
+                return "stale"
+            },
+            paster: paster, micPermission: { .granted }, hasInputDevice: { true }
+        )
+        await controller.start()
+        try await waitUntil(timeout: .seconds(10)) { previewPath != nil }
+        guard let previewPath else { await controller.cancel(); return }
+        let preview = try AVAudioFile(forReading: URL(fileURLWithPath: previewPath))
+        #expect(preview.length == 16_000 * 8)
+        await controller.stopAndInsert()
+        let submitted = try #require(finalFrames)
+        #expect(submitted == 480_000)
+        #expect(paster.copied + paster.inserted == ["complete"])
+        #expect(FileManager.default.fileExists(atPath: previewPath))
+        await controller.start()
+        await gate.open()
+        try await waitUntil(timeout: .seconds(5)) { !FileManager.default.fileExists(atPath: previewPath) }
+        #expect(state.phase == .listening)
+        #expect(state.livePartialText == nil)
+        await controller.cancel()
+    }
+
+    @Test("Back-to-back push-to-talk events cannot orphan an active microphone")
+    func immediateRelease() async throws {
+        let state = DictationState()
+        let gate = AsyncGate()
+        let prefs = HarcPreferences()
+        prefs.dictationTriggerStyle = .pushToTalk
+        let controller = DictationController(
+            state: state, recordingState: RecordingState(), prefs: prefs,
+            recorderFactory: { Issue.record("Mic opened after early release"); return SuspendedRecorder() },
+            transcribe: { _ in "unexpected" }, paster: SpyPaster(frontmost: "com.example.editor"),
+            micPermission: { await gate.wait(); return .granted }, hasInputDevice: { true }
+        )
+        controller.handleHotkey(.keyDown)
+        controller.handleHotkey(.keyUp)
+        #expect(state.phase == .requestingMic)
+        await gate.open()
+        try await waitUntil(timeout: .seconds(5)) { state.phase == .idle }
+        #expect(state.phase == .idle)
+    }
+
+    @Test("A release during recorder startup waits for startup to finish")
+    func releaseWhileStarting() async {
+        let gate = AsyncGate()
+        let recorder = SuspendedRecorder(start: gate)
+        let state = DictationState()
+        let paster = SpyPaster(frontmost: "com.example.editor")
+        let controller = DictationController(
+            state: state, recordingState: RecordingState(), prefs: HarcPreferences(),
+            recorderFactory: { recorder }, transcribe: { _ in "words" }, paster: paster,
+            micPermission: { .granted }, hasInputDevice: { true }
+        )
+        let start = Task { await controller.start() }
+        await gate.waitUntilBlocked()
+        await controller.stopAndInsert()
+        #expect(await !recorder.stopped)
+        await gate.open()
+        await start.value
+        #expect(await recorder.stopped)
+        #expect(paster.copied + paster.inserted == ["words"])
     }
 }
 
@@ -1197,7 +1449,8 @@ struct DictationDeepLinkSecurityTests {
 
         controller.requestDeepLinkDictation(oneShot: nil)
         controller.confirmPendingDeepLink()
-        try await waitUntil { state.isActive }
+        // isActive also covers the permission prompt and recorder startup.
+        try await waitUntil { state.phase == .listening }
         #expect(state.pendingDeepLink == nil)
 
         // Safari (the requester) is still frontmost at stop time.
@@ -1218,7 +1471,8 @@ struct DictationDeepLinkSecurityTests {
 
         controller.requestDeepLinkDictation(oneShot: nil)
         controller.confirmPendingDeepLink()
-        try await waitUntil { state.isActive }
+        // isActive also covers the permission prompt and recorder startup.
+        try await waitUntil { state.phase == .listening }
 
         paster.frontmost = "com.example.texteditor"
         paster.appName = "TextEditor"
@@ -1272,7 +1526,7 @@ struct DictationDeepLinkSecurityTests {
         let (controller, state) = makeController(prefs: prefs, paster: paster)
 
         controller.requestDeepLinkDictation(oneShot: nil)
-        try await waitUntil { state.isActive }
+        try await waitUntil { state.phase == .listening }
 
         #expect(state.phase == .listening)
         #expect(state.pendingDeepLink == nil)

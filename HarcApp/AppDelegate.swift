@@ -383,10 +383,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
                 dictationModeStore: dictationModeStore,
                 dictationHistoryStore: dictationHistoryStore,
                 onStopDictation: { [weak self] in
-                    Task { await self?.dictationController?.stopAndInsert() }
+                    self?.dictationController?.requestStop()
                 },
                 onCancelDictation: { [weak self] in
-                    Task { await self?.dictationController?.cancel() }
+                    self?.dictationController?.requestCancellation()
                 },
                 onOpenDictationHistory: { [weak self] in
                     self?.statusPopover?.performClose(nil)
@@ -1065,9 +1065,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
         guard !terminationInFlight else { return .terminateLater }
         quickThoughts.flush()
         terminationInFlight = true
+        bridge.transcriptEditingSuspended = true
         Task { [weak sender, weak self] in
             guard let self else {
                 sender?.reply(toApplicationShouldTerminate: true)
+                return
+            }
+            do {
+                try await self.bridge.transcriptSaves.flushForTermination()
+            } catch {
+                self.terminationInFlight = false
+                self.bridge.transcriptEditingSuspended = false
+                sender?.reply(toApplicationShouldTerminate: false)
+                let alert = NSAlert()
+                alert.messageText = "Harc couldn’t save a transcript"
+                alert.informativeText = "Your edit is still in Harc. Resolve the save error and try quitting again.\n\n\(error.localizedDescription)"
+                alert.runModal()
                 return
             }
 #if DEBUG
@@ -1405,6 +1418,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
             transcribe: { path in
                 try await HarcSTTClient().dictate(audioPath: path)
             },
+            transcribePreview: { path in
+                try await HarcSTTClient().transcribePreview(
+                    audioPath: path, diarize: false, vad: false, wantTimestamps: false
+                ).text
+            },
             paster: SystemDictationPaster(restoreClipboard: { [weak self] in
                 self?.prefs.restoreClipboardAfterInsert ?? true
             }),
@@ -1502,8 +1520,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
             state: dictationState,
             modeStore: dictationModeStore,
             presentationModel: dictationHUDPresentation,
-            onStop: { [weak self] in Task { await self?.dictationController?.stopAndInsert() } },
-            onCancel: { [weak self] in Task { await self?.dictationController?.cancel() } },
+            onStop: { [weak self] in self?.dictationController?.requestStop() },
+            onCancel: { [weak self] in self?.dictationController?.requestCancellation() },
             onDismiss: { [weak self] in self?.dictationController?.dismissAfterglow() },
             onFixAccessibility: { [weak self] in
                 self?.dictationController?.dismissAfterglow()
@@ -1543,7 +1561,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
         // Esc cancels a listening dictation — a consuming tap, so the key
         // never leaks into the frontmost app (which would dismiss dialogs).
         let escMonitor = DictationEscMonitor(onCancel: { [weak self] in
-            Task { await self?.dictationController?.cancel() }
+            self?.dictationController?.requestCancellation()
         })
         self.dictationEscMonitor = escMonitor
 
@@ -2517,8 +2535,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
     ) async {
         switch outcome {
         case .standalonePublished(let capture, let result):
+            let transcriptionFailed = capture.warnings.contains {
+                if case .transcriptionFailed = $0 { return true }
+                return false
+            } || capture.transcript?.processingCoverage?.failedRanges.isEmpty == false
             await ingestStopResult(
                 result,
+                transcriptionFailed: transcriptionFailed,
                 capturedStartedAt: capture.startedAt,
                 capturedEndedAt: capture.endedAt,
                 captureTitle: captureTitle,
@@ -2577,6 +2600,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
     /// state and never synthesize a paste into whatever app is now frontmost.
     private func ingestStopResult(
         _ result: RecordingResult,
+        transcriptionFailed: Bool,
         capturedStartedAt: Date,
         capturedEndedAt: Date,
         captureTitle: String?,
@@ -2678,7 +2702,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
                     transcript: (transcriptText?.isEmpty == false) ? trayBlob : "",
                     recordingID: savedID,
                     wavPath: rec.wavPath,
-                    outcome: .savedSafely(title: rec.displayTitle, wavPath: rec.wavPath)
+                    outcome: transcriptionFailed
+                        ? .init(kind: .savedWithWarnings, title: "Audio saved, transcript incomplete",
+                                detail: "Re-transcribe in Settings → Transcription.")
+                        : .savedSafely(title: rec.displayTitle, wavPath: rec.wavPath)
                 )
             }
             // Step 3 · Land: the library comes forward with the new
@@ -5273,6 +5300,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
         }
     }
 
+    @concurrent private static func prepareSummary(
+        jsonPath: String, minimum: Int, names: [Int: String], text: String?
+    ) async throws -> (Int, Int, PromptTranscript?) {
+        let data = try Data(contentsOf: URL(fileURLWithPath: jsonPath))
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .secondsSince1970
+        let session = try decoder.decode(SessionTranscript.self, from: data)
+        let count = session.joinedText.split(whereSeparator: { $0.isWhitespace }).count
+        guard count >= minimum else { return (count, 0, nil) }
+        try Task.checkCancellation()
+        // Match isStale's Library text count, which includes speaker labels.
+        let sourceCount = text?.split(whereSeparator: { $0.isWhitespace }).count ?? count
+        let prompt = PromptTranscriptAdapter.make(
+            joinedText: session.joinedText,
+            words: session.words,
+            speakers: session.speakers,
+            speakerNameOverrides: names,
+            overlapRanges: session.overlapRanges, attributedUtterances: session.attributedUtterances,
+            manualEditAt: session.manualEditAt
+        )
+        return (count, sourceCount, prompt)
+    }
+
     private func performSummarizationBody(
         id: Int64,
         store: RecordingStore,
@@ -5293,19 +5343,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
             return
         }
 
-        let session: SessionTranscript = try await Task.detached(priority: .utility) {
-            let data = try Data(contentsOf: URL(fileURLWithPath: jsonPath))
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .secondsSince1970
-            return try decoder.decode(SessionTranscript.self, from: data)
-        }.value
-
-        // Guard against summarizing empty / trivially-short transcripts.
-        // LLMs given an empty prompt happily fabricate a meeting from
-        // nothing — Sarah/David/Q3 review style hallucinations. Skip when
-        // there's not enough transcribed content for a meaningful summary.
-        let transcriptWordCount = session.joinedText.split(whereSeparator: { $0.isWhitespace }).count
-        guard transcriptWordCount >= Self.minWordsToSummarize else {
+        let minimum = Self.minWordsToSummarize
+        let (transcriptWordCount, wordCount, prompt) = try await Self.prepareSummary(
+            jsonPath: jsonPath, minimum: minimum, names: rec.speakerNames, text: rec.transcriptText)
+        try Task.checkCancellation()
+        guard let promptTranscript = prompt else {
             try? await store.updateSummaryStatus(
                 id: id,
                 kind: .skipped,
@@ -5315,15 +5357,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
             )
             return
         }
-
-        let promptTranscript = PromptTranscriptAdapter.make(
-            joinedText: session.joinedText,
-            words: session.words,
-            speakers: session.speakers,
-            speakerNameOverrides: rec.speakerNames,
-            overlapRanges: session.overlapRanges, attributedUtterances: session.attributedUtterances,
-            manualEditAt: session.manualEditAt
-        )
 
         guard let descriptor = await modelManager.descriptor(for: modelID) else {
             try? await store.updateSummaryStatus(
@@ -5352,16 +5385,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
                 }
             }
         )
-
-        // sourceWordCount must match the field isStale() will read against
-        // (recording.transcriptText, mirrored from the .txt sidecar) — NOT
-        // session.joinedText (the .json sidecar's prose). The two differ
-        // because the .txt includes speaker labels / line breaks. Comparing
-        // mismatched counts triggered the "older transcript" banner on
-        // brand-new summaries. Fall back to joinedText only if the cached
-        // field is missing.
-        let staleSource = rec.transcriptText ?? session.joinedText
-        let wordCount = staleSource.split(whereSeparator: { $0.isWhitespace }).count
 
         try await store.updateSummary(
             id: id,
@@ -5429,6 +5452,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
         }
     }
 
+    @concurrent private static func prepareSessionSummary(
+        _ parts: [SessionPromptAssembler.Part]
+    ) async -> (PromptTranscript, Int) {
+        let count = parts.reduce(0) { $0 + $1.joinedText.split(whereSeparator: { $0.isWhitespace }).count }
+        return (SessionPromptAssembler.make(parts: parts), count)
+    }
+
     private func performSessionSummarizationBody(
         id: Int64,
         store: RecordingStore,
@@ -5484,10 +5514,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, MeetingDetector.Delega
             return
         }
 
-        let promptTranscript = SessionPromptAssembler.make(parts: parts)
-        let sourceWordCount = parts
-            .map { $0.joinedText.split(whereSeparator: { $0.isWhitespace }).count }
-            .reduce(0, +)
+        let (promptTranscript, sourceWordCount) = await Self.prepareSessionSummary(parts)
+        try Task.checkCancellation()
         guard sourceWordCount >= Self.minWordsToSummarize else {
             try? await store.updateSessionSummaryStatus(
                 id: id,

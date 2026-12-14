@@ -57,8 +57,11 @@ struct HarcMobileLocalRecording: Identifiable, Equatable {
     /// Reads device-owned masters independently of Host adoption, route, or cache.
     /// Transfer state is a badge, never a prerequisite for local playback.
     static func load(from store: HarcTransferStore) throws -> [Self] {
-        try store.recordingOutboxes()
-            .compactMap { outbox in
+        try project(store.recordingOutboxes())
+    }
+
+    static func project(_ outboxes: [StoredRecordingOutbox]) -> [Self] {
+        outboxes.compactMap { outbox in
                 guard outbox.finalizedCapture.masterFileState == .present,
                       FileManager.default.fileExists(
                         atPath: outbox.finalizedCapture.masterFileURL.path
@@ -120,6 +123,40 @@ extension HarcMobileLocalRecording {
 
 }
 
+/// Background completions are already durable. An event arriving during a
+/// pass needs one follow-up read, even if hundreds arrive together. Only
+/// the final pass can admit foreground retries.
+@MainActor
+final class HarcMobileBackgroundReconciliation {
+    private var running: Task<Void, Never>?
+    private var needsPass = false
+
+    @discardableResult
+    func request(
+        reconcile: @escaping @MainActor () async throws -> Void,
+        completed: @escaping @MainActor (Result<Void, any Error>) -> Void
+    ) -> Task<Void, Never> {
+        needsPass = true
+        if let running { return running }
+        let task = Task {
+            var final: Result<Void, any Error>
+            repeat {
+                needsPass = false
+                do {
+                    try await reconcile()
+                    final = .success(())
+                } catch {
+                    final = .failure(error)
+                }
+            } while needsPass
+            running = nil
+            completed(final)
+        }
+        running = task
+        return task
+    }
+}
+
 @MainActor
 @Observable
 final class HarcMobileTransferCoordinator {
@@ -148,7 +185,10 @@ final class HarcMobileTransferCoordinator {
 
     private(set) var state: State = .idle
     private(set) var pendingCount = 0
-    private(set) var localRecordings: [HarcMobileLocalRecording] = []
+    private(set) var localRevision = UUID()
+    private(set) var localRecordings: [HarcMobileLocalRecording] = [] {
+        didSet { localRevision = UUID() }
+    }
     private(set) var localRecordingsError: String?
 
     private let identity: InstallationSigningIdentity
@@ -156,28 +196,44 @@ final class HarcMobileTransferCoordinator {
     private let locations: HarcMobileCaptureLocations
     private let routeURL: URL
     private let backgroundUploadClient: HarcBackgroundURLSessionUploadClientV1
-    private var queue: [HarcMobileFinalizedMaster] = []
+    private var queue: ArraySlice<HarcMobileFinalizedMaster> = []
+    private let storage = HarcMobileStorageWorker(label: "com.harc.mobile.transfer-storage")
+    private let capture = HarcMobileEncodingGate()
+    private var inventoryTask: Task<Void, Never>?
+    private var snapshotID = UUID()
+    private var rowLoads: [OriginRecordingID: UUID] = [:]
+    private var needsInventory = false
+    private var needsRetry = false
+    private var isCaptureActive = false
     private var queuedOrigins = Set<OriginRecordingID>()
     private var worker: Task<Void, Never>?
-    private var backgroundReconciliationTask: Task<Void, Never>?
+    private let backgroundReconciliation = HarcMobileBackgroundReconciliation()
 
     init(
         identity: InstallationSigningIdentity,
         store: HarcTransferStore,
         locations: HarcMobileCaptureLocations,
         routeURL: URL,
-        backgroundUploadClient: HarcBackgroundURLSessionUploadClientV1
+        backgroundUploadClient: HarcBackgroundURLSessionUploadClientV1,
+        initialRecordings: [HarcMobileLocalRecording]
     ) {
         self.identity = identity
         self.store = store
         self.locations = locations
         self.routeURL = routeURL
         self.backgroundUploadClient = backgroundUploadClient
-        refreshLocalRecordings()
+        localRecordings = initialRecordings
     }
 
-    func enqueue(_ master: HarcMobileFinalizedMaster) {
-        refreshLocalRecordings()
+    func setCaptureActive(_ active: Bool) {
+        guard active != isCaptureActive else { return }
+        isCaptureActive = active
+        capture.setActive(active)
+        if !active { startWorkerIfNeeded() }
+    }
+
+    func enqueue(_ master: HarcMobileFinalizedMaster, row: HarcMobileLocalRecording?) {
+        replaceLocalRecording(row, for: master.originRecordingID)
         guard queuedOrigins.insert(master.originRecordingID).inserted else {
             return
         }
@@ -186,56 +242,66 @@ final class HarcMobileTransferCoordinator {
         startWorkerIfNeeded()
     }
 
-    func retryPending() {
-        Self.logger.info("Searching the durable outbox for Host transfers to retry")
-#if DEBUG
-        print("[Harc host-transfer] searching durable outbox")
-#endif
-        do {
-            refreshLocalRecordings()
-            let backgroundManagedUploadIDs = try activeBackgroundUploadIDs()
-            let hasRelayRoute = (try? HarcMobileHostRouteStore.load(
-                from: routeURL
-            ).relay) != nil
-            let pending = try store.recordingOutboxes().filter {
-                $0.stateMachine.state != .committed
-                    && $0.stateMachine.state != .securityBlocked
-                    && $0.integrityBlock == nil
-                    && $0.finalizedCapture.masterFileState == .present
-                    && !Self.shouldDeferToBackgroundUpload(
-                        uploadID: $0.uploadID,
-                        backgroundManagedUploadIDs:
-                            backgroundManagedUploadIDs,
-                        hasRelayRoute: hasRelayRoute
-                    )
-            }
-            let eligible = try pending.filter {
-                try HarcMobileUploadPreparation.canAttempt(
-                    origin: $0.finalizedCapture.capture.originRecordingID, store: store
-                )
-            }
-            pendingCount = eligible.count
-            Self.logger.info("Found \(eligible.count, privacy: .public) Host transfer(s) eligible for retry")
-#if DEBUG
-            print("[Harc host-transfer] eligible retries: \(eligible.count)")
-#endif
-            for outbox in eligible {
-                let master = try Self.master(from: outbox.finalizedCapture)
-                guard queuedOrigins.insert(master.originRecordingID).inserted
-                else { continue }
-                queue.append(master)
-            }
-            startWorkerIfNeeded()
-        } catch {
-            Self.logger.error("Could not prepare Host transfer retries: \(String(reflecting: error), privacy: .public)")
-#if DEBUG
-            print("[Harc host-transfer] retry preparation failed: \(String(reflecting: error))")
-#endif
-            state = .retryNeeded(
-                recordingUUID: UUID(),
-                message: error.localizedDescription
-            )
+    private func replaceLocalRecording(_ row: HarcMobileLocalRecording?, for origin: OriginRecordingID) {
+        rowLoads[origin] = nil
+        if let index = localRecordings.firstIndex(where: { $0.originID == origin }) {
+            guard localRecordings[index] != row else { return }
+            if let row { localRecordings[index] = row } else { localRecordings.remove(at: index) }
+        } else if let row {
+            let index = localRecordings.firstIndex { $0.startedAt < row.startedAt } ?? localRecordings.endIndex
+            localRecordings.insert(row, at: index)
         }
+    }
+
+    func retryPending() {
+        needsRetry = true
+        refreshLocalRecordings()
+    }
+
+    private struct Inventory: Sendable {
+        let changedRows: [HarcMobileLocalRecording]?
+        let candidates: [HarcMobileFinalizedMaster]
+        let paired: Bool
+    }
+
+    nonisolated private static func inventory(
+        store: HarcTransferStore, routeURL: URL, retry: Bool, previous: [HarcMobileLocalRecording]
+    ) throws -> Inventory {
+        let snapshot = try store.recordingOutboxes()
+        let rows = HarcMobileLocalRecording.project(snapshot)
+        let changedRows = rows == previous ? nil : rows
+        guard retry else { return Inventory(changedRows: changedRows, candidates: [], paired: false) }
+        let paired = try store.activeAdoption() != nil
+        let background = try store.activeBackgroundUploadIDs()
+        let hasRelay = (try? HarcMobileHostRouteStore.load(from: routeURL).relay) != nil
+        // This pass schedules candidates only. Re-read current authority,
+        // persisted intent and integrity immediately before each attempt.
+        let candidates = try snapshot.compactMap { item -> HarcMobileFinalizedMaster? in
+            guard item.stateMachine.state != .committed, item.stateMachine.state != .securityBlocked,
+                  item.integrityBlock == nil, item.finalizedCapture.masterFileState == .present,
+                  !shouldDeferToBackgroundUpload(uploadID: item.uploadID,
+                      backgroundManagedUploadIDs: background, hasRelayRoute: hasRelay) else { return nil }
+            return try master(from: item.finalizedCapture)
+        }
+        return Inventory(changedRows: changedRows, candidates: candidates, paired: paired)
+    }
+
+    private func apply(_ inventory: Inventory, retry: Bool) {
+        if let rows = inventory.changedRows {
+            snapshotID = UUID()
+            localRecordings = rows
+        }
+        localRecordingsError = nil
+        guard retry else { return }
+        pendingCount = inventory.candidates.count
+        guard inventory.paired else {
+            if pendingCount > 0 { state = .waitingForPairing(pending: pendingCount) }
+            return
+        }
+        for master in inventory.candidates where queuedOrigins.insert(master.originRecordingID).inserted {
+            queue.append(master)
+        }
+        startWorkerIfNeeded()
     }
 
     func retry(recordingUUID: UUID) {
@@ -264,25 +330,77 @@ final class HarcMobileTransferCoordinator {
     }
 
     func removeVerifiedLocalCopy(_ recording: HarcMobileLocalRecording) throws {
-        defer { refreshLocalRecordings() }
-        try HarcMobileLocalRecording.removeVerifiedPlaybackCopy(recording, store: store)
+        do {
+            try HarcMobileLocalRecording.removeVerifiedPlaybackCopy(recording, store: store)
+            replaceLocalRecording(nil, for: recording.originID)
+        } catch {
+            // Even a directory synchronization failure can follow an unlink.
+            refreshLocalRecording(recording.originID)
+            throw error
+        }
     }
 
     func refreshLocalRecordings() {
-        do {
-            localRecordings = try HarcMobileLocalRecording.load(from: store)
-            localRecordingsError = nil
-        } catch {
-            localRecordingsError = error.localizedDescription
+        needsInventory = true
+        guard inventoryTask == nil else { return }
+        inventoryTask = Task { [weak self] in
+            guard let self else { return }
+            defer { inventoryTask = nil }
+            while needsInventory {
+                let retry = needsRetry
+                let revision = localRevision
+                needsInventory = false
+                needsRetry = false
+                do {
+                    let inventory = try await storage.perform { [store, routeURL, localRecordings] in
+                        try Self.inventory(store: store, routeURL: routeURL, retry: retry, previous: localRecordings)
+                    }
+                    // A newly registered master or transfer completion wins
+                    // over an older full scan. Retry intent survives coalescing.
+                    guard revision == localRevision else {
+                        needsInventory = true
+                        needsRetry = needsRetry || retry
+                        continue
+                    }
+                    apply(inventory, retry: retry)
+                } catch {
+                    localRecordingsError = error.localizedDescription
+                    if retry {
+                        state = .retryNeeded(recordingUUID: UUID(), message: error.localizedDescription)
+                    }
+                }
+            }
+        }
+    }
+
+    func refreshLocalRecording(_ origin: OriginRecordingID) {
+        let request = UUID()
+        rowLoads[origin] = request
+        Task { [weak self, storage, store] in
+            guard self?.rowLoads[origin] == request else { return }
+            let snapshot = self?.snapshotID
+            do {
+                let row = try await storage.perform {
+                    try store.recordingOutbox(for: origin).flatMap { HarcMobileLocalRecording.project([$0]).first }
+                }
+                guard let self, rowLoads[origin] == request else { return }
+                if snapshot != snapshotID {
+                    // A newer snapshot won the race. Confirm only this row.
+                    refreshLocalRecording(origin)
+                    return
+                }
+                replaceLocalRecording(row, for: origin)
+            } catch {
+                guard let self, rowLoads[origin] == request else { return }
+                rowLoads[origin] = nil
+                localRecordingsError = error.localizedDescription
+            }
         }
     }
 
     func reconcileBackgroundUploads() {
-        guard backgroundReconciliationTask == nil else { return }
-        backgroundReconciliationTask = Task { [weak self] in
-            guard let self else { return }
-            defer { backgroundReconciliationTask = nil }
-            do {
+        backgroundReconciliation.request(
+            reconcile: { [backgroundUploadClient] in
                 let result = try await backgroundUploadClient
                     .reconcileAfterRelaunch()
 #if DEBUG
@@ -298,26 +416,20 @@ final class HarcMobileTransferCoordinator {
                     print("[Harc host-transfer] \(summary)")
                 }
 #endif
-                retryPending()
-            } catch {
+            },
+            completed: { [weak self] result in
+                guard let self else { return }
+                guard case .failure(let error) = result else {
+                    retryPending()
+                    return
+                }
+                refreshLocalRecordings()
                 state = .retryNeeded(
                     recordingUUID: UUID(),
                     message: Self.diagnosticMessage(error)
                 )
             }
-        }
-    }
-
-    private func activeBackgroundUploadIDs() throws -> Set<UploadID> {
-        var uploadIDs = Set<UploadID>()
-        for mapping in try store.taskMappings() {
-            guard mapping.state == .persistedBeforeResume
-                    || mapping.state == .observedBySystem,
-                  let batch = try store.backgroundBatch(id: mapping.batchID)
-            else { continue }
-            uploadIDs.insert(batch.descriptor.uploadID)
-        }
-        return uploadIDs
+        )
     }
 
     /// A background URLSession capability is intentionally minted for the
@@ -325,7 +437,7 @@ final class HarcMobileTransferCoordinator {
     /// encrypted relay route, keep the recording eligible for a foreground
     /// retry: the connector may discover that only the relay is reachable.
     /// `scheduleInBackground` remains idempotent when the direct route wins.
-    static func shouldDeferToBackgroundUpload(
+    nonisolated static func shouldDeferToBackgroundUpload(
         uploadID: UploadID?,
         backgroundManagedUploadIDs: Set<UploadID>,
         hasRelayRoute: Bool
@@ -335,20 +447,27 @@ final class HarcMobileTransferCoordinator {
     }
 
     private func startWorkerIfNeeded() {
-        guard worker == nil, !queue.isEmpty else { return }
+        guard !isCaptureActive, worker == nil, !queue.isEmpty else { return }
         worker = Task { [weak self] in
             await self?.drainQueue()
         }
     }
 
     private func drainQueue() async {
-        defer { worker = nil }
+        var restart = false
+        defer {
+            worker = nil
+            if queue.isEmpty { queue = [] }
+            if restart { startWorkerIfNeeded() }
+        }
         do {
             try await HarcMobileTransferWorkQueue.drain(
                 identity: { $0.originRecordingID },
-                next: { self.queue.isEmpty ? nil : self.queue.removeFirst() },
-                shouldAttempt: {
-                    try HarcMobileUploadPreparation.canAttempt(origin: $0.originRecordingID, store: self.store)
+                next: { self.isCaptureActive ? nil : self.queue.popFirst() },
+                shouldAttempt: { master in
+                    try await self.storage.perform { [store = self.store] in
+                        try HarcMobileUploadPreparation.canAttempt(origin: master.originRecordingID, store: store)
+                    }
                 },
                 process: { master in
                     let recordingID = master.originRecordingID.recordingUUID.uuidString
@@ -370,17 +489,25 @@ final class HarcMobileTransferCoordinator {
                             taskCount: taskCount
                         )
                     }
-                    refreshLocalRecordings()
+                    refreshLocalRecording(master.originRecordingID)
                 },
                 skipped: { master in
                     self.queuedOrigins.remove(master.originRecordingID)
                     self.pendingCount = max(self.queue.count, max(0, self.pendingCount - 1))
-                    self.refreshLocalRecordings()
+                    self.refreshLocalRecording(master.originRecordingID)
                 },
                 failed: { master, error in
+                    if error is HarcMobileEncodingGate.Paused {
+                        self.queue.append(master)
+                        throw error
+                    }
                     try self.handleTransferFailure(error, master: master)
                 }
             )
+        } catch HarcMobileEncodingGate.Paused.captureActive {
+            // Chunk files remain protected and exact retries revalidate them.
+            // If capture ended while the encoder was returning, restart now.
+            restart = true
         } catch {
             // Global pairing/codec stops already rendered their visible state.
             // Leave remaining queue entries for a later explicit retry/wake.
@@ -410,7 +537,7 @@ final class HarcMobileTransferCoordinator {
                 case .retryNeeded(let message):
                     state = .retryNeeded(recordingUUID: master.originRecordingID.recordingUUID, message: message)
                 }
-                refreshLocalRecordings()
+                refreshLocalRecording(master.originRecordingID)
             },
             persistenceFailure: {
                 Self.logger.error("Could not persist pairing-repair security stop: \(String(reflecting: $0), privacy: .public)")
@@ -433,14 +560,20 @@ final class HarcMobileTransferCoordinator {
             throw HarcMobileTransferError.codecNotQualified
         }
         let locations = locations
-        let artifacts = try await HarcMobileUploadPreparation.artifacts(
-            origin: master.originRecordingID, store: store,
+        let gate = capture
+        try gate.check()
+        let artifacts: [HarcMobileEncodedChunkArtifact] = try await HarcMobileUploadPreparation.artifacts(
+            origin: master.originRecordingID, store: store, storage: storage,
             encode: {
-                try await Task.detached(priority: .utility) {
-                    try HarcMobileALACChunkEncoder().encode(master, locations: locations)
-                }.value
+                try await self.storage.perform {
+                    try gate.check()
+                    return try HarcMobileALACChunkEncoder().encode(
+                        master, locations: locations, beforeChunk: { try gate.check() }
+                    )
+                }
             }
         ) ?? []
+        try gate.check()
         Self.logger.info("Host transfer artifacts are ready; opening the adopted Host session")
 #if DEBUG
         print("[Harc host-transfer] artifacts ready; opening Host session")
@@ -610,7 +743,7 @@ final class HarcMobileTransferCoordinator {
         HarcMobileTransferFailureAdapter.diagnosticMessage(error)
     }
 
-    private static func master(
+    nonisolated private static func master(
         from stored: StoredFinalizedCapture
     ) throws -> HarcMobileFinalizedMaster {
         let capture = stored.capture
