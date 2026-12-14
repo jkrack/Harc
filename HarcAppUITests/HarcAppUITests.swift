@@ -282,6 +282,7 @@ final class HarcAppUITests: XCTestCase {
             XCTAssertTrue(row.waitForExistence(timeout: 60), app.debugDescription)
             row.click()
             if ["complete", "integrity", "origins"].contains(state) {
+                waitForLongRecordingLayout()
                 selectRecordingSection("Summary & Actions")
                 XCTAssertTrue(staticText(containing: "pricing risk").waitForExistence(timeout: 20), app.debugDescription)
                 XCTAssertTrue(staticText(containing: "send the renewal plan").waitForExistence(timeout: 20), app.debugDescription)
@@ -854,6 +855,7 @@ final class HarcAppUITests: XCTestCase {
 
         for (row, draft) in [(first, drafts[0]), (second, drafts[1])] {
             row.click()
+            waitForLongRecordingLayout()
             selectRecordingSection("My Notes")
             XCTAssertTrue(notes.waitForExistence(timeout: 5))
             XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
@@ -869,6 +871,7 @@ final class HarcAppUITests: XCTestCase {
 
         // Each recording keeps its own draft even when switched before autosave.
         first.click()
+        waitForLongRecordingLayout()
         selectRecordingSection("My Notes")
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "value == %@", drafts[0]), object: notes)], timeout: 10), .completed)
@@ -884,10 +887,19 @@ final class HarcAppUITests: XCTestCase {
             let row = app.staticTexts.matching(identifier: identifier).firstMatch
             XCTAssertTrue(row.waitForExistence(timeout: 15))
             row.click()
+            waitForLongRecordingLayout()
             selectRecordingSection("My Notes")
             XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
                 predicate: NSPredicate(format: "value == %@", draft), object: notes)], timeout: 10), .completed)
         }
+    }
+
+    private func waitForLongRecordingLayout() {
+        // The 42-minute fixtures load the waveform and speaker strip independently.
+        // Both insert rows above the picker, moving an otherwise hittable segment.
+        let elements = app.descendants(matching: .any)
+        XCTAssertTrue(elements["harc.player.waveform.ready"].waitForExistence(timeout: 60), app.debugDescription)
+        XCTAssertTrue(elements["harc.player.speakerStrip"].waitForExistence(timeout: 10), app.debugDescription)
     }
 
     private func selectRecordingSection(_ title: String) {
