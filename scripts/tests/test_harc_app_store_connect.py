@@ -153,10 +153,10 @@ class AppStoreConnectTests(unittest.TestCase):
             client = MODULE.AppStoreConnectClient(self.config())
             with mock.patch.object(
                 client,
-                "beta_groups_for_build",
+                "builds_for_beta_group",
                 side_effect=[
-                    [{"type": "betaGroups", "id": "group-1"}],
-                    [{"type": "betaGroups", "id": "group-1"}],
+                    [{"type": "builds", "id": "build-1"}],
+                    [{"type": "builds", "id": "build-1"}],
                 ],
             ), mock.patch.object(client, "request") as request:
                 client.add_build_to_group("build-1", "group-1")
@@ -167,14 +167,28 @@ class AppStoreConnectTests(unittest.TestCase):
             client = MODULE.AppStoreConnectClient(self.config())
             with mock.patch.object(
                 client,
-                "beta_groups_for_build",
-                side_effect=[[], [{"type": "betaGroups", "id": "group-1"}]],
+                "builds_for_beta_group",
+                side_effect=[[], [{"type": "builds", "id": "build-1"}]],
             ), mock.patch.object(client, "request", return_value={}) as request:
                 client.add_build_to_group("build-1", "group-1")
             request.assert_called_once_with(
                 "POST",
                 "/v1/builds/build-1/relationships/betaGroups",
                 body={"data": [{"type": "betaGroups", "id": "group-1"}]},
+            )
+
+    def test_group_membership_reads_supported_group_builds_endpoint(self):
+        with tempfile.TemporaryDirectory():
+            client = MODULE.AppStoreConnectClient(self.config())
+            with mock.patch.object(
+                client,
+                "request",
+                return_value={"data": [{"type": "builds", "id": "build-1"}]},
+            ) as request:
+                result = client.builds_for_beta_group("group-1")
+            self.assertEqual(result[0]["id"], "build-1")
+            request.assert_called_once_with(
+                "GET", "/v1/betaGroups/group-1/builds", query={"limit": "200"}
             )
 
     def test_wait_for_build_requires_internal_only_audience(self):

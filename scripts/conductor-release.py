@@ -469,12 +469,12 @@ class ReleaseController:
         api = AppStoreConnectClient(config)
         connection = api.check()
         resource = api.find_build(connection["appID"], self.version, self.build)
+        prior_api_state = (
+            manifest.get("artifacts", {})
+            .get("appStoreConnect", {})
+            .get("state")
+        )
         if resource is None:
-            prior_api_state = (
-                manifest.get("artifacts", {})
-                .get("appStoreConnect", {})
-                .get("state")
-            )
             if prior_api_state == "upload-submitted-processing":
                 print(
                     "A successful upload is already recorded; waiting for Apple instead "
@@ -500,6 +500,16 @@ class ReleaseController:
                     },
                 )
         else:
+            if prior_api_state not in {
+                "upload-submitted-processing",
+                "private-group-verified",
+            }:
+                raise ReleaseError(
+                    f"App Store Connect already contains build {self.version} "
+                    f"({self.build}), but this exact candidate has no successful upload "
+                    "receipt. Increment CURRENT_PROJECT_VERSION and create a new "
+                    "candidate instead of binding an unrelated build."
+                )
             state = resource.get("attributes", {}).get("processingState", "unknown")
             print(
                 f"App Store Connect already has build {self.version} ({self.build}); "
