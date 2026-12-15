@@ -2,9 +2,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 test "$(uname -m)" = arm64
-df -Pk "$PWD" | awk 'NR == 2 { exit ($4 < 5242880) }'
 OUTPUT="${HARC_MOBILE_CONFIGURATION_OUTPUT:-.build/mobile-configuration}"
 DERIVED="${HARC_MOBILE_CONFIGURATION_DERIVED:-$OUTPUT/derived}"
+# Check the volume that receives build output; .build may link to an SSD.
+mkdir -p "$DERIVED"
+df -Pk "$DERIVED/." | awk 'NR == 2 { exit ($4 < 5242880) }' || {
+  echo "error: at least 5 GiB free is required on the volume holding $DERIVED" >&2
+  exit 1
+}
 source scripts/build-concurrency.sh
 harc_configure_build_jobs
 XCODE_OPTIONS=(-skipMacroValidation -skipPackagePluginValidation)
