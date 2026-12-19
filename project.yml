@@ -9,8 +9,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    MARKETING_VERSION: "0.14.29"
-    CURRENT_PROJECT_VERSION: "86"
+    MARKETING_VERSION: "0.14.30"
+    CURRENT_PROJECT_VERSION: "87"
     CODE_SIGN_STYLE: Automatic
     DEAD_CODE_STRIPPING: YES
   configs:
@@ -194,6 +194,9 @@ targets:
         excludes:
           - README.md
       - path: HarcMobileActivityShared
+      - path: Sources/HarcUI/RecordingNotesMarkdown.swift
+      - path: Sources/HarcUI/RecordingNotesStyle.swift
+      - path: Sources/HarcUI/RecordingNoteAction.swift
     dependencies:
       - package: HarcCore
         product: HarcCore

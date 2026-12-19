@@ -143,12 +143,24 @@ struct RecordingNotesWorkspaceTests {
         try #require(try await settle { fixture.saves.last == fixture.notes })
     }
 
-    @Test("A copied action keeps its owner, deadline and completion state")
+    @Test("Copying an action preserves its literal Markdown, owner, deadline and completion state")
     func completedAction() throws {
-        let source = "- [x] Maya: Confirm the release (Thursday)"
-        let action = try #require(SummaryParser.parseActionItems(source).first)
-        let edit = try #require(RecordingNotesMarkdown.addingTask(action.noteTask, done: action.done, to: ""))
-        #expect(edit.replacement == source)
-        #expect(RecordingNotesMarkdown.addingTask(action.noteTask, to: source) == nil)
+        let source = """
+        - [x] Maya: Confirm the release (Thursday)
+        - [ ] Meet at 10:30
+        - [ ] Read [plan](https://example.com/plan)
+        - [ ] See https://example.com
+        """
+        let actions = RecordingNoteAction.parse(source)
+        var draft = ""
+        for action in actions {
+            let edit = try #require(RecordingNotesMarkdown.addingTask(action.noteTask, done: action.done, to: draft))
+            draft += edit.replacement
+            #expect(RecordingNotesMarkdown.addingTask(action.noteTask, to: source) == nil)
+        }
+        #expect(draft == source)
+        let mixed = RecordingNoteAction.parse("Review this\n- [Maya]: Call at 10:30 (Friday)")
+        #expect(mixed.map(\.canAdd) == [false, true])
+        #expect(mixed.map(\.noteTask) == ["Review this", "Maya: Call at 10:30 (Friday)"])
     }
 }

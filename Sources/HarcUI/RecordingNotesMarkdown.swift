@@ -4,7 +4,7 @@ enum RecordingNoteFormat: CaseIterable, Hashable {
     case bold, italic, heading, bullet, checklist, link
 }
 
-/// Each command is a single NSTextView replacement. The ranges refer to UTF-16
+/// Each command is a single text replacement. The ranges refer to UTF-16
 /// offsets in the original draft and, for the new selection, the edited draft.
 enum RecordingNotesMarkdown {
     struct Edit: Equatable {
@@ -22,7 +22,7 @@ enum RecordingNotesMarkdown {
         pattern: #"(?<![!\\])\[([^\[\]\r\n]+)\]\(([^)\r\n]*)\)"#
     )
     static let lineRegex = try! NSRegularExpression(
-        pattern: #"^([ \t]*)((?:#{1,3}|-(?:[ \t]+\[[ xX]\])?)[ \t])?"#,
+        pattern: #"^([ \t]*)((?:#{1,3}|-(?:[ \t]+(\[[ xX]\]))?)[ \t])?"#,
         options: .anchorsMatchLines
     )
 
@@ -30,7 +30,7 @@ enum RecordingNotesMarkdown {
         guard valid(selection, in: text) else { return false }
         switch format {
         case .bold, .italic, .link:
-            return selection.length == 0 || edit(format, in: text, selection: selection) != nil
+            return edit(format, in: text, selection: selection) != nil
         case .heading, .bullet, .checklist:
             return true
         }
@@ -38,31 +38,54 @@ enum RecordingNotesMarkdown {
 
     static func edit(_ format: RecordingNoteFormat, in text: String, selection: NSRange) -> Edit? {
         guard valid(selection, in: text) else { return nil }
-        // Inline runs end at a line break. Wrapping across it would leave
-        // unmatched markers and could turn a list prefix into ordinary text.
-        if format == .bold || format == .italic || format == .link {
-            let newline = (text as NSString).rangeOfCharacter(from: .newlines, options: [], range: selection)
-            guard newline.location == NSNotFound else { return nil }
-        }
         switch format {
-        case .bold, .italic:
-            return emphasis(format, text: text, selection: selection)
-        case .link:
-            // Reopen an existing link without nesting a second link or
-            // overwriting the current URL.
-            if let link = enclosing(linkRegex, text, selection) {
+        case .heading, .bullet, .checklist:
+            let marker = format == .heading ? "### " : format == .bullet ? "- " : "- [ ] "
+            return lineEdit(format, marker: marker, text: text, selection: selection)
+        case .bold, .italic, .link:
+            break
+        }
+
+        // Inline commands operate on the body of one line. Wrapping its
+        // marker would turn a heading or checked task into ordinary text.
+        let source = text as NSString
+        guard source.rangeOfCharacter(from: .newlines, options: [], range: selection).location == NSNotFound
+        else { return nil }
+        let line = source.lineRange(for: selection)
+        if let prefix = lineRegex.firstMatch(in: text, options: .anchored, range: line)?.range(at: 2),
+           prefix.location != NSNotFound, selection.location < NSMaxRange(prefix) { return nil }
+
+        let run = enclosing(emphasisRegex, text, selection)
+        if let link = enclosing(linkRegex, text, selection) {
+            if format == .link {
+                // Reopen the target without nesting a link or replacing its URL.
                 let target = link.range(at: 2)
                 return Edit(range: NSRange(location: target.location, length: 0),
                             replacement: "", selection: target)
             }
-            let label = selection.length == 0 ? "link text" : (text as NSString).substring(with: selection)
+            let label = link.range(at: 1)
+            let affected = run?.range ?? selection
+            guard affected.location >= label.location, NSMaxRange(affected) <= NSMaxRange(label)
+            else { return nil }
+        }
+        // Do not splice markers through a link or across multiple runs.
+        let brackets = CharacterSet(charactersIn: "[]")
+        guard source.rangeOfCharacter(from: brackets, options: [], range: selection).location == NSNotFound
+        else { return nil }
+        if run == nil {
+            let start = max(0, selection.location - 1)
+            let end = min(source.length, NSMaxRange(selection) + 1)
+            let adjacent = NSRange(location: start, length: end - start)
+            guard source.range(of: "*", options: .literal, range: adjacent).location == NSNotFound
+            else { return nil }
+        }
+        if format == .link {
+            let label = selection.length == 0 ? "link text" : source.substring(with: selection)
             let start = selection.location + label.utf16.count + 3
             return Edit(range: selection, replacement: "[\(label)](https://)",
                         selection: NSRange(location: start, length: 8))
-        case .heading, .bullet, .checklist:
-            let marker = format == .heading ? "### " : format == .bullet ? "- " : "- [ ] "
-            return lineEdit(format, marker: marker, text: text, selection: selection)
         }
+        return emphasis(format, text: text, selection: selection, match: run)
     }
 
     static func active(in text: String, selection: NSRange) -> Set<RecordingNoteFormat> {
@@ -106,9 +129,8 @@ enum RecordingNotesMarkdown {
     }
 
     private static func emphasis(
-        _ format: RecordingNoteFormat, text: String, selection: NSRange
+        _ format: RecordingNoteFormat, text: String, selection: NSRange, match: NSTextCheckingResult?
     ) -> Edit? {
-        let match = enclosing(emphasisRegex, text, selection)
         let inner = match?.range(at: 2) ?? selection
         let previousWidth = match?.range(at: 1).length ?? 0
         // One star for italic, two for bold, three for both. Toggling one
@@ -226,13 +248,19 @@ enum RecordingNotesMarkdown {
 
     /// Build this once for the entire summary, independent of its action count.
     static func tasks(in text: String) -> Set<String> {
-        guard text.contains("- [") else { return [] }
+        guard text.contains("[") else { return [] }
+        let source = text as NSString
         var result = Set<String>()
-        for line in text.split(whereSeparator: \.isNewline) where line.contains("- [") {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            guard trimmed.hasPrefix("- [ ] ") || trimmed.hasPrefix("- [x] ") || trimmed.hasPrefix("- [X] ")
-            else { continue }
-            result.insert(trimmed.dropFirst(6).trimmingCharacters(in: .whitespaces))
+        // Use the same checkbox capture as styling and line-format toggles,
+        // including tabs and extra space between the dash and checkbox.
+        for match in lineRegex.matches(in: text, range: NSRange(location: 0, length: source.length)) {
+            guard match.range(at: 3).location != NSNotFound else { continue }
+            let start = NSMaxRange(match.range)
+            var end = 0
+            source.getLineStart(nil, end: nil, contentsEnd: &end, for: match.range)
+            let body = source.substring(with: NSRange(location: start, length: end - start))
+            let label = body.trimmingCharacters(in: .whitespaces)
+            if !label.isEmpty { result.insert(label) }
         }
         return result
     }

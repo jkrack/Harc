@@ -45,11 +45,11 @@ struct HarcMobileRecordingDetailView: View {
   @State private var announcedTranscript = false
   @State private var speakerDrafts: [UInt32: HarcMobileRecordingTextDraft] = [:]
   private enum DetailSection: String, CaseIterable {
-    case summary = "Summary"
-    case transcript = "Transcript"
     case notes = "Notes"
+    case transcript = "Transcript"
   }
-  @State private var selectedSection: DetailSection = .summary
+  @State private var selectedSection: DetailSection = .notes
+  @State private var showsSummary = true
   @State private var detail: LibraryRecordingDetail?
   @State private var errorMessage: String?
   @State private var titleDraft = HarcMobileRecordingTextDraft()
@@ -66,6 +66,8 @@ struct HarcMobileRecordingDetailView: View {
   @State private var showsMetadata = false
   @State private var notesFocused = false
   @State private var notesOverLimit = false
+  @State private var composingNote = false
+  @State private var notesHostBinding: String?
   @State private var showsExport = false
   @State private var pendingCopy: HarcMobilePromptCopy?
   @State private var copyUnavailable = false
@@ -81,7 +83,6 @@ struct HarcMobileRecordingDetailView: View {
     review = nil
     match = nil
     searchQuery = ""
-    _selectedSection = State(initialValue: .transcript)
     self.storageExhausted = storageExhausted
     self.done = done
     _retainedLocal = State(initialValue: recording)
@@ -100,8 +101,8 @@ struct HarcMobileRecordingDetailView: View {
     self.match = match
     self.review = review
     self.searchQuery = searchQuery
-    _selectedSection = State(initialValue: review == .notes ? .notes :
-        (match?.matchTimestamp == nil ? .summary : .transcript))
+    _selectedSection = State(initialValue: match?.matchTimestamp != nil && review != .notes
+      ? .transcript : .notes)
     storageExhausted = false
     done = nil
   }
@@ -178,7 +179,12 @@ struct HarcMobileRecordingDetailView: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      detailList
+      ScrollViewReader { proxy in
+        detailList
+          .onChange(of: notesFocused) { _, focused in
+            if focused { proxy.scrollTo("notesEditor", anchor: .top) }
+          }
+      }
       if !notesFocused { newRecordingFooter }
     }
     .navigationTitle("Recording")
@@ -296,15 +302,26 @@ struct HarcMobileRecordingDetailView: View {
         metadataConflicts(detail, coordinator: coordinator)
       }
       Section {
-        if selectedSection == .notes {
-          Text(title).font(.headline).accessibilityIdentifier("harc.mobile.detail.title")
-        } else {
-          recordingHeader.listRowSeparator(.hidden)
-          playbackControls
+        recordingHeader.listRowSeparator(.hidden)
+        playbackControls
+      }
+      Section {
+        HStack(spacing: 12) {
+          sectionPicker
+          if selectedSection == .notes {
+            Button(showsSummary ? "Hide summary" : "Show summary",
+                   systemImage: "rectangle.bottomthird.inset.filled") {
+              showsSummary.toggle()
+            }
+            .buttonStyle(.borderless)
+            .labelStyle(.iconOnly)
+            .foregroundStyle(showsSummary ? HarcMobilePalette.actionText : Color.secondary)
+            .frame(minWidth: 44, minHeight: 44)
+            .accessibilityIdentifier("harc.mobile.detail.summary.toggle")
+          }
         }
       }
-      Section { sectionPicker }
-      if currentSummary != nil, selectedSection != .notes,
+      if currentSummary != nil,
          presentation.processingTitle != pendingTitle,
          (currentSummary?.processing.state != .ready || libraryIsOffline) {
         Section {
@@ -313,16 +330,22 @@ struct HarcMobileRecordingDetailView: View {
           Text(presentation.processingMessage).font(.footnote).foregroundStyle(.secondary)
         }
       }
+      if let detail, let coordinator = model.libraryCoordinator {
+        hostContent(detail, coordinator: coordinator)
+      } else if selectedSection == .transcript {
+        if let origin = localTranscriptOrigin {
+          HarcMobileLocalTranscriptSection(recordingID: origin.recordingUUID)
+        } else {
+          Section("Transcript") { pendingContent }
+        }
+      }
+      // A Host snapshot can arrive mid-keystroke. Keep the native editor
+      // in the same List section as the recording becomes available.
       if selectedSection == .notes {
         notesEditor
-      } else if let detail, let coordinator = model.libraryCoordinator {
-        hostContent(detail, coordinator: coordinator)
-      } else if selectedSection == .transcript, let origin = localTranscriptOrigin {
-        HarcMobileLocalTranscriptSection(recordingID: origin.recordingUUID)
-      } else {
-        Section(selectedSection.rawValue) { pendingContent }
+        if showsSummary { summaryAndActions }
       }
-      if let errorMessage, selectedSection != .notes {
+      if let errorMessage {
         Section {
           Label(errorMessage, systemImage: "wifi.slash")
             .font(.footnote).foregroundStyle(.secondary)
@@ -431,10 +454,10 @@ struct HarcMobileRecordingDetailView: View {
 
   private var pendingContent: some View {
     VStack(alignment: .leading, spacing: 10) {
-      Label(pendingTitle, systemImage: selectedSection == .notes ? "note.text" : "text.alignleft")
+      Label(pendingTitle, systemImage: selectedSection == .notes ? "sparkles" : "text.alignleft")
         .font(.headline)
       Text(pendingMessage).font(.subheadline).foregroundStyle(.secondary)
-      if selectedSection == .summary, let origin = localTranscriptOrigin,
+      if selectedSection == .notes, let origin = localTranscriptOrigin,
         model.localTranscription?.hasPreview(for: origin) == true {
         Button("Read on-device transcript") { selectedSection = .transcript }
           .accessibilityIdentifier("harc.mobile.detail.readLocalTranscript")
@@ -448,19 +471,15 @@ struct HarcMobileRecordingDetailView: View {
   }
 
   private var pendingTitle: String {
-    if selectedSection == .notes { return "Notes" }
     if currentSummary == nil || currentSummary?.processing.state == .ready {
-      return selectedSection == .summary
+      return selectedSection == .notes
         ? "Summary not available yet" : "Transcript not available yet"
     }
     return presentation.processingTitle
   }
   private var pendingMessage: String {
-    if selectedSection == .notes {
-      return "Notes and title editing become available when this recording appears on your Mac."
-    }
     if currentSummary?.processing.state == .ready, !libraryIsOffline {
-      return selectedSection == .summary
+      return selectedSection == .notes
         ? "A summary will appear here if one is generated on your Mac."
         : "No transcript is available from your Mac yet."
     }
@@ -693,9 +712,6 @@ struct HarcMobileRecordingDetailView: View {
         .textSelection(.enabled)
       }
     }
-    if selectedSection == .summary, detail.summaryMarkdown?.isEmpty != false {
-      pendingContent
-    }
     if selectedSection == .transcript, detail.transcriptText?.isEmpty != false {
       if let origin = localTranscriptOrigin {
         HarcMobileLocalTranscriptSection(recordingID: origin.recordingUUID)
@@ -707,29 +723,60 @@ struct HarcMobileRecordingDetailView: View {
         !newSpeakerName.isEmpty || speakerDrafts.values.contains(where: \.hasUnsavedChanges) {
       speakerEditor(detail, coordinator: coordinator)
     }
-    if selectedSection == .summary, let generatedSummary = detail.summaryMarkdown,
-      !generatedSummary.isEmpty
-    {
-      Section("Summary") {
-        Text(generatedSummary)
-          .textSelection(.enabled)
-      }
-    }
-    if selectedSection == .summary, let actionItems = detail.actionItemsMarkdown,
-      !actionItems.isEmpty
-    {
-      Section("Action Items") {
-        Text(actionItems)
-          .textSelection(.enabled)
-      }
-    }
-    if selectedSection == .notes, let notes = detail.notesMarkdown, !notes.isEmpty {
-      Section("Notes") {
-        Text(notes)
-          .textSelection(.enabled)
-      }
-    }
+  }
 
+  @ViewBuilder private var summaryAndActions: some View {
+    if let summary = detail?.summaryMarkdown, !summary.isEmpty {
+      Section {
+        Text(summary).textSelection(.enabled)
+      } header: {
+        Label("Harc summary", systemImage: "sparkles")
+      }
+    } else {
+      Section { pendingContent }
+    }
+    if let actions = detail?.actionItemsMarkdown, !actions.isEmpty {
+      actionItems(actions)
+    }
+  }
+
+  private func actionItems(_ markdown: String) -> some View {
+    let rows = RecordingNoteAction.parse(markdown)
+    let edits = model.recordingEdits
+    let tasks = RecordingNotesMarkdown.tasks(in: edits?.text(for: reference) ?? "")
+    return Section("Action items") {
+      if rows.isEmpty {
+        Text(markdown).textSelection(.enabled)
+      } else {
+        ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+          HStack(alignment: .firstTextBaseline, spacing: 10) {
+            if row.canAdd {
+              Image(systemName: row.done ? "checkmark.square" : "square")
+                .foregroundStyle(.secondary)
+                .accessibilityLabel(row.done ? "Completed" : "Open")
+            }
+            Text(row.noteTask).textSelection(.enabled)
+            if row.canAdd, let edits, let binding = notesHostBinding,
+               edits.status(for: reference) != .differentMac, edits.status(for: reference) != .conflict {
+              let copied = tasks.contains(row.noteTask)
+              Spacer(minLength: 0)
+              Button {
+                guard !composingNote else { return }
+                notesOverLimit = edits.addAction(row, for: reference, expectedBinding: binding) == .overLimit
+              } label: {
+                Image(systemName: copied ? "checkmark" : "plus")
+                  .frame(minWidth: 44, minHeight: 44)
+                  .contentShape(Rectangle())
+              }
+              .buttonStyle(.borderless)
+              .disabled(copied || composingNote)
+              .accessibilityLabel(copied ? "Added to notes" : "Add to notes")
+              .accessibilityValue(row.noteTask)
+            }
+          }
+        }
+      }
+    }
   }
 
   @ViewBuilder
@@ -1192,9 +1239,13 @@ struct HarcMobileRecordingDetailView: View {
         HarcMobileNotesEditor(
           text: Binding(get: { edits.text(for: reference) },
                         set: { edits.editNotes($0, for: reference) }),
-          focused: $notesFocused, overLimit: $notesOverLimit
+          focused: $notesFocused, overLimit: $notesOverLimit, composing: $composingNote
         )
-        .onDisappear { notesFocused = false }
+        .id("notesEditor")
+        .onDisappear {
+          notesFocused = false
+          composingNote = false
+        }
         if notesOverLimit {
           Label("These notes are full. Shorten the text before adding more.", systemImage: "exclamationmark.triangle")
             .font(.footnote)
@@ -1264,7 +1315,8 @@ struct HarcMobileRecordingDetailView: View {
       tagsDraft.receive(
         text: loaded.summary.tags.joined(separator: ", "), summary: loaded.summary,
         pendingOperations: pending)
-      model.recordingEdits?.observe(loaded, reference: reference, expectedBinding: binding)
+      let observed = model.recordingEdits?.observe(loaded, reference: reference, expectedBinding: binding)
+      notesHostBinding = observed == true ? binding : nil
       model.recordingEdits?.synchronize()
       for label in loaded.speakerLabels {
         var draft = speakerDrafts[label.speakerIndex] ?? HarcMobileRecordingTextDraft()
@@ -1346,66 +1398,4 @@ struct HarcMobileRecordingDetailView: View {
     }
   }
 
-}
-
-/// The list can propose zero or unbounded space when changing sections.
-/// Give the native editor a finite viewport and let long notes scroll inside it.
-private struct HarcMobileNotesEditor: UIViewRepresentable {
-  @Binding var text: String
-  @Binding var focused: Bool
-  @Binding var overLimit: Bool
-
-  func makeCoordinator() -> Coordinator { Coordinator(editor: self) }
-
-  func makeUIView(context: Context) -> UITextView {
-    let view = UITextView()
-    view.backgroundColor = .clear
-    view.font = .preferredFont(forTextStyle: .body)
-    view.adjustsFontForContentSizeCategory = true
-    view.accessibilityLabel = "Notes"
-    view.accessibilityIdentifier = "harc.mobile.detail.notes"
-    view.delegate = context.coordinator
-    let toolbar = UIToolbar()
-    toolbar.items = [
-      UIBarButtonItem(systemItem: .flexibleSpace),
-      UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak view] _ in
-        view?.resignFirstResponder()
-      })
-    ]
-    toolbar.sizeToFit()
-    view.inputAccessoryView = toolbar
-    return view
-  }
-
-  func updateUIView(_ view: UITextView, context: Context) {
-    context.coordinator.editor = self
-    // Preserve the insertion point, marked IME text and undo history while typing.
-    if view.markedTextRange == nil, view.text != text { view.text = text }
-  }
-
-  func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
-    guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
-    let height = max(240, min(360, (uiView.font?.lineHeight ?? 20) * 7))
-    return CGSize(width: width, height: height)
-  }
-
-  final class Coordinator: NSObject, UITextViewDelegate {
-    var editor: HarcMobileNotesEditor
-    init(editor: HarcMobileNotesEditor) { self.editor = editor }
-
-    func textViewDidBeginEditing(_ textView: UITextView) { editor.focused = true }
-    func textViewDidEndEditing(_ textView: UITextView) { editor.focused = false }
-    func textView(
-      _ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String
-    ) -> Bool {
-      let updated = (textView.text as NSString).replacingCharacters(in: range, with: text)
-      let tooLong = updated.utf8.count > HarcMobileRecordingEditFiles.maximumNoteBytes
-      if editor.overLimit != tooLong { editor.overLimit = tooLong }
-      return !tooLong
-    }
-
-    func textViewDidChange(_ textView: UITextView) {
-      editor.text = textView.text
-    }
-  }
 }
