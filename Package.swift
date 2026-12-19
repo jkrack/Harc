@@ -475,7 +475,7 @@ let package = Package(
         ),
         .testTarget(
             name: "HarcUITests",
-            dependencies: ["HarcUI", "HarcCore", "HarcStore", "HarcExport", "HarcAudio"]
+            dependencies: ["HarcUI", "HarcCore", "HarcStore", "HarcExport", "HarcAudio", "HarcModels", "HarcSummarize"]
         ),
         .testTarget(
             name: "HarcQualityTests",

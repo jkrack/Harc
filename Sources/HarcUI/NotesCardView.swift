@@ -19,6 +19,7 @@ struct NotesCardView: View {
     var title = "Notes"
     var expandsEditor = false
     var isActive = true
+    var summary: SummaryCardView? = nil
     let onSave: (String?) async throws -> Void
 
     @State private var draft = ""
@@ -28,68 +29,27 @@ struct NotesCardView: View {
     @State private var autosaveTask: Task<Void, Never>? = nil
     @FocusState private var focused: Bool
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: HarcSpacing.sm) {
-            HStack {
-                Text(title)
-                    .font(.harcCaption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if let saveError {
-                    Label(saveError, systemImage: "exclamationmark.triangle.fill")
-                        .font(.harcCaption)
-                        .foregroundStyle(Color.harc(.attention))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .help(saveError)
-                    Button("Retry") { flush() }
-                        .controlSize(.small)
-                        .accessibilityLabel("Retry saving notes")
-                } else if dirty {
-                    Text("Editing…")
-                        .font(.harcCaption)
-                        .foregroundStyle(.tertiary)
-                } else {
-                    Text("Saved")
-                        .font(.harcCaption)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("harc.notes.saved")
-                }
-            }
+    @State private var editor = RecordingNotesEditor()
 
-            Group {
-                if expandsEditor {
-                    // Retained recording editors must explicitly restore native
-                    // editability after another section has disabled them.
-                    TranscriptDetailEditor(
-                        text: $draft,
-                        highlightRange: nil,
-                        onCommandClick: { _ in },
-                        contentRole: .notes
-                    )
-                } else {
-                    TextEditor(text: $draft)
-                        .focused($focused)
-                        .scrollContentBackground(.hidden)
-                }
-            }
-                .font(.harcBody)
-                .frame(minHeight: 40, maxHeight: expandsEditor ? .infinity : 140)
-                .accessibilityLabel(title)
-                .accessibilityIdentifier("harc.notes.editor")
-                .overlay(alignment: .topLeading) {
-                    if draft.isEmpty {
-                        Text("Add context, links, or follow-ups.")
-                            .font(.harcBody)
-                            .foregroundStyle(.tertiary)
-                            .padding(.top, expandsEditor ? HarcSpacing.md : HarcSpacing.sm)
-                            .padding(.leading, expandsEditor ? 14 : 5) // token-exempt: match native editor insets.
-                            .allowsHitTesting(false)
+    var body: some View {
+        Group {
+            if expandsEditor {
+                recordingWorkspace
+            } else {
+                VStack(alignment: .leading, spacing: HarcSpacing.sm) {
+                    HStack {
+                        Text(title)
+                            .font(.harcCaption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        status
                     }
+                    noteText
                 }
+                .padding(HarcSpacing.md)
+                .background(HarcTideStyle.cardFill, in: RoundedRectangle(cornerRadius: HarcTideStyle.cardRadius))
+            }
         }
-        .padding(HarcSpacing.md)
-        .frame(maxWidth: .infinity, maxHeight: expandsEditor ? .infinity : nil, alignment: .topLeading)
-        .background(HarcTideStyle.cardFill, in: RoundedRectangle(cornerRadius: HarcTideStyle.cardRadius))
         .background {
             if isActive {
                 Button("Save notes now") { flush() }
@@ -128,6 +88,117 @@ struct NotesCardView: View {
             }
         }
         .onDisappear { flush() }
+    }
+
+    /// Change the layout around a single AppKit editor. Recreating the editor
+    /// on resize or when hiding the summary would discard selection and undo.
+    private var recordingWorkspace: some View {
+        GeometryReader { geometry in
+            let size = geometry.size
+            // token-exempt: minimum usable widths for the tools and summary controls.
+            let sideBySide = size.width >= 600
+            let layout = sideBySide
+                ? AnyLayout(HStackLayout(alignment: .top, spacing: HarcSpacing.md))
+                : AnyLayout(VStackLayout(alignment: .leading, spacing: HarcSpacing.md))
+            let splitHeight = max(0, size.height - HarcSpacing.md)
+            // token-exempt: keep the insertion point and summary accessible even
+            // below the expanded waveform in the smallest Library window.
+            let editorHeight = summary == nil || sideBySide ? size.height : max(112, splitHeight * 0.55)
+            ScrollView {
+                layout {
+                    writingPane
+                        .frame(height: editorHeight)
+                    if let summary {
+                        ScrollView {
+                            summary.environment(editor)
+                        }
+                        .accessibilityIdentifier("harc.notes.reference")
+                        .frame(width: sideBySide ? max(260, size.width * 0.39) : size.width, // token-exempt: summary controls and text width.
+                               height: sideBySide ? size.height : max(112, splitHeight - editorHeight))
+                        .background(HarcTideStyle.cardFill)
+                        .clipShape(RoundedRectangle(cornerRadius: HarcLibraryStyle.cardRadius))
+                        .overlay(cardBorder)
+                    }
+                }
+            }
+            .accessibilityIdentifier("harc.notes.workspace")
+            .scrollBounceBehavior(.basedOnSize)
+        }
+    }
+
+    private var writingPane: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: HarcSpacing.sm) {
+                RecordingNotesToolbar(editor: editor)
+                Spacer(minLength: 0)
+                status
+            }
+            .padding(.horizontal, HarcSpacing.md)
+            .padding(.vertical, HarcSpacing.sm)
+            Divider()
+            noteText
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(HarcTideStyle.cardFill)
+        .clipShape(RoundedRectangle(cornerRadius: HarcLibraryStyle.cardRadius))
+        .overlay(cardBorder)
+    }
+
+    private var cardBorder: some View {
+        RoundedRectangle(cornerRadius: HarcLibraryStyle.cardRadius)
+            .strokeBorder(HarcTideStyle.cardBorder)
+            .allowsHitTesting(false)
+    }
+
+    @ViewBuilder
+    private var status: some View {
+        if let saveError {
+            Label(saveError, systemImage: "exclamationmark.triangle.fill")
+                .font(.harcCaption)
+                .foregroundStyle(Color.harc(.attention))
+                .lineLimit(2)
+                .help(saveError)
+            Button("Retry") { flush() }
+                .controlSize(.small)
+                .accessibilityLabel("Retry saving notes")
+        } else if dirty {
+            Text("Editing…")
+                .font(.harcCaption)
+                .foregroundStyle(.secondary)
+                .fixedSize()
+        } else {
+            Text("Saved")
+                .font(.harcCaption)
+                .foregroundStyle(.secondary)
+                .fixedSize()
+                .accessibilityIdentifier("harc.notes.saved")
+        }
+    }
+
+    private var noteText: some View {
+        Group {
+            if expandsEditor {
+                TranscriptDetailEditor(notes: $draft, editor: editor)
+            } else {
+                TextEditor(text: $draft)
+                    .focused($focused)
+                    .scrollContentBackground(.hidden)
+                    .accessibilityLabel(title)
+                    .accessibilityIdentifier("harc.notes.editor")
+            }
+        }
+        .font(.harcBody)
+        .frame(minHeight: 40, maxHeight: expandsEditor ? .infinity : 140)
+        .overlay(alignment: .topLeading) {
+            if draft.isEmpty {
+                Text("Add context, links, or follow-ups.")
+                    .font(.harcBody)
+                    .foregroundStyle(.tertiary)
+                    .padding(.top, expandsEditor ? HarcSpacing.md : HarcSpacing.sm)
+                    .padding(.leading, expandsEditor ? 14 : 5) // token-exempt: match native editor insets.
+                    .allowsHitTesting(false)
+            }
+        }
     }
 
     private func scheduleAutosave() {

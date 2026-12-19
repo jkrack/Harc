@@ -20,6 +20,7 @@ public struct TranscriptDetailEditor: NSViewRepresentable {
     public let highlightRange: NSRange?
     public let onCommandClick: (Int) -> Void
     public let contentRole: ContentRole
+    private var notesEditor: RecordingNotesEditor?
     /// Session time (ms) for a character offset, or nil to draw no stamp —
     /// the timestamp gutter (audit P1-6). The caller returns nil while the
     /// editor is dirty: offsets shift under edits and a stale WordIndex
@@ -41,19 +42,33 @@ public struct TranscriptDetailEditor: NSViewRepresentable {
         self.contentRole = contentRole
     }
 
+    init(notes: Binding<String>, editor: RecordingNotesEditor) {
+        self.init(text: notes, highlightRange: nil, onCommandClick: { _ in }, contentRole: .notes)
+        notesEditor = editor
+    }
+
     public func makeNSView(context: Context) -> NSScrollView {
-        let scroll = contentRole == .notes ? NSTextView.scrollableTextView() : NSScrollView()
+        let scroll: NSScrollView
+        let textView: NSTextView
+        if notesEditor != nil {
+            scroll = RecordingNotesTextView.scrollableTextView()
+            scroll.setAccessibilityIdentifier("harc.notes.viewport")
+            textView = scroll.documentView as? RecordingNotesTextView ?? RecordingNotesTextView()
+        } else if contentRole == .notes {
+            scroll = NSTextView.scrollableTextView()
+            textView = scroll.documentView as? NSTextView ?? NSTextView()
+        } else {
+            scroll = NSScrollView()
+            textView = CmdClickTextView()
+        }
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
         scroll.drawsBackground = false
         scroll.backgroundColor = .clear
 
-        let textView: NSTextView = contentRole == .transcript
-            ? CmdClickTextView()
-            : (scroll.documentView as? NSTextView ?? NSTextView())
         textView.setAccessibilityIdentifier(contentRole == .transcript ? "harc.transcript.editor" : "harc.notes.editor")
-        textView.setAccessibilityLabel(contentRole == .transcript ? "Transcript" : "My Notes")
+        textView.setAccessibilityLabel(contentRole == .transcript ? "Transcript" : "Notes")
         textView.setAccessibilityHelp(contentRole == .transcript
             ? "Click a timed word or speaker turn to seek. Text remains editable."
             : "Personal notes for this recording. Press Command-S to save now.")
@@ -68,7 +83,7 @@ public struct TranscriptDetailEditor: NSViewRepresentable {
         textView.textContainerInset = NSSize(width: 14, height: 12)
         textView.drawsBackground = false
         textView.backgroundColor = .clear
-        textView.delegate = context.coordinator
+        if notesEditor == nil { textView.delegate = context.coordinator }
         textView.autoresizingMask = [.width]
         textView.textContainer?.widthTracksTextView = true
         textView.string = text
@@ -80,6 +95,11 @@ public struct TranscriptDetailEditor: NSViewRepresentable {
 
         scroll.documentView = textView
         context.coordinator.textView = textView
+        if let notesEditor, let view = textView as? RecordingNotesTextView {
+            notesEditor.attach(to: view) { [weak coordinator = context.coordinator] value in
+                if let coordinator, coordinator.parent.text != value { coordinator.parent.text = value }
+            }
+        }
 
         if timestampForOffset != nil {
             let ruler = TranscriptTimestampRuler(scrollView: scroll, orientation: .verticalRuler)
@@ -102,7 +122,9 @@ public struct TranscriptDetailEditor: NSViewRepresentable {
         if !isEnabled, textView.window?.firstResponder === textView {
             _ = textView.window?.makeFirstResponder(nil)
         }
-        if textView.string != text {
+        if let notesEditor {
+            notesEditor.reloadIfNeeded(text)
+        } else if textView.string != text {
             let selected = textView.selectedRanges
             textView.string = text
             textView.selectedRanges = selected

@@ -62,6 +62,31 @@ struct NotesStoreTests {
         #expect(!cleared.contains("## Notes"))
     }
 
+    @Test("Regenerating and clearing a summary preserve formatted notes and copied tasks")
+    func independentSummaryAndNotes() async throws {
+        let store = try await RecordingStore.inMemory()
+        let day = try makeDayDir()
+        let recording = try await seed(store: store, dayDir: day, time: "10-00-00")
+        let id = try #require(recording.id)
+        func generate(_ action: String) async throws {
+            try await store.updateSummary(id: id, markdown: "Release plan", actionItemsMarkdown: action,
+                                          modelID: "fixture", generatedAt: Date(), sourceWordCount: 1)
+        }
+        try await generate("- [ ] Maya: Send the link")
+        let draft = "### Launch\n**Thursday** with *instant sync*.\n- [x] Maya: Send the link"
+        try await store.updateNotes(id: id, markdown: draft)
+        #expect(try await store.fetch(id: id)?.actionItemsMarkdown == "- [ ] Maya: Send the link")
+        try await generate("- [ ] Check the status page")
+        #expect(try await store.fetch(id: id)?.notesMarkdown == draft)
+        try await store.clearSummary(id: id)
+        let saved = try #require(try await store.fetch(id: id))
+        #expect(saved.notesMarkdown == draft)
+        #expect(saved.actionItemsMarkdown == nil)
+        let document = try String(contentsOf: day.appendingPathComponent("10-00-00.md"), encoding: .utf8)
+        #expect(document.contains("## Notes\n\n\(draft)\n\n## Transcript"))
+        #expect(OKFMarkdown.extractTranscript(from: document) == recording.transcriptText)
+    }
+
     @Test("recording B can be fetched while a notes save waits for recording A's Markdown")
     func fetchWhileAnotherDocumentIsLocked() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

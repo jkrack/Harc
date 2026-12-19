@@ -10,9 +10,55 @@ import HarcSummarize
 import AppKit
 
 enum RecordingDetailSection: String, CaseIterable, Hashable {
+    case notes = "Notes"
     case transcript = "Transcript"
-    case summary = "Summary & Actions"
-    case notes = "My Notes"
+
+    static func initial(isSearchHit: Bool, isSpeakerJump: Bool) -> Self {
+        isSearchHit || isSpeakerJump ? .transcript : .notes
+    }
+}
+
+struct RecordingDetailHeader: View {
+    @Binding var section: RecordingDetailSection
+    @Binding var showsSummary: Bool
+    let hasRecordingID: Bool
+    let canEditTranscript: Bool
+
+    var body: some View {
+        HStack(alignment: .center, spacing: HarcSpacing.md) {
+            Picker("Recording content", selection: $section) {
+                ForEach(RecordingDetailSection.allCases, id: \.self) { section in
+                    Text(section.rawValue).tag(section)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .tint(HarcTideStyle.cyan)
+            .font(.harcLabel)
+            .accessibilityIdentifier("harc.recording.sections")
+
+            Spacer(minLength: 0)
+
+            if section == .notes, hasRecordingID {
+                Button {
+                    showsSummary.toggle()
+                } label: {
+                    Label(showsSummary ? "Hide summary" : "Show summary",
+                          systemImage: "sidebar.right")
+                        .font(.harcLabel)
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("harc.notes.summary.toggle")
+                .help("Show or hide Harc’s summary and action items")
+            } else if section == .transcript, canEditTranscript {
+                Text("Click any line to edit")
+                    .font(.harcCaption)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("harc.transcript.editHint")
+            }
+        }
+    }
 }
 
 // Detail-pane view code for `HarcWindowRootView`, split out of the main
@@ -223,27 +269,13 @@ extension HarcWindowRootView {
                     showsElapsed: false
                 )
 
-                HStack(alignment: .center, spacing: HarcSpacing.md) {
-                    Picker("Recording content", selection: $recordingDetailSection) {
-                        ForEach(RecordingDetailSection.allCases, id: \.self) { section in
-                            Text(section.rawValue).tag(section)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .font(.harcLabel)
-                    .accessibilityIdentifier("harc.recording.sections")
-
-                    Spacer(minLength: 0)
-
-                    if recordingDetailSection == .transcript, !transcriptIsLoading,
-                       detailDocument?.recordingID == recording.id, hasTranscriptContent {
-                        Text("Click any line to edit")
-                            .font(.harcCaption)
-                            .foregroundStyle(.secondary)
-                            .accessibilityIdentifier("harc.transcript.editHint")
-                    }
-                }
+                RecordingDetailHeader(
+                    section: $recordingDetailSection,
+                    showsSummary: $showsRecordingSummary,
+                    hasRecordingID: recording.id != nil,
+                    canEditTranscript: recordingDetailSection == .transcript && !transcriptIsLoading
+                        && detailDocument?.recordingID == recording.id && hasTranscriptContent
+                )
 
                 if transcriptFindVisible, recordingDetailSection == .transcript {
                     transcriptFindBar()
@@ -278,16 +310,6 @@ extension HarcWindowRootView {
                     .allowsHitTesting(recordingDetailSection == .transcript)
                     .accessibilityHidden(recordingDetailSection != .transcript)
 
-                if recordingDetailSection == .summary {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: HarcSpacing.md) {
-                            recordingSummaryCard(recording: recording, showActionItems: true)
-                        }
-                        .padding(.bottom, HarcSpacing.lg)
-                    }
-                    .padding(.horizontal, HarcSpacing.xl)
-                }
-
                 // Retain one recording-bound editor across section changes.
                 // Rebuilding it on each visit can replace an unsaved draft
                 // with the older value still arriving from the Library.
@@ -295,9 +317,10 @@ extension HarcWindowRootView {
                     NotesCardView(
                         itemID: recID,
                         notes: recording.notesMarkdown,
-                        title: "My Notes",
                         expandsEditor: true,
                         isActive: recordingDetailSection == .notes,
+                        summary: recordingDetailSection == .notes && showsRecordingSummary
+                            ? recordingSummaryCard(recording: recording) : nil,
                         onSave: { [store] text in
                             try await store.updateNotes(id: recID, markdown: text)
                         }
@@ -357,13 +380,12 @@ extension HarcWindowRootView {
             .padding(.horizontal, HarcSpacing.xl)
     }
 
-    private func recordingSummaryCard(recording: Recording, showActionItems: Bool) -> some View {
+    private func recordingSummaryCard(recording: Recording) -> SummaryCardView {
         SummaryCardView(
             recording: recording,
             store: store,
             activeSummarizerID: prefs.activeSummarizerID,
             hasTranscript: hasTranscriptContent,
-            showActionItems: showActionItems,
             onOpenModels: { bridge.onOpenSettingsPane(.ai) },
             onClearSummary: { id in
                 Task {

@@ -5,7 +5,7 @@ import HarcStore
 import HarcModels
 import HarcSummarize
 
-/// Renders one of six states above the transcript in the recording detail panel.
+/// Renders summary availability, progress, failures and generated content.
 /// All state resolution lives in the pure `SummaryCardState.resolve(...)` helper;
 /// this view's only job is to translate its observed environment into that
 /// helper's primitive inputs and lay out each case.
@@ -17,6 +17,15 @@ public struct SummaryCardView: View {
     let showActionItems: Bool
     let onOpenModels: () -> Void
     let onClearSummary: (Int64) -> Void
+
+    // Only a recording's own Notes pane supplies a destination.
+    @Environment(RecordingNotesEditor.self) private var notesEditor: RecordingNotesEditor?
+    @State private var isStale = false
+
+    private struct SummarySource: Equatable {
+        let transcript: String?
+        let wordCount: Int?
+    }
 
     @EnvironmentObject private var queueStore: SummarizationQueueStore
     @EnvironmentObject private var modelStore: ModelManagerStore
@@ -41,11 +50,23 @@ public struct SummaryCardView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: HarcSpacing.sm) {
-            if case .summary = state, SummaryCardState.isStale(recording: recording) {
+            if case .summary = state, isStale {
                 stalenessBanner
             }
             card
         }
+        // Count long transcripts off the main actor, only when the source
+        // changes. Draft edits and player ticks don't invalidate this task.
+        .task(id: SummarySource(transcript: recording.transcriptText, wordCount: recording.summarySourceWordCount)) {
+            let stale = await Self.checkStaleness(recording)
+            guard !Task.isCancelled else { return }
+            isStale = stale
+        }
+    }
+
+    @concurrent
+    private static func checkStaleness(_ recording: Recording) async -> Bool {
+        SummaryCardState.isStale(recording: recording)
     }
 
     private var state: SummaryCardState {
@@ -241,8 +262,10 @@ public struct SummaryCardView: View {
         tintedContainer {
             VStack(alignment: .leading, spacing: HarcSpacing.md) {
                 summaryHeader
+                Divider()
                 Text(markdown: recording.summaryMarkdown ?? "")
                     .font(.harcBody)
+                    .lineSpacing(HarcSpacing.xs)
                     .foregroundStyle(Color.primary)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
@@ -278,10 +301,9 @@ public struct SummaryCardView: View {
             HStack(spacing: HarcSpacing.sm) {
                 Image(systemName: "sparkles")
                     .foregroundStyle(HarcTideStyle.cyan)
-                Text("Summary")
-                    .font(.harcCaption.weight(.semibold))
-                    .textCase(.uppercase)
-                    .foregroundStyle(.secondary)
+                Text("Harc summary")
+                    .font(.harcLabel.weight(.semibold))
+                    .foregroundStyle(.primary)
                     .fixedSize()
                 Spacer()
                 Button(action: enqueueSelf) {
@@ -327,27 +349,55 @@ public struct SummaryCardView: View {
 
     private func actionItemsList(_ items: [ActionItem]) -> some View {
         VStack(alignment: .leading, spacing: HarcSpacing.xs) {
-            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                actionItemRow(item)
+            ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                actionItemRow(item, index: index)
             }
         }
     }
 
-    private func actionItemRow(_ item: ActionItem) -> some View {
+    private func actionItemRow(_ item: ActionItem, index: Int) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: HarcSpacing.sm) {
-            Text("•").foregroundStyle(Color(nsColor: .tertiaryLabelColor))
-            HStack(spacing: 0) {
-                if let actor = item.actor {
-                    Text("\(actor): ").bold().foregroundStyle(Color.primary)
-                }
-                Text(item.text).foregroundStyle(Color.primary)
-                if let due = item.due {
-                    Text(" (\(due))").italic().foregroundStyle(Color(nsColor: .tertiaryLabelColor))
-                }
+            if notesEditor == nil {
+                Text("•").foregroundStyle(.secondary)
             }
-            Spacer(minLength: 0)
+            Text(item.noteTask)
+                .font(.harcBody)
+                .strikethrough(item.done)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            if let notesEditor {
+                Spacer(minLength: 0)
+                AddActionButton(editor: notesEditor, item: item, index: index)
+            }
         }
-        .font(.harcBody)
+    }
+
+    private struct AddActionButton: View {
+        let editor: RecordingNotesEditor
+        let item: ActionItem
+        let index: Int
+
+        var body: some View {
+            let task = item.noteTask
+            let copied = editor.tasks.contains(task)
+            Button {
+                editor.addTask(task, done: item.done)
+            } label: {
+                Image(systemName: copied ? "checkmark" : "plus")
+                    .font(.harcLabel.weight(.semibold))
+                    .foregroundStyle(copied ? Color.harc(.ready) : HarcTideStyle.cyan)
+                    .frame(width: HarcSpacing.xl, height: HarcSpacing.xl)
+                    .background(copied ? .clear : HarcTideStyle.selection,
+                                in: RoundedRectangle(cornerRadius: HarcSpacing.xs))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(copied)
+            .accessibilityLabel(copied ? "Added to notes, \(task)" : "Add to notes, \(task)")
+            .accessibilityIdentifier("harc.notes.addAction.\(index)")
+            .help(copied ? "Added to notes" : "Add to notes as a checklist item")
+        }
     }
 
     private var stalenessBanner: some View {
@@ -375,7 +425,8 @@ public struct SummaryCardView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(HarcSpacing.md)
-        .background(HarcTideStyle.cardFill, in: RoundedRectangle(cornerRadius: HarcTideStyle.cardRadius))
+        .background(notesEditor == nil ? HarcTideStyle.cardFill : .clear,
+                    in: RoundedRectangle(cornerRadius: HarcTideStyle.cardRadius))
     }
 
     private var parsedActionItems: [ActionItem]? {
@@ -488,5 +539,12 @@ private extension Text {
         } else {
             self.init(verbatim: markdown)
         }
+    }
+}
+
+extension ActionItem {
+    /// Keep the same owner and deadline in the generated row and its personal copy.
+    var noteTask: String {
+        (actor.map { "\($0): " } ?? "") + text + (due.map { " (\($0))" } ?? "")
     }
 }
