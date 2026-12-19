@@ -15,7 +15,6 @@ final class HarcMobileRecordingDetailUITests: XCTestCase {
         openRecent(in: app)
         assertSavedDetail(in: app)
         let title = app.staticTexts["harc.mobile.detail.title"].label
-        XCTAssertTrue(app.staticTexts["On-device transcript"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["Saved on your Mac"].exists)
 
         let play = app.buttons["harc.mobile.detail.play"]
@@ -50,20 +49,22 @@ final class HarcMobileRecordingDetailUITests: XCTestCase {
 
         let sections = app.segmentedControls["harc.mobile.detail.sections"]
         reveal(sections, in: app)
+        XCTAssertEqual(sections.buttons.allElementsBoundByIndex.map(\.label), ["Notes", "Transcript"])
+        XCTAssertTrue(sections.buttons["Notes"].isSelected)
         sections.buttons["Transcript"].tap()
         XCTAssertTrue(app.staticTexts["On-device transcript"].waitForExistence(timeout: 5))
         // Native speech availability varies by simulator. The local surface
         // must be reachable without a Host, regardless of model readiness.
         XCTAssertFalse(app.staticTexts["No transcript is available from your Mac yet."].exists)
         sections.buttons["Notes"].tap()
-        XCTAssertTrue(app.textViews["harc.mobile.detail.notes"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["Save notes"].exists)
-        keepScreenshot(app, named: "Notes-editor-without-Mac")
-        sections.buttons["Summary"].tap()
-        XCTAssertTrue(app.staticTexts["Summary not available yet"].waitForExistence(timeout: 5))
         // Section changes retain the same playback controller.
         XCTAssertEqual(play.label, "Pause")
         XCTAssertTrue(app.buttons["harc.mobile.detail.newRecording"].isEnabled)
+        reveal(app.textViews["harc.mobile.detail.notes"], in: app)
+        XCTAssertFalse(app.buttons["Save notes"].exists)
+        keepScreenshot(app, named: "Notes-editor-without-Mac")
+        // Summary and actions live with the editor, even when waiting for a Mac.
+        reveal(app.staticTexts["Summary not available yet"], in: app)
         keepScreenshot(app, named: "Local-recording-detail-pending")
 
         closeDetail(in: app)
@@ -94,13 +95,15 @@ final class HarcMobileRecordingDetailUITests: XCTestCase {
     func testNotesAutosaveAndLibraryPinSurviveRelaunchWithoutMac() {
         let app = launchFixture()
         openRecent(in: app)
-        let sections = app.segmentedControls["harc.mobile.detail.sections"]
-        reveal(sections, in: app)
-        sections.buttons["Notes"].tap()
         let editor = app.textViews["harc.mobile.detail.notes"]
-        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        reveal(editor, in: app)
         editor.tap()
-        editor.typeText("Budget review: confirm the revised timeline.")
+        let note = "Budget review: confirm the revised timeline."
+        editor.typeText(note)
+        let bullet = app.buttons["harc.mobile.detail.notes.bullet"]
+        XCTAssertTrue(bullet.waitForExistence(timeout: 5))
+        bullet.tap()
+        XCTAssertEqual(editor.value as? String, "- " + note)
         let saved = app.staticTexts["harc.mobile.detail.notes.status"]
         XCTAssertTrue(saved.wait(for: \.label, toEqual: "Saved on iPhone · Waiting for Mac", timeout: 10))
         keepScreenshot(app, named: "Notes-autosaved-keyboard", verifying: editor)
@@ -157,12 +160,9 @@ final class HarcMobileRecordingDetailUITests: XCTestCase {
         reveal(restored, in: app)
         XCTAssertTrue(app.images["Pinned"].waitForExistence(timeout: 5))
         restored.tap()
-        let restoredSections = app.segmentedControls["harc.mobile.detail.sections"]
-        reveal(restoredSections, in: app)
-        restoredSections.buttons["Notes"].tap()
         let restoredEditor = app.textViews["harc.mobile.detail.notes"]
-        XCTAssertTrue(restoredEditor.waitForExistence(timeout: 5))
-        XCTAssertEqual(restoredEditor.value as? String, "Budget review: confirm the revised timeline.")
+        reveal(restoredEditor, in: app)
+        XCTAssertEqual(restoredEditor.value as? String, "- " + note)
         keepScreenshot(app, named: "Notes-restored-after-relaunch")
     }
 
@@ -224,7 +224,7 @@ final class HarcMobileRecordingDetailUITests: XCTestCase {
         play.tap()
         expectLabel("Play", on: play)
         let sections = app.buttons["harc.mobile.detail.sections"]
-        for name in ["Transcript", "Notes", "Summary"] {
+        for name in ["Transcript", "Notes"] {
             reveal(sections, in: app)
             sections.tap()
             let section = app.buttons[name]
@@ -242,7 +242,7 @@ final class HarcMobileRecordingDetailUITests: XCTestCase {
                 + " exists=\(close.exists)"
                 + " enabled=\(close.exists && close.isEnabled)"
                 + " inViewport=\(close.exists && app.frame.contains(close.frame))"
-                + " summarySelected=\(sections.exists && sections.label == "View Summary")"
+                + " notesSelected=\(sections.exists && sections.label == "View Notes")"
                 + " transcriptChoiceHittable=\(app.buttons["Transcript"].exists && app.buttons["Transcript"].isHittable)"
                 + " notesChoiceHittable=\(app.buttons["Notes"].exists && app.buttons["Notes"].isHittable)"
                 + " alertPresent=\(app.alerts.firstMatch.exists)"

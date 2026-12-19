@@ -120,8 +120,6 @@ final class RecordingNotesEditor: NSObject, NSTextViewDelegate {
         activeFormats = RecordingNotesMarkdown.active(in: text, selection: selection)
         if view.selectedRanges.count != 1 {
             disabledFormats = Set(RecordingNoteFormat.allCases)
-        } else if selection.length == 0 {
-            disabledFormats = []
         } else {
             disabledFormats = Set(RecordingNoteFormat.allCases.filter {
                 !RecordingNotesMarkdown.supports($0, in: text, selection: selection)
@@ -135,61 +133,7 @@ final class RecordingNotesEditor: NSObject, NSTextViewDelegate {
         guard !view.hasMarkedText(), let storage = view.textStorage else { return }
         let string = storage.string
         tasks = RecordingNotesMarkdown.tasks(in: string)
-        let text = string as NSString
-        let range: NSRange
-        if let edit, edit.location >= 0, NSMaxRange(edit) <= text.length {
-            let start = max(0, edit.location - 1)
-            let end = min(text.length, NSMaxRange(edit) + 1)
-            range = text.lineRange(for: NSRange(location: start, length: end - start))
-        } else {
-            range = NSRange(location: 0, length: text.length)
-        }
-        let base = NSFont.systemFont(ofSize: 14) // token-exempt: match the native editor.
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = HarcSpacing.xs
-        let plain: [NSAttributedString.Key: Any] = [
-            .font: base, .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph,
-        ]
-        storage.beginEditing()
-        storage.addAttributes(plain, range: range)
-        storage.removeAttribute(.underlineStyle, range: range)
-        storage.removeAttribute(.strikethroughStyle, range: range)
-        func dim(_ range: NSRange) {
-            storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: range)
-        }
-        for match in RecordingNotesMarkdown.lineRegex.matches(in: string, range: range) {
-            let prefix = match.range(at: 2)
-            guard prefix.location != NSNotFound else { continue }
-            let marker = text.substring(with: prefix)
-            dim(prefix)
-            let start = NSMaxRange(prefix)
-            var end = 0
-            text.getLineStart(nil, end: nil, contentsEnd: &end, for: prefix)
-            let body = NSRange(location: start, length: end - start)
-            if marker.hasPrefix("#") {
-                storage.addAttribute(.font, value: NSFont.boldSystemFont(ofSize: base.pointSize), range: body)
-            } else if marker.lowercased().contains("[x]") {
-                storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: body)
-                dim(body)
-            }
-        }
-        for match in RecordingNotesMarkdown.emphasisRegex.matches(in: string, range: range) {
-            let delimiter = match.range(at: 1)
-            let body = match.range(at: 2)
-            dim(delimiter)
-            dim(NSRange(location: NSMaxRange(body), length: delimiter.length))
-            let font = delimiter.length >= 2 ? NSFont.boldSystemFont(ofSize: base.pointSize) : base
-            let styled = delimiter.length == 2 ? font : NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
-            storage.addAttribute(.font, value: styled, range: body)
-        }
-        for match in RecordingNotesMarkdown.linkRegex.matches(in: string, range: range) {
-            dim(match.range)
-            storage.addAttributes([
-                .foregroundColor: NSColor.linkColor, .underlineStyle: NSUnderlineStyle.single.rawValue,
-            ], range: match.range(at: 1))
-        }
-        storage.endEditing()
-        view.typingAttributes = plain
+        view.typingAttributes = RecordingNotesMarkdown.style(storage, edit: edit)
         updateFormats(view)
     }
 }

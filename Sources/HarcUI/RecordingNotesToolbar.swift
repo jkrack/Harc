@@ -55,28 +55,6 @@ struct RecordingNotesToolbar: View {
 }
 
 private extension RecordingNoteFormat {
-    var title: String {
-        switch self {
-        case .bold: "Bold"
-        case .italic: "Italic"
-        case .heading: "Heading"
-        case .bullet: "Bulleted list"
-        case .checklist: "Checklist"
-        case .link: "Link"
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .bold: "bold"
-        case .italic: "italic"
-        case .heading: "textformat.size"
-        case .bullet: "list.bullet"
-        case .checklist: "checklist"
-        case .link: "link"
-        }
-    }
-
     var help: String {
         switch self {
         case .bold: "Bold (⌘B)"

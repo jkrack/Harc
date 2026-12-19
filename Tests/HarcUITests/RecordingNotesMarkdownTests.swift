@@ -72,6 +72,13 @@ struct RecordingNotesMarkdownTests {
         #expect(Notes.supports(.bold, in: text, selection: day))
         let (result, _) = try apply(.bold, text, day)
         #expect(result == "**Fri**day")
+        let mixed = "Send **Friday** update"
+        for part in ["Send **Friday", "Friday** update", mixed] {
+            let range = (mixed as NSString).range(of: part)
+            #expect(!Notes.supports(.bold, in: mixed, selection: range))
+            #expect(Notes.edit(.italic, in: mixed, selection: range) == nil)
+        }
+        #expect(Notes.edit(.bold, in: text, selection: NSRange(location: 1, length: 0)) == nil)
     }
 
     @Test func emptyInlineSelectionAndLinkTargetAreReplaceable() throws {
@@ -86,6 +93,10 @@ struct RecordingNotesMarkdownTests {
         let (revisited, target) = try apply(.link, linked, (linked as NSString).range(of: "Plan"))
         #expect(revisited == linked)
         #expect(target == url)
+        #expect(Notes.edit(.bold, in: linked, selection: target) == nil)
+        #expect(Notes.edit(.link, in: linked, selection: (linked as NSString).range(of: "📌 [Plan")) == nil)
+        let (styled, _) = try apply(.bold, linked, (linked as NSString).range(of: "Plan"))
+        #expect(styled == "📌 [**Plan**](https://)")
     }
 
     @Test func convertingMixedLinesKeepsExistingCheckmarksAndBlankLines() throws {
@@ -96,14 +107,15 @@ struct RecordingNotesMarkdownTests {
         #expect(Notes.active(in: checked, selection: selection) == [.checklist])
     }
 
-    @Test func inlineCommandsDoNotWrapAcrossParagraphs() {
-        let text = "first\r\n- [x] second"
-        let full = NSRange(location: 0, length: text.utf16.count)
-        for format in [RecordingNoteFormat.bold, .italic, .link] {
-            #expect(!Notes.supports(format, in: text, selection: full))
-            #expect(Notes.edit(format, in: text, selection: full) == nil)
+    @Test func inlineCommandsPreserveParagraphsAndListMarkers() {
+        for text in ["first\r\n- [x] second", "  - [x] second", "### Title", "- item"] {
+            let full = NSRange(location: 0, length: text.utf16.count)
+            for format in [RecordingNoteFormat.bold, .italic, .link] {
+                #expect(!Notes.supports(format, in: text, selection: full))
+                #expect(Notes.edit(format, in: text, selection: full) == nil)
+            }
+            #expect(Notes.supports(.checklist, in: text, selection: full))
         }
-        #expect(Notes.supports(.checklist, in: text, selection: full))
     }
 
     @Test func lineFormatsPreserveIndentationEndingsAndFollowingLine() throws {
@@ -139,6 +151,8 @@ struct RecordingNotesMarkdownTests {
         #expect(edit.selection == NSRange(location: added.utf16.count, length: 0))
         #expect(Notes.addingTask("Ship now", to: added) == nil)
         #expect(Notes.containsTask("Ship now", in: "  - [X] Ship now  \r\n"))
+        #expect(Notes.addingTask("Ship now", to: "Other\r\n  -\t [X]\tShip now  \r\n") == nil)
+        #expect(Notes.tasks(in: "-  [ ]  Ready\n- [x]\tShip\n- Ordinary [ ] list") == ["Ready", "Ship"])
         #expect(Notes.addingTask("Ship now", to: "- [x] Ship now") == nil)
         #expect(Notes.addingTask("Sent plan", done: true, to: "")?.replacement == "- [x] Sent plan")
         #expect(Notes.addingTask("Ship now", to: "Notes")?.replacement == "\n- [ ] Ship now")

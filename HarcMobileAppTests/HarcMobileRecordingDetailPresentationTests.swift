@@ -553,6 +553,8 @@ final class HarcMobileRecordingDetailPresentationTests: XCTestCase {
         edits.editNotes("Phone notes before sync", for: reference)
         host.notes = "1\n2\n3\n4\n5\n6\nDifferent notes on Mac"
         try await waitUntil { edits.status(for: reference) == .conflict }
+        let action = try XCTUnwrap(RecordingNoteAction.parse("- [ ] Call at 10:15").first)
+        XCTAssertEqual(edits.addAction(action, for: reference, expectedBinding: host.binding), .unavailable)
         XCTAssertEqual(edits.text(for: reference), "Phone notes before sync")
         XCTAssertTrue(host.submissions.isEmpty)
         XCTAssertEqual(edits.macNotesForConflict(reference), host.notes)
@@ -560,6 +562,10 @@ final class HarcMobileRecordingDetailPresentationTests: XCTestCase {
         XCTAssertFalse(edits.resolveNotes(reference, useMac: true))
         host.applyImmediately = true
         try await waitUntil { host.notes == "Phone notes before sync" }
+        try await waitUntil { edits.status(for: reference) == .synced }
+        XCTAssertEqual(edits.addAction(action, for: reference, expectedBinding: host.binding), .added)
+        XCTAssertEqual(edits.addAction(action, for: reference, expectedBinding: host.binding), .unavailable)
+        try await waitUntil { host.notes == "Phone notes before sync\n- [ ] Call at 10:15" }
         try await waitUntil { edits.status(for: reference) == .synced }
         // Clearing notes is also an autosaved edit, not a missing value.
         edits.editNotes("   \n", for: reference)
@@ -579,8 +585,12 @@ final class HarcMobileRecordingDetailPresentationTests: XCTestCase {
         await edits.start(coordinator: host, foreground: true)
         edits.observe(try .init(summary: summary), reference: reference, expectedBinding: try host.recordingEditBinding())
         edits.editNotes("Notes for original adopted Mac", for: reference)
+        let previousBinding = host.binding
         host.binding = "different-authority"
+        let action = try XCTUnwrap(RecordingNoteAction.parse("- [ ] Follow up").first)
+        XCTAssertEqual(edits.addAction(action, for: reference, expectedBinding: previousBinding), .unavailable)
         try await waitUntil { edits.status(for: reference) == .differentMac }
+        XCTAssertEqual(edits.addAction(action, for: reference, expectedBinding: host.binding), .unavailable)
         XCTAssertTrue(host.submissions.isEmpty)
         XCTAssertEqual(edits.text(for: reference), "Notes for original adopted Mac")
         edits.setForeground(false)

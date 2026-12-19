@@ -1,6 +1,6 @@
-# Recording detail in the Mac Library
+# Recording detail in the Library
 
-## Current behavior
+## Mac
 
 - Keep the title, capture-integrity warning and playback controls visible above two tabs. Open ordinary recordings on Notes. Transcript search results, speaker jumps and Command-F open Transcript.
 - Show the editable notes beside Harc’s summary and action items, or stack them in a narrow window. Hide summary gives the editor the full workspace. Each new recording starts with the summary visible.
@@ -8,7 +8,13 @@
 - Each action’s plus button appends an independent checklist item with the owner, due text and completion state. An exact match in the draft disables the plus until that item is removed or renamed. Checking a personal task leaves the generated action alone. Regenerating or clearing a summary preserves personal notes.
 - Retain both native editors across tab changes. Only the visible editor accepts input, keyboard shortcuts or accessibility focus. Keep selection and undo when resizing and when hiding the summary.
 - Save with Command-S, after a pause, or on leaving the tab or recording. Bind each draft to its recording ID. Keep a dirty draft when the Library delivers an older observation.
-- The session notes card, remote Host Library and iPhone detail view remain separate.
+- The session notes card and remote Host Library remain separate.
+
+## iPhone
+
+- Open saved recordings on Notes. A timestamped search result opens Transcript and seeks to the match. Both tabs retain the same playback controls and capture warnings.
+- Stack the native Markdown editor, Harc summary and actions. The control next to the picker hides the summary and actions. Both platforms share the six formatting commands and action copy rules.
+- Save on iPhone through the existing protected draft store. Copy actions only from the current paired Mac and leave unresolved conflicting drafts alone. Verify section switching, playback and a formatted note after relaunch with `HarcMobileRecordingDetailUITests`.
 
 ## Acceptance
 

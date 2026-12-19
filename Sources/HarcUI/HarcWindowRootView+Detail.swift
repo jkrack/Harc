@@ -386,11 +386,12 @@ extension HarcWindowRootView {
             store: store,
             activeSummarizerID: prefs.activeSummarizerID,
             hasTranscript: hasTranscriptContent,
+            transcriptIsLoading: transcriptIsLoading,
             onOpenModels: { bridge.onOpenSettingsPane(.ai) },
             onClearSummary: { id in
                 Task {
                     do {
-                        try await store.clearSummaryStatus(id: id)
+                        try await store.clearSummary(id: id)
                         mutationFailure = nil
                     } catch {
                         reportMutationFailure(.clearSummary(recording.displayTitle), error: error)
@@ -419,7 +420,7 @@ extension HarcWindowRootView {
             facts.append(Pluralize.count(speakerCount, "speaker track"))
         }
         if let actions = recording.actionItemsMarkdown {
-            let count = SummaryParser.parseActionItems(actions).count
+            let count = RecordingNoteAction.parse(actions).filter(\.canAdd).count
             if count > 0 { facts.append(Pluralize.count(count, "action")) }
         }
         return facts

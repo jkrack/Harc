@@ -200,6 +200,25 @@ final class HarcMobileRecordingEdits {
         persistPending(); synchronize()
     }
 
+    enum AddActionResult { case added, overLimit, unavailable }
+
+    /// Recheck the pairing at the tap, even if the action is still visible
+    /// from a previous snapshot. Keep both versions of a conflict untouched.
+    func addAction(_ action: RecordingNoteAction, for reference: HarcMobileRecordingReference,
+                   expectedBinding: String) -> AddActionResult {
+        guard action.canAdd, isReady, foreground, let coordinator,
+              (try? coordinator.recordingEditBinding()) == expectedBinding,
+              let entry = entries[reference], entry.binding == expectedBinding,
+              status(for: reference) != .differentMac, status(for: reference) != .conflict,
+              let edit = RecordingNotesMarkdown.addingTask(
+                action.noteTask, done: action.done, to: entry.notes.text)
+        else { return .unavailable }
+        let updated = entry.notes.text + edit.replacement
+        guard updated.utf8.count <= HarcMobileRecordingEditFiles.maximumNoteBytes else { return .overLimit }
+        editNotes(updated, for: reference)
+        return .added
+    }
+
     @discardableResult
     func setPinned(_ value: Bool, for reference: HarcMobileRecordingReference) -> Bool {
         guard isReady, !restoreError else { return false }

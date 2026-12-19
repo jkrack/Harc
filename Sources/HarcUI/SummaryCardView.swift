@@ -14,6 +14,7 @@ public struct SummaryCardView: View {
     let store: RecordingStore?
     let activeSummarizerID: String
     let hasTranscript: Bool
+    let transcriptIsLoading: Bool
     let showActionItems: Bool
     let onOpenModels: () -> Void
     let onClearSummary: (Int64) -> Void
@@ -35,6 +36,7 @@ public struct SummaryCardView: View {
         store: RecordingStore? = nil,
         activeSummarizerID: String,
         hasTranscript: Bool = true,
+        transcriptIsLoading: Bool = false,
         showActionItems: Bool = true,
         onOpenModels: @escaping () -> Void,
         onClearSummary: @escaping (Int64) -> Void
@@ -43,6 +45,7 @@ public struct SummaryCardView: View {
         self.store = store
         self.activeSummarizerID = activeSummarizerID
         self.hasTranscript = hasTranscript
+        self.transcriptIsLoading = transcriptIsLoading
         self.showActionItems = showActionItems
         self.onOpenModels = onOpenModels
         self.onClearSummary = onClearSummary
@@ -89,7 +92,11 @@ public struct SummaryCardView: View {
         case .installRequired:
             installRequiredCard
         case .transcriptRequired:
-            transcriptRequiredCard
+            if transcriptIsLoading {
+                ProgressView("Loading transcript…")
+            } else {
+                transcriptRequiredCard
+            }
         case .queued(let position, let totalInFlight):
             queuedCard(position: position, totalInFlight: totalInFlight)
         case .inFlight:
@@ -347,7 +354,7 @@ public struct SummaryCardView: View {
             .foregroundStyle(Color.secondary)
     }
 
-    private func actionItemsList(_ items: [ActionItem]) -> some View {
+    private func actionItemsList(_ items: [RecordingNoteAction]) -> some View {
         VStack(alignment: .leading, spacing: HarcSpacing.xs) {
             ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                 actionItemRow(item, index: index)
@@ -355,9 +362,9 @@ public struct SummaryCardView: View {
         }
     }
 
-    private func actionItemRow(_ item: ActionItem, index: Int) -> some View {
+    private func actionItemRow(_ item: RecordingNoteAction, index: Int) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: HarcSpacing.sm) {
-            if notesEditor == nil {
+            if item.canAdd, notesEditor == nil {
                 Text("•").foregroundStyle(.secondary)
             }
             Text(item.noteTask)
@@ -366,7 +373,7 @@ public struct SummaryCardView: View {
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
-            if let notesEditor {
+            if item.canAdd, let notesEditor {
                 Spacer(minLength: 0)
                 AddActionButton(editor: notesEditor, item: item, index: index)
             }
@@ -375,7 +382,7 @@ public struct SummaryCardView: View {
 
     private struct AddActionButton: View {
         let editor: RecordingNotesEditor
-        let item: ActionItem
+        let item: RecordingNoteAction
         let index: Int
 
         var body: some View {
@@ -429,9 +436,9 @@ public struct SummaryCardView: View {
                     in: RoundedRectangle(cornerRadius: HarcTideStyle.cardRadius))
     }
 
-    private var parsedActionItems: [ActionItem]? {
+    private var parsedActionItems: [RecordingNoteAction]? {
         guard let body = recording.actionItemsMarkdown else { return nil }
-        return SummaryParser.parseActionItems(body)
+        return RecordingNoteAction.parse(body)
     }
 
     private var persistedTierDisplay: String {
@@ -539,12 +546,5 @@ private extension Text {
         } else {
             self.init(verbatim: markdown)
         }
-    }
-}
-
-extension ActionItem {
-    /// Keep the same owner and deadline in the generated row and its personal copy.
-    var noteTask: String {
-        (actor.map { "\($0): " } ?? "") + text + (due.map { " (\($0))" } ?? "")
     }
 }
