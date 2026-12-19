@@ -396,7 +396,7 @@ logs, result bundles, hardware/OS identity, and artifact digests together.
 
 | Gate | Current status | Required closure |
 | --- | --- | --- |
-| Candidate version/build identification | Pending source seal | Both applications must identify 0.14.30 (87) and the exact tested main commit. |
+| Candidate version/build identification | Pending source seal | Match source 0.14.30 (87); both applications must embed the exact tested main commit. Artifact qualification: Signing, notarization, archive verification and private TestFlight distribution are pending. |
 | Repository input preflight | Local inputs passed | Repeat from the clean pushed merge and verify the signed phone archive. |
 | Packaged iPhone configuration/privacy assertions | Pending | Run the hosted simulator suite and archive preflight for 0.14.30 (87). Physical capture and installed upgrades remain separate. |
 | Package, Mac app, embedded helpers | Pending | Verify package, relay, Mac app, UI and mobile CI for this candidate. Check signing, notarization, Gatekeeper and the signed Sparkle download. |
