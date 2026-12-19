@@ -56,6 +56,16 @@ class CIJobPartitionTests(unittest.TestCase):
         self.assertIn("timeout-minutes: 65", self.mobile_job)
         self.assertIn("timeout-minutes: 57", self.mobile_job)
 
+    def test_full_package_run_serializes_tests_without_filtering_coverage(self):
+        step = self.package_job.split("      - name: swift test\n", 1)[1].split("      - ", 1)[0]
+        self.assertIn("scripts/run-package-tests.py", step)
+        self.assertIn("--diagnostics-dir .build/test-diagnostics/full", step)
+        self.assertIn("swift test --skip-build --jobs 2 --no-parallel", step)
+        self.assertNotRegex(step, r"--(?:filter|skip|disable-xctest|disable-swift-testing)(?:\s|=|$)")
+        deadline = int(re.search(r"--timeout-seconds (\d+)", step).group(1))
+        step_limit = int(re.search(r"timeout-minutes: (\d+)", step).group(1)) * 60
+        self.assertLess(deadline, step_limit)
+
     def test_macos_builds_tests_before_execution_without_rebuilding(self):
         self.assertEqual(self.macos_job.count("build-for-testing 2>&1"), 1)
         self.assertEqual(self.macos_job.count("test-without-building 2>&1"), 1)

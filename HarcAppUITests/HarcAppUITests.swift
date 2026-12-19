@@ -243,14 +243,17 @@ final class HarcAppUITests: XCTestCase {
     }
 
     /// Separate cases bound screenshot memory and scratch audio per appearance.
+    @MainActor
     func testTideFidelityStateMatrixDark() throws {
         try captureTideMatrix(appearance: "dark")
     }
 
+    @MainActor
     func testTideFidelityStateMatrixLight() throws {
         try captureTideMatrix(appearance: "light")
     }
 
+    @MainActor
     private func captureTideMatrix(appearance: String) throws {
         let states = ["complete", "untitled", "zero", "short", "integrity", "origins", "live", "short-day", "empty"]
         for state in states {
@@ -260,6 +263,7 @@ final class HarcAppUITests: XCTestCase {
         }
     }
 
+    @MainActor
     private func captureTideState(_ state: String, appearance: String) throws {
         app.terminate()
         let fixtureRoot = rootURL.appendingPathComponent("\(state)-\(appearance)")
@@ -283,7 +287,7 @@ final class HarcAppUITests: XCTestCase {
             row.click()
             if ["complete", "integrity", "origins"].contains(state) {
                 waitForLongRecordingLayout()
-                selectRecordingSection("Summary & Actions")
+                XCTAssertTrue(app.textViews["harc.notes.editor"].waitForExistence(timeout: 5))
                 XCTAssertTrue(staticText(containing: "pricing risk").waitForExistence(timeout: 20), app.debugDescription)
                 XCTAssertTrue(staticText(containing: "send the renewal plan").waitForExistence(timeout: 20), app.debugDescription)
                 selectRecordingSection("Transcript")
@@ -304,6 +308,8 @@ final class HarcAppUITests: XCTestCase {
         if ["untitled", "zero", "short", "short-day"].contains(state) {
             XCTAssertTrue(staticText(containing: "No transcript available").waitForExistence(timeout: 10), app.debugDescription)
             XCTAssertFalse(app.buttons["Generate"].exists, app.debugDescription)
+            selectRecordingSection("Transcript")
+            XCTAssertTrue(staticText(containing: "No transcript available").waitForExistence(timeout: 10), app.debugDescription)
         }
         let shot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
         shot.name = "fidelity-mac-\(state)-\(appearance)"
@@ -333,16 +339,19 @@ final class HarcAppUITests: XCTestCase {
         }
     }
 
+    @MainActor
     func testPlaybackControlsSeekAndPause() throws {
         app.launchEnvironment["HARC_UI_TEST_APPEARANCE"] = "dark"
         try verifyPlaybackControlsSeekAndPause()
     }
 
+    @MainActor
     func testPlaybackControlsSeekAndPauseLight() throws {
         app.launchEnvironment["HARC_UI_TEST_APPEARANCE"] = "light"
         try verifyPlaybackControlsSeekAndPause()
     }
 
+    @MainActor
     private func verifyPlaybackControlsSeekAndPause() throws {
         app.launchEnvironment["HARC_UI_TEST_LIBRARY_STATE"] = "complete"
         app.launch()
@@ -416,6 +425,7 @@ final class HarcAppUITests: XCTestCase {
         assertPlaybackPosition(elapsed, fraction: 0.4)
         XCTAssertEqual(playPause.label, "Play recording")
         app.buttons["Energy"].click()
+        selectRecordingSection("Transcript")
         let editor = app.textViews["harc.transcript.editor"]
         XCTAssertTrue(editor.waitForExistence(timeout: 5))
         // First line's speaker label is deliberately not a timed word.
@@ -428,6 +438,7 @@ final class HarcAppUITests: XCTestCase {
         add(screenshot)
     }
 
+    @MainActor
     func testInspectorKeepsTranscriptReadable() throws {
         app.launchEnvironment["HARC_UI_TEST_LIBRARY_STATE"] = "complete"
         app.launch()
@@ -436,6 +447,7 @@ final class HarcAppUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 60))
         row.click()
         XCTAssertTrue(app.descendants(matching: .any)["harc.player.waveform.ready"].waitForExistence(timeout: 60))
+        selectRecordingSection("Transcript")
         app.buttons["harc.library.recordingDetails"].click()
         let editor = app.textViews["harc.transcript.editor"]
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
@@ -481,6 +493,7 @@ final class HarcAppUITests: XCTestCase {
         add(evidence)
     }
 
+    @MainActor
     func testRapidSwitchFromLargeTranscriptKeepsLatestSelection() throws {
         app.launchEnvironment["HARC_UI_TEST_LIBRARY_STATE"] = "selection-latency"
         app.launch()
@@ -493,6 +506,7 @@ final class HarcAppUITests: XCTestCase {
         for _ in 0..<3 {
             large.click()
             quick.click()
+            selectRecordingSection("Transcript")
             let editor = app.textViews["harc.transcript.editor"]
             let expected = NSPredicate { _, _ in
                 guard let text = editor.value as? String else { return false }
@@ -520,6 +534,7 @@ final class HarcAppUITests: XCTestCase {
         XCTAssertTrue(staticText(containing: "send the renewal plan").waitForExistence(timeout: 4), app.debugDescription)
     }
 
+    @MainActor
     func testTideLibraryCompositionInBothAppearances() throws {
         for appearance in ["dark", "light"] {
             app.launchEnvironment["HARC_UI_TEST_APPEARANCE"] = appearance
@@ -529,12 +544,12 @@ final class HarcAppUITests: XCTestCase {
             recording.click()
             XCTAssertTrue(app.searchFields["harc.library.search"].waitForExistence(timeout: 4))
             XCTAssertTrue(app.staticTexts["harc.library.recordingsHeading"].waitForExistence(timeout: 4))
-            XCTAssertTrue(app.staticTexts["harc.transcript.editHint"].waitForExistence(timeout: 4))
+            XCTAssertTrue(app.textViews["harc.notes.editor"].waitForExistence(timeout: 4))
             XCTAssertFalse(app.disclosureTriangles["harc.recording.insights"].exists)
-            selectRecordingSection("Summary & Actions")
             XCTAssertTrue(staticText(containing: "pricing risk remains open").waitForExistence(timeout: 4), app.debugDescription)
             XCTAssertTrue(staticText(containing: "send the renewal plan").waitForExistence(timeout: 4), app.debugDescription)
             selectRecordingSection("Transcript")
+            XCTAssertTrue(app.staticTexts["harc.transcript.editHint"].waitForExistence(timeout: 4))
             let screenshot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
             screenshot.name = "Tide Library – \(appearance)"
             screenshot.lifetime = .keepAlways
@@ -543,6 +558,7 @@ final class HarcAppUITests: XCTestCase {
         }
     }
 
+    @MainActor
     func testLibrarySearchFindsRecordingByTitleAndTranscript() throws {
         launchFixtureLibrary()
         let searchField = app.searchFields.firstMatch
@@ -552,7 +568,10 @@ final class HarcAppUITests: XCTestCase {
         app.typeKey("a", modifierFlags: .command)
         app.typeText("pricing risk")
         XCTAssertEqual(searchField.value as? String, "pricing risk", app.debugDescription)
-        XCTAssertTrue(searchResultText(containing: "pricing risk").waitForExistence(timeout: 6), app.debugDescription)
+        let hit = searchResultText(containing: "pricing risk")
+        XCTAssertTrue(hit.waitForExistence(timeout: 6), app.debugDescription)
+        hit.click()
+        XCTAssertTrue(app.textViews["harc.transcript.editor"].waitForExistence(timeout: 6), app.debugDescription)
         searchField.buttons["cancel"].click()
         searchField.click()
         app.typeText("no-such-recording-82941")
@@ -756,6 +775,7 @@ final class HarcAppUITests: XCTestCase {
         }
     }
 
+    @MainActor
     func testRecordingSectionsPreserveNotesAcrossNavigationAndRelaunch() throws {
         app.launchEnvironment["HARC_UI_TEST_APPEARANCE"] = "dark"
         app.launchEnvironment["HARC_UI_TEST_DEFER_NOTES_AUTOSAVE"] = "1"
@@ -763,7 +783,18 @@ final class HarcAppUITests: XCTestCase {
         let recording = seededRecordingRow()
         XCTAssertTrue(recording.waitForExistence(timeout: 15))
         recording.click()
+        let notes = app.textViews["harc.notes.editor"]
         let transcript = app.textViews["harc.transcript.editor"]
+        XCTAssertTrue(notes.waitForExistence(timeout: 10))
+        XCTAssertFalse(transcript.exists)
+        let notesTab = recordingSection("Notes")
+        let transcriptTab = recordingSection("Transcript")
+        XCTAssertTrue(notesTab.exists && transcriptTab.exists)
+        XCTAssertLessThan(notesTab.frame.midX, transcriptTab.frame.midX)
+        XCTAssertFalse(recordingSection("Summary & Actions").exists)
+        XCTAssertTrue(staticText(containing: "pricing risk remains open").waitForExistence(timeout: 5))
+
+        selectRecordingSection("Transcript")
         XCTAssertTrue(transcript.waitForExistence(timeout: 15))
         let originalTranscript = try XCTUnwrap(transcript.value as? String)
         let waveform = app.descendants(matching: .any)["harc.player.waveform.ready"]
@@ -775,14 +806,43 @@ final class HarcAppUITests: XCTestCase {
             object: elapsed)], timeout: 5), .completed)
         let pausedPosition = try XCTUnwrap(elapsed.value as? String)
 
-        selectRecordingSection("My Notes")
-        let notes = app.textViews["harc.notes.editor"]
+        selectRecordingSection("Notes")
         XCTAssertTrue(notes.waitForExistence(timeout: 5))
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
             predicate: NSPredicate { _, _ in notes.isHittable },
             object: notes)], timeout: 5), .completed)
+        let toggle = app.buttons["harc.notes.summary.toggle"]
+        let addAction = app.buttons["harc.notes.addAction.0"]
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        XCTAssertTrue(addAction.waitForExistence(timeout: 5))
+        let firstLine = "Check revised pricing."
+        notes.click()
+        notes.typeText(firstLine)
+        app.typeKey("a", modifierFlags: .command)
+        app.buttons["harc.notes.format.bold"].click()
+        XCTAssertEqual(notes.value as? String, "**\(firstLine)**")
+        app.typeKey("z", modifierFlags: .command)
+        XCTAssertEqual(notes.value as? String, firstLine)
+        app.typeKey("z", modifierFlags: [.command, .shift])
+        XCTAssertEqual(notes.value as? String, "**\(firstLine)**")
+        app.typeKey(.rightArrow, modifierFlags: .command)
+        let secondLine = "Keep **my notes** separate from the transcript."
+        notes.typeText("\n" + secondLine)
+        let draft = "**\(firstLine)**\n\(secondLine)"
+        XCTAssertEqual(notes.value as? String, draft)
+        XCTAssertTrue(app.staticTexts["Editing…"].exists)
+        let summaryScreenshot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        summaryScreenshot.name = "recording-summary-dark"
+        summaryScreenshot.lifetime = .keepAlways
+        add(summaryScreenshot)
+
+        // Hide the reference while writing, including on compact windows where
+        // it may be stacked under the editor. The same draft stays editable.
+        toggle.click()
+        XCTAssertTrue(addAction.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(notes.value as? String, draft)
         let workspace = app.descendants(matching: .any)["harc.recording.workspace"]
-        let viewport = app.scrollViews.containing(.textView, identifier: "harc.notes.editor").firstMatch
+        let viewport = app.scrollViews["harc.notes.viewport"]
         XCTAssertTrue(workspace.waitForExistence(timeout: 5))
         XCTAssertTrue(viewport.waitForExistence(timeout: 5))
         // The hosted 1024x768 window has only a 120-point notes viewport
@@ -792,24 +852,32 @@ final class HarcAppUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(viewport.frame.height, workspace.frame.height - 72,
                                    "Notes should fill the workspace after its header and padding")
         XCTAssertLessThanOrEqual(workspace.frame.maxY - viewport.frame.maxY, 40)
-        let draft = "Check revised pricing.\nKeep **my notes** separate from the transcript."
-        notes.click()
-        notes.typeText(draft)
-        XCTAssertEqual(notes.value as? String, draft)
-        XCTAssertTrue(app.staticTexts["Editing…"].exists)
 
         // Leave before the debounce finishes, then return to the same editor.
-        selectRecordingSection("Summary & Actions")
+        selectRecordingSection("Transcript")
         XCTAssertTrue(notes.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(staticText(containing: "pricing risk remains open").waitForExistence(timeout: 5))
+        XCTAssertTrue(transcript.waitForExistence(timeout: 5))
+        XCTAssertEqual(transcript.value as? String, originalTranscript)
         XCTAssertTrue(waveform.exists)
         XCTAssertEqual(elapsed.value as? String, pausedPosition)
-        let summaryScreenshot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
-        summaryScreenshot.name = "recording-summary-dark"
-        summaryScreenshot.lifetime = .keepAlways
-        add(summaryScreenshot)
-        selectRecordingSection("My Notes")
+        selectRecordingSection("Notes")
         XCTAssertEqual(notes.value as? String, draft)
+        toggle.click()
+        XCTAssertTrue(addAction.waitForExistence(timeout: 5))
+        let reference = app.scrollViews["harc.notes.reference"]
+        XCTAssertTrue(reference.waitForExistence(timeout: 5))
+        if !reference.isHittable {
+            app.scrollViews["harc.notes.workspace"].scroll(byDeltaX: 0, deltaY: -140)
+        }
+        for _ in 0..<4 where !addAction.isHittable {
+            reference.scroll(byDeltaX: 0, deltaY: -80)
+        }
+        XCTAssertTrue(addAction.isHittable)
+        addAction.click()
+        let withAction = draft + "\n- [ ] Jason: send the renewal plan by Friday"
+        XCTAssertEqual(notes.value as? String, withAction)
+        XCTAssertFalse(addAction.isEnabled)
+        XCTAssertTrue(app.staticTexts["Editing…"].exists)
         let screenshot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
         screenshot.name = "recording-my-notes-dark"
         screenshot.lifetime = .keepAlways
@@ -817,7 +885,23 @@ final class HarcAppUITests: XCTestCase {
 
         app.typeKey("s", modifierFlags: .command)
         XCTAssertTrue(app.staticTexts["harc.notes.saved"].waitForExistence(timeout: 10))
-        // Find always brings the transcript back, including from My Notes.
+        // The same action also appears in the generated section. Check the
+        // actual Notes section so a stale draft cannot satisfy the assertion.
+        func waitForSavedNote(_ text: String) {
+            XCTAssertNotNil(waitForFile(pathExtension: "md", containing: "## Notes\n\n\(text)\n\n## Transcript"))
+        }
+        waitForSavedNote(withAction)
+        notes.click()
+        app.typeKey("z", modifierFlags: .command)
+        XCTAssertEqual(notes.value as? String, draft)
+        XCTAssertTrue(addAction.isEnabled)
+        app.typeKey("s", modifierFlags: .command)
+        waitForSavedNote(draft)
+        app.typeKey("z", modifierFlags: [.command, .shift])
+        XCTAssertEqual(notes.value as? String, withAction)
+        app.typeKey("s", modifierFlags: .command)
+        waitForSavedNote(withAction)
+        // Find always brings the transcript back, including from Notes.
         app.typeKey("f", modifierFlags: .command)
         XCTAssertTrue(app.textFields["Find in transcript"].waitForExistence(timeout: 5))
         XCTAssertTrue(transcript.isHittable)
@@ -827,10 +911,13 @@ final class HarcAppUITests: XCTestCase {
         launchFixtureLibrary()
         XCTAssertTrue(recording.waitForExistence(timeout: 15))
         recording.click()
-        selectRecordingSection("My Notes")
-        XCTAssertEqual(notes.value as? String, draft)
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", withAction), object: notes)], timeout: 10), .completed)
+        XCTAssertTrue(addAction.waitForExistence(timeout: 5))
+        XCTAssertFalse(addAction.isEnabled)
     }
 
+    @MainActor
     func testRecordingNotesStayBoundWhenSwitchingRecordings() throws {
         app.launchEnvironment["HARC_UI_TEST_APPEARANCE"] = "light"
         app.launchEnvironment["HARC_UI_TEST_DEFER_NOTES_AUTOSAVE"] = "1"
@@ -856,7 +943,6 @@ final class HarcAppUITests: XCTestCase {
         for (row, draft) in [(first, drafts[0]), (second, drafts[1])] {
             row.click()
             waitForLongRecordingLayout()
-            selectRecordingSection("My Notes")
             XCTAssertTrue(notes.waitForExistence(timeout: 5))
             XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
                 predicate: NSPredicate { _, _ in notes.isHittable },
@@ -872,7 +958,6 @@ final class HarcAppUITests: XCTestCase {
         // Each recording keeps its own draft even when switched before autosave.
         first.click()
         waitForLongRecordingLayout()
-        selectRecordingSection("My Notes")
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "value == %@", drafts[0]), object: notes)], timeout: 10), .completed)
         app.typeKey("s", modifierFlags: .command)
@@ -888,12 +973,12 @@ final class HarcAppUITests: XCTestCase {
             XCTAssertTrue(row.waitForExistence(timeout: 15))
             row.click()
             waitForLongRecordingLayout()
-            selectRecordingSection("My Notes")
             XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
                 predicate: NSPredicate(format: "value == %@", draft), object: notes)], timeout: 10), .completed)
         }
     }
 
+    @MainActor
     private func waitForLongRecordingLayout() {
         // The 42-minute fixtures load the waveform and speaker strip independently.
         // Both insert rows above the picker, moving an otherwise hittable segment.
@@ -902,12 +987,18 @@ final class HarcAppUITests: XCTestCase {
         XCTAssertTrue(elements["harc.player.speakerStrip"].waitForExistence(timeout: 10), app.debugDescription)
     }
 
-    private func selectRecordingSection(_ title: String) {
-        app.activate()
+    @MainActor
+    private func recordingSection(_ title: String) -> XCUIElement {
         let picker = app.descendants(matching: .any)["harc.recording.sections"]
         XCTAssertTrue(picker.waitForExistence(timeout: 10), app.debugDescription)
-        let section = picker.descendants(matching: .any).matching(NSPredicate(
+        return picker.descendants(matching: .any).matching(NSPredicate(
             format: "label == %@ OR value == %@", title, title)).firstMatch
+    }
+
+    @MainActor
+    private func selectRecordingSection(_ title: String) {
+        app.activate()
+        let section = recordingSection(title)
         XCTAssertTrue(section.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
             predicate: NSPredicate { _, _ in section.isHittable && section.isEnabled },
@@ -920,8 +1011,10 @@ final class HarcAppUITests: XCTestCase {
             }, object: section)], timeout: 5), .completed, app.debugDescription)
     }
 
+    @MainActor
     func testTranscriptEditingPreservesSpecialCharactersAcrossRelaunch() throws {
         launchFixtureLibrary()
+        selectRecordingSection("Transcript")
         let editor = app.textViews["harc.transcript.editor"]
         XCTAssertTrue(editor.waitForExistence(timeout: 8), app.debugDescription)
         editor.click()
@@ -972,12 +1065,15 @@ final class HarcAppUITests: XCTestCase {
         XCTAssertNotNil(waitForFile(pathExtension: "md", containing: markdown))
         app.terminate()
         launchFixtureLibrary()
+        selectRecordingSection("Transcript")
         XCTAssertTrue(editor.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertEqual(editor.value as? String, markdown, app.debugDescription)
     }
 
+    @MainActor
     func testUndoAfterAutosaveRestoresPersistedTranscript() throws {
         launchFixtureLibrary()
+        selectRecordingSection("Transcript")
         let editor = app.textViews["harc.transcript.editor"]
         XCTAssertTrue(editor.waitForExistence(timeout: 8), app.debugDescription)
         let original = try XCTUnwrap(editor.value as? String)
@@ -987,8 +1083,8 @@ final class HarcAppUITests: XCTestCase {
         app.typeText(replacement)
         XCTAssertNotNil(waitForFile(pathExtension: "md", containing: replacement))
 
-        selectRecordingSection("Summary & Actions")
-        selectRecordingSection("My Notes")
+        selectRecordingSection("Notes")
+        XCTAssertTrue(app.textViews["harc.notes.editor"].waitForExistence(timeout: 5))
         selectRecordingSection("Transcript")
         editor.click()
         app.typeKey("z", modifierFlags: .command)
@@ -996,6 +1092,7 @@ final class HarcAppUITests: XCTestCase {
         XCTAssertNotNil(waitForFile(pathExtension: "md", containing: original))
         app.terminate()
         launchFixtureLibrary()
+        selectRecordingSection("Transcript")
         XCTAssertTrue(editor.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertEqual(editor.value as? String, original, app.debugDescription)
     }
@@ -1097,6 +1194,7 @@ final class HarcAppUITests: XCTestCase {
         XCTAssertTrue(staticText(containing: "09-00-00.wav").waitForExistence(timeout: 4), app.debugDescription)
     }
 
+    @MainActor
     func testRecordStopPersistsGoldenTranscriptAcrossRelaunch() throws {
         let title = "UI Test Live Pipeline Review"
         let transcript = "Alyssa: Budget owner confirmed the launch checklist is complete. Marco: Send the customer recap by Friday and keep the renewal risk visible."
@@ -1128,6 +1226,7 @@ final class HarcAppUITests: XCTestCase {
         let recording = seededRecordingRow()
         XCTAssertTrue(recording.waitForExistence(timeout: 6), app.debugDescription)
         recording.click()
+        selectRecordingSection("Transcript")
         XCTAssertTrue(textView(containing: "Budget owner confirmed").waitForExistence(timeout: 6), app.debugDescription)
         XCTAssertTrue(textView(containing: "renewal risk visible").waitForExistence(timeout: 6), app.debugDescription)
 
@@ -1140,6 +1239,7 @@ final class HarcAppUITests: XCTestCase {
         app.terminate()
         launchFixtureLibrary()
         XCTAssertTrue(staticText(containing: title).waitForExistence(timeout: 8), app.debugDescription)
+        selectRecordingSection("Transcript")
         XCTAssertTrue(textView(containing: "Budget owner confirmed").waitForExistence(timeout: 8), app.debugDescription)
     }
 

@@ -136,7 +136,8 @@ public struct HarcWindowRootView: View {
     @State var titleOwner: Int64?
     @StateObject var titleEdits = RecordingTitleEdits()
     @State var librarySearchFocusToken = 0
-    @State var recordingDetailSection: RecordingDetailSection = .transcript
+    @State var recordingDetailSection: RecordingDetailSection = .notes
+    @State var showsRecordingSummary = true
     /// The one playback transport for the pane — the transcript's
     /// ⌘-click-to-seek and word highlight drive the same clock the waveform
     /// shows, instead of the second player the editor window used to own.
@@ -300,7 +301,12 @@ public struct HarcWindowRootView: View {
         }
         .onChange(of: selection) { old, _ in
             flushPendingDetailEdits(previousSelection: old)
-            recordingDetailSection = .transcript
+            let recordingID = selectedRecording?.id
+            recordingDetailSection = .initial(
+                isSearchHit: !libraryVM.searchText.isEmpty && libraryVM.hits.contains { $0.recording.id == recordingID },
+                isSpeakerJump: voiceRequest != nil && voiceRequest?.recordingID == recordingID
+            )
+            showsRecordingSummary = true
             transcriptFindVisible = false
             transcriptSearchText = ""
             if voiceRequest?.recordingID != selectedRecording?.id { voiceRequest = nil }
@@ -1721,7 +1727,7 @@ public struct HarcWindowRootView: View {
             guard !Task.isCancelled, bridge.requestedLibraryRecordingID == id else { return }
             restoredSelection = nil
             selection = .recording(wavPath: recording.wavPath)
-            recordingDetailSection = .transcript
+            recordingDetailSection = .initial(isSearchHit: false, isSpeakerJump: voiceRequest?.recordingID == id)
             if filter != libraryVM.filter {
                 showNotice(wasSearching ? "Cleared search and switched to all dates." : "Switched to all dates to show this recording.")
             } else if wasSearching {
@@ -1737,6 +1743,7 @@ public struct HarcWindowRootView: View {
 
     func revealSearchHit(_ hit: TranscriptHit) {
         selection = .recording(wavPath: hit.recording.wavPath)
+        recordingDetailSection = .transcript
         if detailDocument?.recordingID == hit.recording.id {
             highlightSearchMatch(for: hit.recording)
         }
@@ -1745,7 +1752,6 @@ public struct HarcWindowRootView: View {
     func highlightSearchMatch(for recording: Recording) {
         guard !libraryVM.searchText.isEmpty,
               let hit = libraryVM.hits.first(where: { $0.recording.id == recording.id }) else { return }
-        recordingDetailSection = .transcript
         let query = libraryVM.searchText
         let generation = transcriptLoadGeneration
         let revision = editorRevision

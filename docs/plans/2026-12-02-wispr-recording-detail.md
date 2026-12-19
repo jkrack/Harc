@@ -1,21 +1,18 @@
-# Recording detail: Transcript, Summary, and My Notes
+# Recording detail in the Mac Library
 
-The Wispr screenshot inventory identified recording detail as the next candidate after Quick Thoughts and discoverable writing tools. Those first two areas shipped in Mac build 81.
+## Current behavior
 
-The existing Mac Library already has an editable transcript, summaries, action items, and recording notes. This slice makes those surfaces directly reachable from the recording header. The iPhone detail view already has Summary, Transcript, and Notes sections and is unchanged by this work.
-
-## Behavior
-
-- Keep the title, capture-integrity warning, and playback controls visible across all three sections.
-- Open recordings on Transcript, preserving the existing wide and compact transcript layouts and insight previews.
-- Give Summary the available detail height, including action items and talk time. Reuse the existing queued, failed, missing-model, and missing-transcript states.
-- Give My Notes a full-height editor, a saved indicator, and Command-S. A wide transcript insight preview opens the same notes destination.
-- Keep one recording-bound notes editor alive across section changes so an older Library observation cannot replace an unsaved draft on reentry. Hide its accessibility elements and remove keyboard focus while another section is active.
-- Retain the native transcript editor across section changes to preserve Undo and scroll position. Disable editing, selection, keyboard focus, and accessibility exposure while it is hidden.
-- Flush notes when leaving their section or recording. Changing recordings resets to Transcript and creates an editor bound to the new recording ID.
-- Command-F opens Transcript and its find bar from any section. Transcript save and speaker-jump shortcuts apply while Transcript is selected.
+- Keep the title, capture-integrity warning and playback controls visible above two tabs. Open ordinary recordings on Notes. Transcript search results, speaker jumps and Command-F open Transcript.
+- Show the editable notes beside Harc’s summary and action items, or stack them in a narrow window. Hide summary gives the editor the full workspace. Each new recording starts with the summary visible.
+- The toolbar edits the existing Markdown directly. Bold (Command-B), italic (Command-I) and link (Command-K) act on a single line. Heading, bullet and checklist can span multiple lines. Headings use `###` to fit beneath the exported `## Notes` heading.
+- Each action’s plus button appends an independent checklist item with the owner, due text and completion state. An exact match in the draft disables the plus until that item is removed or renamed. Checking a personal task leaves the generated action alone. Regenerating or clearing a summary preserves personal notes.
+- Retain both native editors across tab changes. Only the visible editor accepts input, keyboard shortcuts or accessibility focus. Keep selection and undo when resizing and when hiding the summary.
+- Save with Command-S, after a pause, or on leaving the tab or recording. Bind each draft to its recording ID. Keep a dirty draft when the Library delivers an older observation.
+- The session notes card, remote Host Library and iPhone detail view remain separate.
 
 ## Acceptance
+
+Use the SwiftPM `RecordingNotes`, `RecordingDetailSectionTests`, `NotesStoreTests` and `SummaryCardStateTests` filters for isolated formatting, layout, undo, persistence and summary checks. The workspace test attaches a synthetic recording to an offscreen window without sending desktop input.
 
 The UI regressions use disposable Library roots. Local diagnostic attempts used a separate bundle identity; further input-synthesizing execution belongs in hosted CI or a reserved desktop. These data-isolation measures do not isolate keyboard focus. The cases verify draft retention across sections, persisted notes after relaunch, distinct notes after switching recordings before the autosave delay, and an unchanged transcript. They retain light and dark screenshots. CI requires both new cases and the Undo-through-sections regression in its sealed execution gate.
 
