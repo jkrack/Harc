@@ -2,14 +2,14 @@
 
 **Updated:** 2026-12-19
 **Candidate configuration:** HarcMobile 0.14.30 (87), iOS 26+, iPhone only
-**Decision:** Preparing Mac Sparkle and private TestFlight for **James Only - Experimental**. NO-GO for public App Store submission.
-**Candidate source:** Pending merge and exact-source CI.
+**Decision:** HarcMobile 0.14.30 (87) is available in private TestFlight to **James Only - Experimental**. NO-GO for public App Store submission.
+**Candidate source:** [6a78f9a6b22acbb3c981ad1f05c4c5ed7641ffbc](https://github.com/jkrack/Harc/commit/6a78f9a6b22acbb3c981ad1f05c4c5ed7641ffbc). See the [release evidence](2026-12-19-0.14.30-release.md).
 
-Notes opens first on Mac and iPhone. Summary and action items appear with
-the Markdown editor. Transcript remains available separately. See the
-[previous 0.14.29 (86) release evidence](2026-12-18-0.14.29-release.md).
-Its simulator and source checks do not qualify physical microphone capture,
-lock/background behavior, Host transfer, or the distribution-signed artifact.
+Recordings open in Notes on Mac and iPhone. The summary and action items
+appear with the Markdown editor. Transcript remains available separately.
+Physical microphone capture, lock and background behavior, Host transfer and
+installed upgrades remain open. The [0.14.29 (86) evidence](2026-12-18-0.14.29-release.md)
+applies to the previous build.
 
 The prior 0.14.26 (83) candidate integrates the build-82 protected-cache lock correction, iPhone
 recording titles, protected Notes autosave and Library actions, current Mac UI,
@@ -396,20 +396,20 @@ logs, result bundles, hardware/OS identity, and artifact digests together.
 
 | Gate | Current status | Required closure |
 | --- | --- | --- |
-| Candidate version/build identification | Pending source seal | Match source 0.14.30 (87); both applications must embed the exact tested main commit. Artifact qualification: Signing, notarization, archive verification and private TestFlight distribution are pending. |
-| Repository input preflight | Local inputs passed | Repeat from the clean pushed merge and verify the signed phone archive. |
-| Packaged iPhone configuration/privacy assertions | Pending | Run the hosted simulator suite and archive preflight for 0.14.30 (87). Physical capture and installed upgrades remain separate. |
-| Package, Mac app, embedded helpers | Pending | Verify package, relay, Mac app, UI and mobile CI for this candidate. Check signing, notarization, Gatekeeper and the signed Sparkle download. |
+| Candidate version/build identification | Verified | Match source 0.14.30 (87); both applications embed the tested merge. Artifact qualification: Mac signing, notarization, iPhone archive, upload and private group availability verified. Physical qualification remains open. |
+| Repository input preflight | Passed | The release source and signed iPhone archive passed preflight. |
+| Packaged iPhone configuration/privacy assertions | CI and archive checks passed | Physical capture, installed upgrades and App Store privacy declarations remain open. |
+| Package, Mac app, embedded helpers | Passed | [Main CI](https://github.com/jkrack/Harc/actions/runs/50541361077) passed. Signatures, notarization, Gatekeeper and public Sparkle downloads were verified. |
 | Physical codec and product-path qualification | UNRUN for this candidate | Run the focused physical bit-exact codec tests, then complete one real phone → Host transfer with a verified durable receipt, matching canonical hash, and no cleanup before receipt. Simulator or earlier-build evidence does not substitute. |
 | C/T/P/H capture and transfer matrix | UNRUN for this candidate | Perform the specified repetitions, durable-prefix/receipt/recovery checks, and actual phone-to-Mac-to-Library round trip. |
 | Physical UI/accessibility/protection/upgrade | UNRUN for this candidate; earlier Omega results remain historical | Execute first launch, migrations, UI/playback/export, VoiceOver/largest text, lock/reboot, interruption, storage and upgrade acceptance on an eligible physical phone. Earlier physical app passes and UI runner startup failures do not qualify build 85. |
 | Physical two-network/direct-route/revocation | UNRUN for this candidate | Verify authenticated direct/relay lifecycle and visible revocation on actual devices/networks. |
 | Deployed privacy and prior-record expiry | Not refreshed | Re-read deployed no-retention state and close expiry/export concerns; August observations remain historical. |
 | Exact-build App Privacy and export answers | OPEN, Account Holder | Complete the existing privacy assessment and App Store Connect declarations for the exact candidate; a required-reason manifest pass is insufficient. |
-| Signed archive and distribution export | Pending | Create and verify the archive, retain executable identity, then export for internal testing without changing version or build. |
+| Signed archive and distribution export | Passed for private TestFlight | Xcode uploaded the verified archive with the same version and build. Apple confirmed INTERNAL_ONLY. |
 | Exact-build screenshots/reviewer path | UNRUN for this candidate | Produce all five truthful native screenshots and verify the offline reviewer path on the exact artifact. |
 | Agreements, commerce, review/account metadata | OPEN, Account Holder | Complete owner-only choices and agreements; do not infer them from repository metadata. |
-| Upload, processing, App Store review/manual release | Pending | Verify processing and availability in James Only - Experimental. External beta and App Store submission remain outside this release. |
+| Upload, processing, App Store review/manual release | Private TestFlight available | Apple build `c7519f65-a7a6-4ebc-b3a6-13b8897834b1` is VALID and IN_BETA_TESTING. Group access was verified. External beta and App Store submission remain outside this release. |
 
 The [release runbook](../operations/app-store-release-readiness.md),
 [physical qualification runbook](../operations/mobile-physical-qualification.md),
