@@ -156,9 +156,15 @@ jobs:
           LIBDISPATCH_COOPERATIVE_POOL_STRICT: "1"
         run: python3 scripts/run-package-tests.py --timeout-seconds 120 --diagnostics-dir .build/test-diagnostics/ipc -- swift test --skip-build --jobs 2 --filter 'HarcSTTClientTests|ClientConnectionTests|SocketServerTests|DaemonIdleClockTests|LocalMCPIPCIntegrationTests|MediaImportServiceTests'
 
+      # --jobs limits compilation. Serialize Swift Testing explicitly so unrelated
+      # suites cannot starve the decoder cancellation and local IPC round-trip tests.
+      # Leave time for the bounded runner to collect diagnostics on a hang.
       - name: swift test
         timeout-minutes: 10
-        run: python3 scripts/run-package-tests.py --diagnostics-dir .build/test-diagnostics/full
+        run: >-
+          python3 scripts/run-package-tests.py --timeout-seconds 420
+          --diagnostics-dir .build/test-diagnostics/full --
+          swift test --skip-build --jobs 2 --no-parallel
 
       - name: Preserve package test diagnostics
         if: always()
