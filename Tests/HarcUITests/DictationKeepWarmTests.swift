@@ -7,6 +7,14 @@ import Foundation
 private final class Counter {
     private(set) var count = 0
     func bump() { count += 1 }
+
+    func waitForCount(_ target: Int) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while count < target, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(count >= target)
+    }
 }
 
 @Suite("DictationKeepWarmController")
@@ -106,26 +114,22 @@ struct DictationKeepWarmTests {
             now: { fakeNow }
         )
         controller.setEnabled(true)
-        let initialDeadline = ContinuousClock.now + .seconds(5)
-        while pings.count < 1, ContinuousClock.now < initialDeadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        defer { controller.stop() }
+        try await pings.waitForCount(1)
         let pingsBeforeExpiry = pings.count
         fakeNow = fakeNow.addingTimeInterval(10 * 60)
         #expect(!controller.withinActiveWindow)
-        try await Task.sleep(for: .milliseconds(120))
+        // The loop and the release callback are separate main-actor tasks.
+        // Wait for their observable effect, even when CI schedules them late.
+        try await releases.waitForCount(1)
         #expect(pings.count == pingsBeforeExpiry)
         #expect(releases.count == 1)
 
         // A new dictation re-opens the window and pinging resumes.
         controller.noteActivity()
         #expect(controller.withinActiveWindow)
-        let deadline = ContinuousClock.now + .seconds(180)
-        while pings.count < 1, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        controller.stop()
-        #expect(pings.count >= 1)
+        try await pings.waitForCount(pingsBeforeExpiry + 1)
+        #expect(releases.count == 1)
     }
 
     @Test("disabling releases retained model state once")
