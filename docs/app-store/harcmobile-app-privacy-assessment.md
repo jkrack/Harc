@@ -1,9 +1,24 @@
 # HarcMobile App Privacy assessment
 
-**Prepared:** 2026-08-09
+**Updated:** 2026-12-19
 **Decision owner:** App Store Connect Account Holder
 
-## Current finding
+## December 19 production check
+
+**Submission remains on hold.** The source privacy check passed and the
+production health endpoint returned OK. Wrangler reported the same single
+version as August at 100% of traffic. The settings API reported Logpush off,
+no ordinary Tail Workers and null observability. The active version listed
+two Durable Object bindings and one rate limiter.
+
+The deployment check stopped because the script settings response omitted
+`streaming_tail_consumers`. The account Logpush job check returned HTTP 403.
+Confirm streaming consumers and account exports through an authorized view,
+verify expiry of the older sampled records, then repeat the assessment against
+the final build. The privacy policy URL in the draft does not settle the
+App Privacy questionnaire.
+
+## August evidence
 
 The target production source configuration now disables persistent Cloudflare
 Workers Logs and Traces and exports no request telemetry. This aligns with
@@ -38,7 +53,7 @@ a server call and not retained does not need to be disclosed. If an IP address
 is stored, Apple directs developers to disclose the types implied by its use,
 such as coarse location, device ID, or diagnostics.
 
-## Exact-deployment evidence required
+## August evidence and follow-up checks
 
 - **Passed:** production read-back shows Logpush disabled, no Tail Workers, and
   observability absent/disabled on the single version receiving 100% of traffic.

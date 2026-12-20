@@ -35,12 +35,11 @@ committed with release evidence.
 
 No account or developer LAN access is required for the bundled review sample:
 
-1. Launch Harc and select **Library**.
-2. Tap **Open Offline Review Sample**. If a Library is already populated, use
-   the document-and-magnifying-glass toolbar button.
-3. Play the generated eight-second synthetic audio.
-4. Review the fixed status, summary, transcript, and metadata sections.
-5. Open **Privacy & Data** from the sample or the hand icon on the Host tab.
+1. Open **Record** and tap the **Settings** gear at the top right.
+2. Under **This iPhone**, tap **Try a sample**.
+3. Tap **Play synthetic sample** to hear an eight-second tone.
+4. Review the fixed status, summary, transcript and metadata.
+5. Open **Privacy & Data** near the top of the sample.
 
 The sample contains no user data, does not request a permission, makes no
 network request, and never enters the Library cache or transfer outbox. It is a

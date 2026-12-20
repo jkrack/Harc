@@ -5,6 +5,33 @@
 **Decision:** HarcMobile 0.14.30 (87) is available in private TestFlight to **James Only - Experimental**. NO-GO for public App Store submission.
 **Candidate source:** [6a78f9a6b22acbb3c981ad1f05c4c5ed7641ffbc](https://github.com/jkrack/Harc/commit/6a78f9a6b22acbb3c981ad1f05c4c5ed7641ffbc). See the [release evidence](2026-12-19-0.14.30-release.md).
 
+## First public iPhone submission
+
+App Store Connect draft updated and verified on December 19, 2026. Recheck the
+[app record](https://appstoreconnect.apple.com/apps/6805325772) before submission.
+
+| Item | Observed | Next step |
+| --- | --- | --- |
+| Version | Harc: Private Memory, iOS 0.14.11, Prepare for Submission, no selected build | Match the draft to the chosen public version and upload a new App Store distribution build. Builds 82 through 87 are internal-only. |
+| Release timing | Changed from automatic after approval to manual. | Verify manual release before submitting. Approval and publication are separate decisions. |
+| Listing | Productivity. English (US) subtitle, promotional text, description and keywords match the [copy deck](../app-store/harcmobile-metadata.md). Support URL is present. | Five [iPhone screenshots](../app-store/harcmobile-screenshot-plan.md) uploaded to the draft. Recheck against the public build. |
+| App Review | Contact fields populated. Updated notes now direct reviewers to Record → Settings → Try a sample. | Verify contact details and run the reviewer path on the candidate. |
+| Privacy and rights | Added the packaged privacy URL. Public support and policy URLs returned HTTP 200. Content rights declaration and age rating still open. | Complete the questionnaires and verify the [privacy assessment](../app-store/harcmobile-app-privacy-assessment.md) against the final build and relay deployment. |
+
+On December 19, App Store Connect reported all five English (US) screenshots
+complete. Order, file sizes, checksums and 1290 × 2796 dimensions were verified.
+The screens show Record, active recording, the bundled review sample, local
+playback with demo notes and Privacy & Data. They came from the 0.14.30 (87)
+Release simulator build at `9f627fc7` on iOS 26.2. The local playback screen
+does not establish paired Host behavior. The draft still has no selected build.
+
+Confirm pricing, regions, seller declarations and export compliance separately.
+Follow the [release checklist](../operations/app-store-release-readiness.md)
+for the physical device, network, accessibility, upgrade and archive checks.
+The draft remains in Prepare for Submission. No build was uploaded, selected or submitted during the draft update.
+
+## Private TestFlight history
+
 Recordings open in Notes on Mac and iPhone. The summary and action items
 appear with the Markdown editor. Transcript remains available separately.
 Physical microphone capture, lock and background behavior, Host transfer and
@@ -402,12 +429,12 @@ logs, result bundles, hardware/OS identity, and artifact digests together.
 | Package, Mac app, embedded helpers | Passed | [Main CI](https://github.com/jkrack/Harc/actions/runs/50541361077) passed. Signatures, notarization, Gatekeeper and public Sparkle downloads were verified. |
 | Physical codec and product-path qualification | UNRUN for this candidate | Run the focused physical bit-exact codec tests, then complete one real phone → Host transfer with a verified durable receipt, matching canonical hash, and no cleanup before receipt. Simulator or earlier-build evidence does not substitute. |
 | C/T/P/H capture and transfer matrix | UNRUN for this candidate | Perform the specified repetitions, durable-prefix/receipt/recovery checks, and actual phone-to-Mac-to-Library round trip. |
-| Physical UI/accessibility/protection/upgrade | UNRUN for this candidate; earlier Omega results remain historical | Execute first launch, migrations, UI/playback/export, VoiceOver/largest text, lock/reboot, interruption, storage and upgrade acceptance on an eligible physical phone. Earlier physical app passes and UI runner startup failures do not qualify build 85. |
+| Physical UI/accessibility/protection/upgrade | UNRUN for this candidate; earlier Omega results remain historical | Execute first launch, migrations, UI/playback/export, VoiceOver/largest text, lock/reboot, interruption, storage and upgrade acceptance on an eligible physical phone. Earlier physical app passes and UI runner startup failures do not qualify build 87. |
 | Physical two-network/direct-route/revocation | UNRUN for this candidate | Verify authenticated direct/relay lifecycle and visible revocation on actual devices/networks. |
-| Deployed privacy and prior-record expiry | Not refreshed | Re-read deployed no-retention state and close expiry/export concerns; August observations remain historical. |
+| Deployed privacy and prior-record expiry | Partial read-back on December 19 | Streaming Tail Worker status, account Logpush and historical expiry remain unverified. See the App Privacy assessment. |
 | Exact-build App Privacy and export answers | OPEN, Account Holder | Complete the existing privacy assessment and App Store Connect declarations for the exact candidate; a required-reason manifest pass is insufficient. |
 | Signed archive and distribution export | Passed for private TestFlight | Xcode uploaded the verified archive with the same version and build. Apple confirmed INTERNAL_ONLY. |
-| Exact-build screenshots/reviewer path | UNRUN for this candidate | Produce all five truthful native screenshots and verify the offline reviewer path on the exact artifact. |
+| Exact-build screenshots/reviewer path | Draft screenshots uploaded | Recheck the five screenshots and offline reviewer path on the final public candidate. |
 | Agreements, commerce, review/account metadata | OPEN, Account Holder | Complete owner-only choices and agreements; do not infer them from repository metadata. |
 | Upload, processing, App Store review/manual release | Private TestFlight available | Apple build `c7519f65-a7a6-4ebc-b3a6-13b8897834b1` is VALID and IN_BETA_TESTING. Group access was verified. External beta and App Store submission remain outside this release. |
 
