@@ -11,6 +11,7 @@ import {
   SESSION_ADMISSION_REFILL_MS,
   parseHostControlCommand,
   type AdmissionKind,
+  type AuthorizeCapabilityCommand,
   type SessionInitialization,
 } from "./protocol";
 import {
@@ -38,6 +39,7 @@ interface CountRow {
   count: number;
 }
 
+const CLEANUP_RETRY_MS = 60_000;
 const HOST_CAPABILITY_HASH_KEY = "host-capability-hash";
 
 export class HostRendezvous extends DurableObject<Env> {
@@ -59,7 +61,63 @@ export class HostRendezvous extends DurableObject<Env> {
           expires_at INTEGER NOT NULL
         );
       `);
+      // Pre-alarm objects can only be repaired when they next wake. A cold
+      // start may itself be delivering an alarm, so leave existing alarms alone.
+      if (await ctx.storage.getAlarm() === null) {
+        const next = this.nextExpiry();
+        if (next !== null) await ctx.storage.setAlarm(next);
+      }
     });
+  }
+
+  private nextExpiry(): number | null {
+    // Both tables are small and admission-bounded. Read the current rows,
+    // never a cached deadline or a list of IDs from a previous authorization.
+    return this.ctx.storage.sql.exec<{ deadline: number | null }>(`
+      SELECT MIN(expires_at) AS deadline FROM (
+        SELECT expires_at FROM relay_capabilities
+        UNION ALL SELECT expires_at FROM active_sessions
+      )
+    `).one().deadline;
+  }
+
+  private async syncAlarm(): Promise<void> {
+    const current = await this.ctx.storage.getAlarm();
+    const next = this.nextExpiry();
+    if (current === next) return;
+    if (next === null) {
+      await this.ctx.storage.deleteAlarm();
+    } else {
+      await this.ctx.storage.setAlarm(next);
+    }
+  }
+
+  // SQLite-backed DO transactions include both SQL and alarm operations.
+  // No authorization or reservation can commit without its cleanup deadline.
+  private async withExpiry<T>(mutate: () => T): Promise<T> {
+    return this.ctx.storage.transaction(async () => {
+      const result = mutate();
+      await this.syncAlarm();
+      return result;
+    });
+  }
+
+  override async alarm(): Promise<void> {
+    try {
+      await this.withExpiry(() => {
+        const now = Date.now();
+        this.ctx.storage.sql.exec("DELETE FROM relay_capabilities WHERE expires_at <= ?", now);
+        this.ctx.storage.sql.exec("DELETE FROM active_sessions WHERE expires_at <= ?", now);
+      });
+    } catch {
+      // Keep trying beyond the platform's finite retry budget. If even this
+      // write fails, propagate the exception for Cloudflare's native retries.
+      const retry = Date.now() + CLEANUP_RETRY_MS;
+      const scheduled = await this.ctx.storage.getAlarm();
+      if (scheduled === null || scheduled > retry) {
+        await this.ctx.storage.setAlarm(retry);
+      }
+    }
   }
 
   override async fetch(request: Request): Promise<Response> {
@@ -96,10 +154,16 @@ export class HostRendezvous extends DurableObject<Env> {
         "DELETE FROM relay_capabilities WHERE route_id = ?",
         command.routeID,
       );
+      await this.syncAlarm();
       socket.send("revoked");
       return;
     }
 
+    const result = await this.withExpiry(() => this.authorize(command));
+    socket.send(result);
+  }
+
+  private authorize(command: AuthorizeCapabilityCommand): string {
     const now = Date.now();
     this.ctx.storage.sql.exec(
       "DELETE FROM relay_capabilities WHERE expires_at <= ?",
@@ -113,8 +177,7 @@ export class HostRendezvous extends DurableObject<Env> {
       "SELECT COUNT(*) AS count FROM relay_capabilities",
     ).one();
     if (existing.count === 0 && count.count >= MAX_RELAY_ROUTES_PER_HOST) {
-      socket.send("route_limit");
-      return;
+      return "route_limit";
     }
 
     this.ctx.storage.sql.exec(
@@ -136,7 +199,7 @@ export class HostRendezvous extends DurableObject<Env> {
       SESSION_ADMISSION_BURST,
       now,
     );
-    socket.send("authorized");
+    return "authorized";
   }
 
   override webSocketClose(
@@ -205,6 +268,64 @@ export class HostRendezvous extends DurableObject<Env> {
       hashOpaqueToken(clientCapability),
     ]);
 
+    const reservation = await this.withExpiry(() => this.reserveSession(
+      deviceRoute,
+      suppliedCapabilityHash,
+      hostCapability,
+      { sessionID, hostCapabilityHash, clientCapabilityHash },
+    ));
+    if (reservation instanceof Response) return reservation;
+    const { initialization, offer, rollbackReservation } = reservation;
+    const { expiresAt } = initialization;
+    const session = this.env.RELAY_SESSION.get(
+      this.env.RELAY_SESSION.idFromName(sessionID),
+    );
+    const body = JSON.stringify(initialization);
+    let initialized: Response;
+    try {
+      initialized = await session.fetch("https://relay.internal/initialize", {
+        method: "POST",
+        headers: {
+          "content-length": String(new TextEncoder().encode(body).byteLength),
+          "content-type": "application/json",
+        },
+        body,
+      });
+    } catch {
+      await this.withExpiry(rollbackReservation);
+      return response("relay_unavailable", 503);
+    }
+    if (!initialized.ok) {
+      await this.withExpiry(rollbackReservation);
+      return response("relay_unavailable", 503);
+    }
+
+    try {
+      host.send(offer);
+    } catch {
+      await this.withExpiry(rollbackReservation);
+      return response("host_offline", 503);
+    }
+
+    return Response.json(
+      { sessionID, capability: clientCapability, expiresAt },
+      {
+        status: 201,
+        headers: {
+          "cache-control": "no-store",
+          "content-type": "application/json; charset=utf-8",
+        },
+      },
+    );
+  }
+
+  private reserveSession(
+    deviceRoute: string,
+    suppliedCapabilityHash: string,
+    hostCapability: string,
+    session: Pick<SessionInitialization, "sessionID" | "hostCapabilityHash" | "clientCapabilityHash">,
+  ) {
+    const { sessionID, hostCapabilityHash, clientCapabilityHash } = session;
     const now = Date.now();
     this.ctx.storage.sql.exec(
       "DELETE FROM active_sessions WHERE expires_at <= ?",
@@ -269,7 +390,6 @@ export class HostRendezvous extends DurableObject<Env> {
       return response("invalid_route", 500);
     }
 
-
     const offer = JSON.stringify({
       type: "session",
       sessionID,
@@ -303,7 +423,7 @@ export class HostRendezvous extends DurableObject<Env> {
         "DELETE FROM active_sessions WHERE session_id = ?",
         sessionID,
       );
-      if (row.kind === "pairing") {
+      if (row.kind === "pairing" && row.expires_at > Date.now()) {
         this.ctx.storage.sql.exec(
           `INSERT OR IGNORE INTO relay_capabilities
             (route_id, capability_hash, kind, expires_at, consumed,
@@ -319,49 +439,10 @@ export class HostRendezvous extends DurableObject<Env> {
       }
     };
 
-    const session = this.env.RELAY_SESSION.get(
-      this.env.RELAY_SESSION.idFromName(sessionID),
-    );
-    const body = JSON.stringify(initialization);
-    let initialized: Response;
-    try {
-      initialized = await session.fetch("https://relay.internal/initialize", {
-        method: "POST",
-        headers: {
-          "content-length": String(new TextEncoder().encode(body).byteLength),
-          "content-type": "application/json",
-        },
-        body,
-      });
-    } catch {
-      rollbackReservation();
-      return response("relay_unavailable", 503);
-    }
-    if (!initialized.ok) {
-      rollbackReservation();
-      return response("relay_unavailable", 503);
-    }
-
-    try {
-      host.send(offer);
-    } catch {
-      rollbackReservation();
-      return response("host_offline", 503);
-    }
-
-    return Response.json(
-      { sessionID, capability: clientCapability, expiresAt },
-      {
-        status: 201,
-        headers: {
-          "cache-control": "no-store",
-          "content-type": "application/json; charset=utf-8",
-        },
-      },
-    );
+    return { initialization, offer, rollbackReservation };
   }
 
-  private releaseSession(request: Request): Response {
+  private async releaseSession(request: Request): Promise<Response> {
     const sessionID = request.headers.get(HEADER_SESSION_ID);
     if (!isOpaqueToken(sessionID)) {
       return response("invalid_request", 400);
@@ -370,6 +451,7 @@ export class HostRendezvous extends DurableObject<Env> {
       "DELETE FROM active_sessions WHERE session_id = ?",
       sessionID,
     );
+    await this.syncAlarm();
     return new Response(null, { status: 204 });
   }
 }
