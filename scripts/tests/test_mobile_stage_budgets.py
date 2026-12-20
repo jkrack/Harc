@@ -13,7 +13,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'scripts/test-mobile-configuration.sh'
 SETUP_SYNC_SUITE = 'HarcMobileUITests/HarcMobileReleaseReadinessUITests'
-SETUP_SYNC_CASES = tuple(SETUP_SYNC_SUITE + '/' + name for name in (
+REVIEW_SAMPLE = SETUP_SYNC_SUITE + '/testOfflineReviewSampleAndPrivacyAreReachableWithoutHost'
+SETUP_SYNC_CASES = (REVIEW_SAMPLE,) + tuple(SETUP_SYNC_SUITE + '/' + name for name in (
     'testSetupAndSyncOpensFromLibraryHostPill',
     'testSendingStatusOpensFromSetupAndSync',
     'testEmptyLocalRecordingsOpenFromSetupAndSync',
@@ -280,7 +281,7 @@ print(Path('summary.json' if sys.argv[4] == 'summary' else 'tree.json').read_tex
         home_sync_policy = ('HarcMobileAppTests/HarcMobileCaptureExperienceTests/'
                             'testHomeSyncPresentationCollapsesRoutineStatesWithoutLosingReceiptMeaning')
         for pattern, expected, additions in [
-            (r'-only-testing:([^\s\\]+)', '48ef1af92dc02b59bcc98f8c3667545cc01fc80be41f4e43100aa40e130d27a7', detail_suites + [first_capture_ui]),
+            (r'-only-testing:([^\s\\]+)', '48ef1af92dc02b59bcc98f8c3667545cc01fc80be41f4e43100aa40e130d27a7', detail_suites + [first_capture_ui, REVIEW_SAMPLE]),
             (r'--require-test ([^\s\\]+)', '7ba65537039e397daa9bc5abfeb2c833dc156f59b5e872b9e6095a70502f4714', detail_cases + list(SETUP_SYNC_CASES) + [first_capture_ui, home_sync_policy]),
         ]:
             selected = re.findall(pattern, source)

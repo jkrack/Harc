@@ -1,4 +1,5 @@
 """Offline regression fixtures execute the production metadata helpers and gate."""
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -8,38 +9,43 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'scripts/preflight-harcmobile-app-store.sh'
 CURRENT = (ROOT / 'docs/app-store/harcmobile-metadata.md').read_text()
-FIELDS = {'Name': 'Harc', 'Subtitle': 'Private meeting memory',
+URLS = '''
+## URLs
+- Support URL: <https://github.com/jkrack/Harc/blob/main/docs/support/harcmobile-support.md>
+- Privacy Policy URL: <https://github.com/jkrack/Harc/blob/main/docs/privacy/harc-mobile-privacy-policy.md>
+'''
+FIELDS = {'Name': 'Fixture: Recorder', 'Subtitle': 'Test recording',
           'Promotional text': 'Record privately.', 'Description': 'Private recorder.\n\n- Offline capture',
           'Keywords': 'meeting,recorder', 'Review notes': 'Open the offline sample.'}
 REQUIRED = ('Name', 'Description', 'Keywords', 'Review notes')
 
 
 def deck(fields):
-    return '\n\n'.join('**' + key + '**\n' + value for key, value in fields.items()) + '\n'
+    return '\n\n'.join('**' + key + '**\n' + value for key, value in fields.items()) + '\n' + URLS
 
 
 class MetadataSectionsTests(unittest.TestCase):
-    def run_gate(self, copy):
+    def run_gate(self, copy, submission=None):
         source = SCRIPT.read_text()
-        helpers = source[source.index('# A value ends'):source.index('\necho "==> HarcMobile repository preflight"')]
-        gate = source[source.index('METADATA="$REPO_ROOT/docs/app-store'):source.index('\nif [[ -n "$SCREENSHOTS_DIR"')]
+        helpers = source[source.index('PUBLIC_SUPPORT_URL='):source.index('\necho "==> HarcMobile repository preflight"')]
+        gate = source[source.index('REFERENCE="$REPO_ROOT/docs/app-store'):source.index('\nif [[ -n "$SCREENSHOTS_DIR"')]
         with tempfile.TemporaryDirectory(prefix='harc-metadata-') as scratch:
             root = Path(scratch)
             path = root / 'docs/app-store/harcmobile-metadata.md'
             path.parent.mkdir(parents=True)
             if copy is not None:
                 path.write_text(copy)
+            private = root / 'private copy.md'
+            if submission is not None:
+                private.write_text(submission)
             support = root / 'docs/support/harcmobile-support.md'
             support.parent.mkdir(parents=True)
             support.write_text('Email [support@cloudarchitech.com](mailto:support@cloudarchitech.com).\n')
-            # Use the real metadata gate, including limits and required-value
-            # failures. Supply its unrelated support URL fixture explicitly.
-            if copy is not None:
-                with path.open('a') as output:
-                    output.write('\n## URLs\n- Support URL: <https://github.com/jkrack/Harc/blob/main/docs/support/harcmobile-support.md>\n')
-            harness = 'FAILURES=0\npass() { echo "PASS $1"; }\nfail() { echo "OPEN $1"; FAILURES=$((FAILURES+1)); }\n'
+            harness = 'set -u\nFAILURES=0\nevidence() { echo "EVID $1"; }\npass() { echo "PASS $1"; }\nfail() { echo "OPEN $1"; FAILURES=$((FAILURES+1)); }\n'
             return subprocess.run(['bash', '-c', harness + helpers + gate + '\nexit "$FAILURES"'],
-                                  env=dict(os.environ, REPO_ROOT=str(root)), capture_output=True, text=True)
+                                  env=dict(os.environ, REPO_ROOT=str(root),
+                                           SUBMISSION_METADATA=str(private) if submission is not None else ''),
+                                  capture_output=True, text=True)
 
     def assert_valid(self, copy):
         result = self.run_gate(copy)
@@ -51,7 +57,31 @@ class MetadataSectionsTests(unittest.TestCase):
         self.assertIn(message, result.stdout)
 
     def test_current_copy(self):
-        self.assert_valid(CURRENT)
+        result = self.run_gate(CURRENT)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('Public reference only', result.stdout)
+        self.assertRegex(CURRENT, r'Approved copy SHA-256: `[0-9a-f]{64}`')
+        self.assertNotEqual(self.run_gate(CURRENT, CURRENT).returncode, 0)
+
+    def test_private_copy_requires_all_six_approved_values_without_printing_them(self):
+        digest = hashlib.sha256(b''.join(v.encode() + b'\0' for v in FIELDS.values())).hexdigest()
+        reference = deck(FIELDS) + f'Approved copy SHA-256: `{digest}`\n'
+        result = self.run_gate(reference, deck(FIELDS))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('matches approved copy', result.stdout)
+        for field in FIELDS:
+            with self.subTest(field=field):
+                result = self.run_gate(reference, deck(dict(FIELDS, **{field: 'changed private text'})))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('differs from approved copy', result.stdout)
+                self.assertNotIn('changed private text', result.stdout + result.stderr)
+
+    def test_current_urls_cannot_be_missing_duplicated_or_redirected(self):
+        for field in ('Support URL', 'Privacy Policy URL'):
+            line, = [line for line in CURRENT.splitlines() if line.startswith('- ' + field + ':')]
+            for replacement in ('', line + '\n' + line, line.replace('.md>', '.md.old>')):
+                with self.subTest(field=field, replacement=replacement):
+                    self.assert_invalid(CURRENT.replace(line, replacement), field)
 
     def test_minimal_required_copy_without_optional_fields(self):
         self.assert_valid(deck({key: FIELDS[key] for key in REQUIRED}))

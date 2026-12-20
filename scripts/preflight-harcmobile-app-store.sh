@@ -10,7 +10,7 @@ set -u
 # Usage:
 #   ./scripts/preflight-harcmobile-app-store.sh [--archive <path.xcarchive>] \
 #     [--distribution-app <path/Harc.app>] [--screenshots-dir <path>] \
-#     [--check-public-urls] [--report-only]
+#     [--submission-metadata <path>] [--check-public-urls] [--report-only]
 #
 # This command intentionally does not claim external qualification. Physical
 # device matrices, secondary-Mac evidence, relay staging/deployment evidence,
@@ -20,6 +20,7 @@ REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ARCHIVE=""
 DISTRIBUTION_APP=""
 SCREENSHOTS_DIR=""
+SUBMISSION_METADATA=""
 CHECK_PUBLIC_URLS=0
 REPORT_ONLY=0
 FAILURES=0
@@ -52,6 +53,14 @@ while [[ $# -gt 0 ]]; do
       SCREENSHOTS_DIR="$2"
       shift 2
       ;;
+    --submission-metadata)
+      if [[ -z "${2:-}" || "$2" == --* || -n "$SUBMISSION_METADATA" ]]; then
+        echo "error: --submission-metadata requires a path" >&2
+        exit 64
+      fi
+      SUBMISSION_METADATA="$2"
+      shift 2
+      ;;
     --check-public-urls)
       CHECK_PUBLIC_URLS=1
       shift
@@ -61,7 +70,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     *)
-      echo "usage: $0 [--archive <path.xcarchive>] [--distribution-app <path/Harc.app>] [--screenshots-dir <path>] [--check-public-urls] [--report-only]" >&2
+      echo "usage: $0 [--archive <path.xcarchive>] [--distribution-app <path/Harc.app>] [--screenshots-dir <path>] [--submission-metadata <path>] [--check-public-urls] [--report-only]" >&2
       exit 64
       ;;
   esac
@@ -185,6 +194,9 @@ require_future_profile_date() {
   fi
 }
 
+PUBLIC_SUPPORT_URL="https://github.com/jkrack/Harc/blob/main/docs/support/harcmobile-support.md"
+PUBLIC_PRIVACY_URL="https://github.com/jkrack/Harc/blob/main/docs/privacy/harc-mobile-privacy-policy.md"
+
 # A value ends at the next known metadata field or Markdown heading.
 # Bullets and emphasis are body text and must remain in the length checks.
 metadata_block() {
@@ -196,7 +208,7 @@ metadata_block() {
               line == "**What\047s New (future updates; not entered for the first version)**" ||
               line ~ /^ ? ? ?##?#?#?#?#?[ \t]/) { exit }
     found { print }
-  ' "$REPO_ROOT/docs/app-store/harcmobile-metadata.md"
+  ' "$METADATA"
 }
 
 metadata_single_line() {
@@ -332,7 +344,7 @@ require_equal \
   "packaged source-commit build setting"
 require_equal \
   "$(plutil -extract HarcPrivacyPolicyURL raw -o - "$REPO_ROOT/HarcMobileApp/Info.plist" 2>/dev/null || true)" \
-  "https://github.com/jkrack/Harc/blob/main/docs/privacy/harc-mobile-privacy-policy.md" \
+  "$PUBLIC_PRIVACY_URL" \
   "packaged privacy-policy URL"
 require_equal \
   "$(plutil -extract HarcRemoteRelayOrigin raw -o - "$REPO_ROOT/HarcMobileApp/Info.plist" 2>/dev/null || true)" \
@@ -438,8 +450,13 @@ for image in data.get("images", []):
   fi
 fi
 
-METADATA="$REPO_ROOT/docs/app-store/harcmobile-metadata.md"
-if [[ -f "$METADATA" ]]; then
+REFERENCE="$REPO_ROOT/docs/app-store/harcmobile-metadata.md"
+check_metadata() {
+  local METADATA="$1"
+  if [[ ! -f "$METADATA" ]]; then
+    fail "App Store metadata deck is missing"
+    return
+  fi
   if SECTION_ERRORS="$(validate_metadata_sections)"; then
     pass "metadata section structure and required values"
   else
@@ -452,6 +469,18 @@ if [[ -f "$METADATA" ]]; then
   KEYWORDS="$(metadata_single_line '**Keywords**')"
   REVIEW_NOTES="$(metadata_block '**Review notes**')"
 
+  if [[ "$2" == submission ]]; then
+    EXPECTED_COPY="$(sed -n 's/^Approved copy SHA-256: `\([a-f0-9]\{64\}\)`$/\1/p' "$REFERENCE")"
+    ACTUAL_COPY="$(
+      printf '%s\0' "$NAME" "$SUBTITLE" "$PROMOTIONAL_TEXT" "$DESCRIPTION" "$KEYWORDS" "$REVIEW_NOTES" |
+        shasum -a 256 | awk '{print $1}'
+    )"
+    if [[ "$EXPECTED_COPY" =~ ^[a-f0-9]{64}$ && "$ACTUAL_COPY" == "$EXPECTED_COPY" ]]; then
+      pass "submission metadata matches approved copy"
+    else
+      fail "submission metadata differs from approved copy"
+    fi
+  fi
   NAME_COUNT="$(printf '%s' "$NAME" | character_count)"
   SUBTITLE_COUNT="$(printf '%s' "$SUBTITLE" | character_count)"
   PROMOTIONAL_COUNT="$(printf '%s' "$PROMOTIONAL_TEXT" | character_count)"
@@ -472,13 +501,18 @@ if [[ -f "$METADATA" ]]; then
     fail "App Review notes must contain 1-4000 bytes (found $REVIEW_NOTES_BYTES)"
   fi
 
-  SUPPORT_LINE="$(awk '/^- Support URL:/ { print; exit }' "$METADATA")"
+  SUPPORT_LINE="$(awk '/^- Support URL:/ { sub(/[[:space:]]+$/, ""); print }' "$METADATA")"
   SUPPORT_PAGE="$REPO_ROOT/docs/support/harcmobile-support.md"
-  if [[ "$SUPPORT_LINE" == *"https://github.com/jkrack/Harc/blob/main/docs/support/harcmobile-support.md"* ]] && \
-    [[ -f "$SUPPORT_PAGE" ]]; then
+  if [[ "$SUPPORT_LINE" == "- Support URL: <$PUBLIC_SUPPORT_URL>" && -f "$SUPPORT_PAGE" ]]; then
     pass "stable public support-page URL is recorded"
   else
-    fail "stable public HTTPS support page and metadata URL are not aligned"
+    fail "expected one Support URL matching the public support page"
+  fi
+  PRIVACY_LINE="$(awk '/^- Privacy Policy URL:/ { sub(/[[:space:]]+$/, ""); print }' "$METADATA")"
+  if [[ "$PRIVACY_LINE" == "- Privacy Policy URL: <$PUBLIC_PRIVACY_URL>" ]]; then
+    pass "metadata privacy-policy URL matches the required app URL"
+  else
+    fail "expected one Privacy Policy URL matching the required app URL"
   fi
   SUPPORT_EMAIL='support@cloudarchitech.com'
   if [[ -f "$SUPPORT_PAGE" ]] && \
@@ -488,8 +522,13 @@ if [[ -f "$METADATA" ]]; then
   else
     fail "support page must contain the approved monitored email and matching mailto target"
   fi
+}
+
+check_metadata "$REFERENCE" reference
+if [[ -n "$SUBMISSION_METADATA" ]]; then
+  check_metadata "$SUBMISSION_METADATA" submission
 else
-  fail "App Store metadata deck is missing"
+  evidence "Public reference only. Check private copy separately with --submission-metadata."
 fi
 
 if [[ -n "$SCREENSHOTS_DIR" ]]; then
@@ -532,8 +571,6 @@ fi
 if [[ "$CHECK_PUBLIC_URLS" -eq 1 ]]; then
   echo ""
   echo "==> Public App Store URL preflight"
-  PUBLIC_PRIVACY_URL="https://github.com/jkrack/Harc/blob/main/docs/privacy/harc-mobile-privacy-policy.md"
-  PUBLIC_SUPPORT_URL="https://github.com/jkrack/Harc/blob/main/docs/support/harcmobile-support.md"
   PUBLIC_SUPPORT_RAW_URL="https://raw.githubusercontent.com/jkrack/Harc/main/docs/support/harcmobile-support.md"
   for URL_LABEL in privacy-policy support; do
     if [[ "$URL_LABEL" == "privacy-policy" ]]; then
@@ -622,7 +659,7 @@ if [[ -n "$ARCHIVE" ]]; then
         "archived device family is iPhone only"
       require_equal \
         "$(plutil -extract HarcPrivacyPolicyURL raw -o - "$APP_INFO" 2>/dev/null || true)" \
-        "https://github.com/jkrack/Harc/blob/main/docs/privacy/harc-mobile-privacy-policy.md" \
+        "$PUBLIC_PRIVACY_URL" \
         "archived privacy-policy URL"
       require_equal \
         "$(plutil -extract HarcRemoteRelayOrigin raw -o - "$APP_INFO" 2>/dev/null || true)" \
@@ -780,7 +817,7 @@ if [[ -n "$DISTRIBUTION_APP" ]]; then
         "distribution primary icon name"
       require_equal \
         "$(plutil -extract HarcPrivacyPolicyURL raw -o - "$DISTRIBUTION_INFO" 2>/dev/null || true)" \
-        "https://github.com/jkrack/Harc/blob/main/docs/privacy/harc-mobile-privacy-policy.md" \
+        "$PUBLIC_PRIVACY_URL" \
         "distribution privacy-policy URL"
       require_equal \
         "$(plutil -extract HarcRemoteRelayOrigin raw -o - "$DISTRIBUTION_INFO" 2>/dev/null || true)" \

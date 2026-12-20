@@ -9,7 +9,7 @@ marketing model to enable the codec or complete the iPhone release gate.
 ## Short product-path checkpoint
 
 Before beginning long physical scenarios, make one ordinary recording in the
-installed HarcMobile app and wait for **Saved locally**. Copy and summarize the
+installed HarcMobile app and wait for **Saved on this iPhone**. Copy and summarize the
 phone state without XCTest:
 
 ```bash
@@ -82,8 +82,9 @@ blank or `unrecorded` value cannot qualify. Never enable
 
 ## Remaining iPhone qualification
 
-After the codec decision, execute Section 25.2 of the implementation
-specification: C1, C3-C7, T1-T7, T2b-T2e, P1, and H1. C2 is optional
+After the codec decision, follow
+[specification §25.2](../specs/2026-08-02-host-client-mobile-implementation-spec.md#252-physical-device-qualification).
+Complete C1, C3-C7, T1-T7, T2b-T2e, P1, and H1. C2 is optional
 endurance evidence. C1, T1, and T2 require
 three consecutive passes on the recorded physical qualification iPhone. Every
 host-committed WAV must match the phone's complete canonical PCM SHA-256; no run
@@ -170,21 +171,22 @@ Run this from the exact candidate build with the device/build identity recorded.
 Do not promote the automated audit or simulator Dynamic Type run as a substitute.
 
 1. Set **Settings > Accessibility > Display & Text Size > Larger Text** to the
-   largest available size, launch Harc, and confirm Record, Library, Host,
-   Offline Review Sample, and Privacy & Data remain reachable without clipped
+   largest available size, launch Harc, and confirm Record, Library, Search,
+   Setup & Sync, Review Sample and Privacy & Data remain reachable without clipped
    controls or an impossible scroll path.
 2. Enable VoiceOver. Starting from a fresh launch, traverse the three tabs in
    swipe order. Every actionable element must announce a meaningful label,
    role, state, and hint where needed; focus must not become trapped or jump
    behind a presented sheet.
 3. On Record, start a short real capture, confirm the persistent recording
-   state and Stop control are announced, stop it, and confirm **Saved locally**
+   state and Stop control are announced, stop it, and confirm **Saved on this iPhone**
    is announced without implying Host receipt.
-4. In Library, open the offline review sample, play and stop the synthetic
-   audio, traverse status/summary/transcript/metadata, open Privacy & Data, and
-   close the sample. Confirm every control is reachable and the reading order
-   follows the visual hierarchy.
-5. On Host, reach Privacy & Data and verify the adopted-Host/optional-relay
+4. On Record, open the **Settings** gear. In **Setup & Sync**, under **This
+   iPhone**, choose **Try a sample**. Use **Play synthetic sample** and **Stop
+   synthetic sample**, traverse status/summary/transcript/metadata, return to
+   the top and open **Privacy & Data**. Go back and close the sample.
+   Confirm every control is reachable and the reading order follows the visual hierarchy.
+5. In **Setup & Sync**, open **Privacy & data** and verify the Mac and relay
    disclosure is readable without pairing, permissions, or network access.
 6. Record pass/fail per screen, the first failing element and exact spoken text,
    screenshots or video where useful, tester name, timestamp, device model and

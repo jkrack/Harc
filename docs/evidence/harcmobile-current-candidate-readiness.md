@@ -5,6 +5,27 @@
 **Decision:** HarcMobile 0.14.30 (87) is available in private TestFlight to **James Only - Experimental**. NO-GO for public App Store submission.
 **Candidate source:** [6a78f9a6b22acbb3c981ad1f05c4c5ed7641ffbc](https://github.com/jkrack/Harc/commit/6a78f9a6b22acbb3c981ad1f05c4c5ed7641ffbc). See the [release evidence](2026-12-19-0.14.30-release.md).
 
+## First public iPhone submission
+
+The December 19, 2026 App Store Connect audit found iOS **0.14.11** in
+**Prepare for Submission** with manual release, no selected build and zero
+submissions. All 11 uploads through 0.14.30 (87) were internal-only. A new
+App Store distribution build and matching version are required. No submission
+or publication is authorized. Recheck manual release before submission and
+obtain separate approval before publication.
+
+| Area | December 19 evidence | Still required |
+| --- | --- | --- |
+| Listing | Productivity, English (US) copy matched the privately held deck ([verification](../app-store/harcmobile-metadata.md#approved-copy-verification)), review fields populated, support and packaged privacy URLs present | Verify the fields and run the offline sample and capture instructions on the public candidate. |
+| Screenshots | All five [iPhone images](../app-store/harcmobile-screenshot-plan.md) processed and matched. Release simulator source `9f627fc7` differs from the private archive source above. | Recheck against the public build. Local playback with demo notes provides no evidence of Host transfer. |
+| Account | Age rating and content rights blank. Price and availability unverified. | Complete declarations and verify agreements, seller status, pricing, territories and export compliance. |
+| Privacy | [Submission hold](../app-store/harcmobile-app-privacy-assessment.md). Relay routing state persists across requests independently of logging. | Resolve retention, classification, linkability and outstanding deployment checks with the Account Holder for the exact build. |
+
+Follow the [release checklist](../operations/app-store-release-readiness.md)
+and the physical gates below before submitting.
+
+## Private TestFlight history
+
 Recordings open in Notes on Mac and iPhone. The summary and action items
 appear with the Markdown editor. Transcript remains available separately.
 Physical microphone capture, lock and background behavior, Host transfer and
@@ -402,12 +423,12 @@ logs, result bundles, hardware/OS identity, and artifact digests together.
 | Package, Mac app, embedded helpers | Passed | [Main CI](https://github.com/jkrack/Harc/actions/runs/50541361077) passed. Signatures, notarization, Gatekeeper and public Sparkle downloads were verified. |
 | Physical codec and product-path qualification | UNRUN for this candidate | Run the focused physical bit-exact codec tests, then complete one real phone → Host transfer with a verified durable receipt, matching canonical hash, and no cleanup before receipt. Simulator or earlier-build evidence does not substitute. |
 | C/T/P/H capture and transfer matrix | UNRUN for this candidate | Perform the specified repetitions, durable-prefix/receipt/recovery checks, and actual phone-to-Mac-to-Library round trip. |
-| Physical UI/accessibility/protection/upgrade | UNRUN for this candidate; earlier Omega results remain historical | Execute first launch, migrations, UI/playback/export, VoiceOver/largest text, lock/reboot, interruption, storage and upgrade acceptance on an eligible physical phone. Earlier physical app passes and UI runner startup failures do not qualify build 85. |
+| Physical UI/accessibility/protection/upgrade | UNRUN for this candidate; earlier Omega results remain historical | Execute first launch, migrations, UI/playback/export, VoiceOver/largest text, lock/reboot, interruption, storage and upgrade acceptance on an eligible physical phone. Earlier physical app passes and UI runner startup failures do not qualify build 87. |
 | Physical two-network/direct-route/revocation | UNRUN for this candidate | Verify authenticated direct/relay lifecycle and visible revocation on actual devices/networks. |
-| Deployed privacy and prior-record expiry | Not refreshed | Re-read deployed no-retention state and close expiry/export concerns; August observations remain historical. |
+| Deployed privacy and prior-record expiry | Partial read-back on December 19 | Verify persistent relay state and deletion separately from streaming Tail Workers, account Logpush and historical log expiry. |
 | Exact-build App Privacy and export answers | OPEN, Account Holder | Complete the existing privacy assessment and App Store Connect declarations for the exact candidate; a required-reason manifest pass is insufficient. |
 | Signed archive and distribution export | Passed for private TestFlight | Xcode uploaded the verified archive with the same version and build. Apple confirmed INTERNAL_ONLY. |
-| Exact-build screenshots/reviewer path | UNRUN for this candidate | Produce all five truthful native screenshots and verify the offline reviewer path on the exact artifact. |
+| Exact-build screenshots/reviewer path | Five draft screenshots processed, public build checks open | Recheck the five screenshots and offline reviewer path on the final public candidate. |
 | Agreements, commerce, review/account metadata | OPEN, Account Holder | Complete owner-only choices and agreements; do not infer them from repository metadata. |
 | Upload, processing, App Store review/manual release | Private TestFlight available | Apple build `c7519f65-a7a6-4ebc-b3a6-13b8897834b1` is VALID and IN_BETA_TESTING. Group access was verified. External beta and App Store submission remain outside this release. |
 
