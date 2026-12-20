@@ -5,6 +5,11 @@
 **Decision:** HarcMobile 0.14.30 (87) is available in private TestFlight to **James Only - Experimental**. NO-GO for public App Store submission.
 **Candidate source:** [6a78f9a6b22acbb3c981ad1f05c4c5ed7641ffbc](https://github.com/jkrack/Harc/commit/6a78f9a6b22acbb3c981ad1f05c4c5ed7641ffbc). See the [release evidence](2026-12-19-0.14.30-release.md).
 
+The platform settings remain at the existing versions during release tooling
+preparation. No successor has been selected. The evidence below applies to its
+recorded sources only. A future candidate needs its own hardware qualification
+and screenshot review.
+
 ## First public iPhone submission
 
 App Store Connect draft updated and verified on December 19, 2026. Recheck the
@@ -424,7 +429,7 @@ logs, result bundles, hardware/OS identity, and artifact digests together.
 
 | Gate | Current status | Required closure |
 | --- | --- | --- |
-| Candidate version/build identification | Verified | Match source 0.14.30 (87); both applications embed the tested merge. Artifact qualification: Mac signing, notarization, iPhone archive, upload and private group availability verified. Physical qualification remains open. |
+| Candidate version/build identification | Verified | Match source 0.14.30 (87); the release evidence identifies the tested merge. Artifact qualification: Mac signing, notarization, iPhone archive, upload and private group availability verified for that merge only. Physical qualification remains open. |
 | Repository input preflight | Passed | The release source and signed iPhone archive passed preflight. |
 | Packaged iPhone configuration/privacy assertions | CI and archive checks passed | Physical capture, installed upgrades and App Store privacy declarations remain open. |
 | Package, Mac app, embedded helpers | Passed | [Main CI](https://github.com/jkrack/Harc/actions/runs/50541361077) passed. Signatures, notarization, Gatekeeper and public Sparkle downloads were verified. |

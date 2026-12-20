@@ -31,16 +31,16 @@ struct VersionTests {
         let declared = yaml
             .split(separator: "\n")
             .compactMap { line -> String? in
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                guard trimmed.hasPrefix("MARKETING_VERSION:") else { return nil }
-                return trimmed
+                // Target overrides belong to the mobile products.
+                guard line.hasPrefix("    MARKETING_VERSION:") else { return nil }
+                return line
                     .replacingOccurrences(of: "MARKETING_VERSION:", with: "")
                     .trimmingCharacters(in: .whitespaces)
                     .trimmingCharacters(in: CharacterSet(charactersIn: "\""))
             }
-            .first
 
-        let version = try #require(declared, "project.yml has no MARKETING_VERSION")
+        try #require(declared.count == 1, "Expected one project-level Mac version")
+        let version = try #require(declared.first, "project.yml has no MARKETING_VERSION")
         #expect(
             HarcVersion.fallbackVersion == version,
             "HarcVersion.fallbackVersion (\(HarcVersion.fallbackVersion)) has drifted from project.yml (\(version))"

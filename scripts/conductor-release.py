@@ -22,6 +22,7 @@ from typing import Any, Iterable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from harc_release_identity import read_identities  # noqa: E402
 from harc_app_store_connect import (  # noqa: E402
     AppStoreConnectClient,
     AppStoreConnectConfig,
@@ -92,26 +93,21 @@ class ReleaseController:
             os.environ.get("HARC_RELEASE_ROOT", DEFAULT_RELEASE_ROOT)
         ).resolve()
         self.default_branch = os.environ.get("CONDUCTOR_DEFAULT_BRANCH", "main")
-        self.version, self.build = self._read_identity()
+        self.mac, self.ios = read_identities(self.repo)
+        self.mac_version, self.mac_build = self.mac["version"], self.mac["build"]
+        self.ios_version, self.ios_build = self.ios["version"], self.ios["build"]
         self.source_sha = captured(["git", "rev-parse", "HEAD"], cwd=self.repo)
         if not re.fullmatch(r"[0-9a-f]{40}", self.source_sha):
             raise ReleaseError("HEAD is not a full Git commit identity")
         self.candidate = self.release_root / (
-            f"Harc-{self.version}-{self.build}-{self.source_sha[:12]}"
+            f"Harc-{self.mac_version}-{self.mac_build}-HarcMobile-{self.ios_version}-"
+            f"{self.ios_build}-{self.ios['distribution']}-{self.source_sha[:12]}"
         )
         self.manifest = self.candidate / "release-manifest.json"
 
-    def _read_identity(self) -> tuple[str, str]:
-        project = (self.repo / "project.yml").read_text()
-        version_match = re.search(
-            r'^\s+MARKETING_VERSION: "([^"\n]+)"$', project, re.MULTILINE
+        self.ios_archive = (
+            self.candidate / "ios" / f"HarcMobile-{self.ios_version}-{self.ios_build}.xcarchive"
         )
-        build_match = re.search(
-            r'^\s+CURRENT_PROJECT_VERSION: "([^"\n]+)"$', project, re.MULTILINE
-        )
-        if not version_match or not build_match:
-            raise ReleaseError("project.yml does not declare one version and build")
-        return version_match.group(1), build_match.group(1)
 
     def _git_status(self) -> str:
         return captured(
@@ -149,28 +145,30 @@ class ReleaseController:
         exact.sort(key=lambda item: item.get("createdAt", ""), reverse=True)
         return exact[0]
 
+    def _read_manifest(self) -> dict[str, Any]:
+        identity = {
+            "schemaVersion": 2,
+            "macOS": self.mac,
+            "iOS": self.ios,
+            "sourceSHA": self.source_sha,
+            "defaultBranch": self.default_branch,
+            "candidateDirectory": str(self.candidate),
+        }
+        if not self.manifest.exists():
+            return {**identity, "stages": {}, "artifacts": {}}
+        data = json.loads(self.manifest.read_text())
+        if any(data.get(key) != value for key, value in identity.items()):
+            raise ReleaseError("existing release manifest belongs to another candidate")
+        for name, expected in (("macDMG", self.mac), ("iosArchive", self.ios),
+                               ("appStoreConnect", self.ios)):
+            receipt = data["artifacts"].get(name)
+            if receipt is not None and any(receipt.get(k) != v for k, v in expected.items()):
+                raise ReleaseError(f"{name} receipt identity does not match this candidate")
+        return data
+
     def _write_manifest(self, completed_stage: str, artifacts: dict[str, Any] | None = None) -> None:
         self.candidate.mkdir(parents=True, exist_ok=True)
-        data: dict[str, Any]
-        if self.manifest.exists():
-            data = json.loads(self.manifest.read_text())
-            if (
-                data.get("sourceSHA") != self.source_sha
-                or data.get("version") != self.version
-                or data.get("build") != self.build
-            ):
-                raise ReleaseError("existing release manifest belongs to another candidate")
-        else:
-            data = {
-                "schemaVersion": 1,
-                "version": self.version,
-                "build": self.build,
-                "sourceSHA": self.source_sha,
-                "defaultBranch": self.default_branch,
-                "candidateDirectory": str(self.candidate),
-                "stages": {},
-                "artifacts": {},
-            }
+        data = self._read_manifest()
         timestamp = dt.datetime.now(dt.timezone.utc).isoformat()
         data["stages"][completed_stage] = {"completedAt": timestamp}
         if artifacts:
@@ -182,7 +180,9 @@ class ReleaseController:
     def status(self) -> int:
         origin = self._origin_main(fetch=False)
         clean = not self._git_status()
-        print(f"Candidate: Harc {self.version} ({self.build})")
+        print(f"Mac:       Harc {self.mac_version} ({self.mac_build})")
+        print(f"iOS:       HarcMobile {self.ios_version} ({self.ios_build}) "
+              f"[{self.ios['distribution']}]")
         print(f"Source:    {self.source_sha}")
         print(f"origin/{self.default_branch}: {origin}")
         print(f"Tree:      {'clean' if clean else 'DIRTY'}")
@@ -207,7 +207,7 @@ class ReleaseController:
         except (ReleaseError, json.JSONDecodeError) as error:
             print(f"Main CI:   unavailable ({error})")
         if self.manifest.exists():
-            data = json.loads(self.manifest.read_text())
+            data = self._read_manifest()
             stages = ", ".join(sorted(data.get("stages", {}))) or "none"
             print(f"Stages:    {stages}")
         else:
@@ -259,7 +259,7 @@ class ReleaseController:
                 f"HEAD {self.source_sha} is not exact origin/{self.default_branch} {origin}"
             )
         fallback = (self.repo / "Sources/HarcCore/Version.swift").read_text()
-        expected = f'public static let fallbackVersion = "{self.version}"'
+        expected = f'public static let fallbackVersion = "{self.mac_version}"'
         if expected not in fallback:
             raise ReleaseError("HarcCore fallbackVersion does not match project.yml")
         source_free = free_gib(self.repo)
@@ -302,7 +302,7 @@ class ReleaseController:
         self._write_manifest(
             "combined-preflight",
             {
-                "appStoreConnect": {
+                "appStoreConnectivity": {
                     **connection,
                     "state": "api-verified",
                 }
@@ -331,10 +331,10 @@ class ReleaseController:
         self.generate_project()
         mac_root = self.candidate / "macos"
         distribution = mac_root / "dist"
-        dmg = distribution / f"Harc-{self.version}.dmg"
+        dmg = distribution / f"Harc-{self.mac_version}.dmg"
         if dmg.exists():
             if self.manifest.exists():
-                data = json.loads(self.manifest.read_text())
+                data = self._read_manifest()
                 receipt = data.get("artifacts", {}).get("macDMG", {})
                 if (
                     receipt.get("path") == str(dmg)
@@ -360,6 +360,7 @@ class ReleaseController:
             "mac-candidate-built",
             {
                 "macDMG": {
+                    **self.mac,
                     "path": str(dmg),
                     "sha256": sha256(dmg),
                     "state": "signed-unnotarized",
@@ -375,7 +376,7 @@ class ReleaseController:
         run(["./scripts/preflight-harcmobile-app-store.sh"], cwd=self.repo)
         config = AppStoreConnectConfig.load()
         ios_root = self.candidate / "ios"
-        archive = ios_root / f"HarcMobile-{self.version}-{self.build}.xcarchive"
+        archive = self.ios_archive
         ios_root.mkdir(parents=True, exist_ok=True)
         if not archive.exists():
             with config.materialized_private_key() as private_key_path:
@@ -418,43 +419,38 @@ class ReleaseController:
             cwd=self.repo,
         )
         info = archive / "Info.plist"
-        prior_state = None
-        if self.manifest.exists():
-            prior_manifest = json.loads(self.manifest.read_text())
-            prior_receipt = prior_manifest.get("artifacts", {}).get("iosArchive", {})
-            if (
-                prior_receipt.get("path") == str(archive)
-                and prior_receipt.get("infoPlistSHA256") == sha256(info)
-            ):
-                prior_state = prior_receipt.get("state")
+        prior_receipt = self._read_manifest()["artifacts"].get("iosArchive")
+        if prior_receipt and (prior_receipt.get("path") != str(archive)
+                              or prior_receipt.get("infoPlistSHA256") != sha256(info)):
+            raise ReleaseError("iOS archive identity changed after its manifest receipt")
+        prior_state = prior_receipt.get("state") if prior_receipt else None
         self._write_manifest(
             "ios-candidate-archived",
             {
                 "iosArchive": {
+                    **self.ios,
                     "path": str(archive),
                     "infoPlistSHA256": sha256(info),
-                    "state": (
-                        "uploaded-private-testing"
-                        if prior_state == "uploaded-private-testing"
-                        else "archived-not-uploaded"
-                    ),
+                    "state": prior_state or "archived-not-uploaded",
                 }
             },
         )
-        if prior_state == "uploaded-private-testing":
+        if prior_state in {"uploaded-private-testing", "upload-submitted-processing"}:
             print(f"iOS candidate archive reverified; TestFlight state retained: {archive}")
         else:
             print(f"iOS candidate archived and verified (not uploaded): {archive}")
         return 0
 
     def publish_testflight(self) -> int:
+        if self.ios["distribution"] != "private-testflight":
+            raise ReleaseError("candidate is not explicitly designated for private TestFlight")
         self.common_gate()
         require_tool("openssl")
         if not self.manifest.exists():
             raise ReleaseError("release manifest is missing; archive the iOS candidate first")
-        manifest = json.loads(self.manifest.read_text())
+        manifest = self._read_manifest()
         receipt = manifest.get("artifacts", {}).get("iosArchive", {})
-        archive = self.candidate / "ios" / f"HarcMobile-{self.version}-{self.build}.xcarchive"
+        archive = self.ios_archive
         info = archive / "Info.plist"
         if receipt.get("path") != str(archive) or not info.is_file():
             raise ReleaseError("release manifest does not identify the expected iOS archive")
@@ -468,14 +464,14 @@ class ReleaseController:
         config = AppStoreConnectConfig.load()
         api = AppStoreConnectClient(config)
         connection = api.check()
-        resource = api.find_build(connection["appID"], self.version, self.build)
+        resource = api.find_build(connection["appID"], self.ios_version, self.ios_build)
         prior_api_state = (
             manifest.get("artifacts", {})
             .get("appStoreConnect", {})
             .get("state")
         )
         if resource is None:
-            if prior_api_state == "upload-submitted-processing":
+            if prior_api_state in {"upload-submitted-processing", "private-group-verified"}:
                 print(
                     "A successful upload is already recorded; waiting for Apple instead "
                     "of risking a duplicate upload."
@@ -491,6 +487,7 @@ class ReleaseController:
                     {
                         "appStoreConnect": {
                             **connection,
+                            **self.ios,
                             "state": "upload-submitted-processing",
                         },
                         "iosArchive": {
@@ -505,14 +502,14 @@ class ReleaseController:
                 "private-group-verified",
             }:
                 raise ReleaseError(
-                    f"App Store Connect already contains build {self.version} "
-                    f"({self.build}), but this exact candidate has no successful upload "
-                    "receipt. Increment CURRENT_PROJECT_VERSION and create a new "
+                    f"App Store Connect already contains build {self.ios_version} "
+                    f"({self.ios_build}), but this exact candidate has no successful upload "
+                    "receipt. Increment HARC_MOBILE_BUILD and create a new "
                     "candidate instead of binding an unrelated build."
                 )
             state = resource.get("attributes", {}).get("processingState", "unknown")
             print(
-                f"App Store Connect already has build {self.version} ({self.build}); "
+                f"App Store Connect already has build {self.ios_version} ({self.ios_build}); "
                 f"state={state}. Upload skipped."
             )
 
@@ -522,8 +519,8 @@ class ReleaseController:
             raise ReleaseError("App Store Connect processing timing must be positive")
         resource = api.wait_for_build(
             connection["appID"],
-            self.version,
-            self.build,
+            self.ios_version,
+            self.ios_build,
             timeout_seconds=timeout_seconds,
             interval_seconds=interval_seconds,
         )
@@ -534,6 +531,7 @@ class ReleaseController:
             {
                 "appStoreConnect": {
                     **connection,
+                    **self.ios,
                     "buildID": resource["id"],
                     "processingState": attributes.get("processingState"),
                     "buildAudienceType": attributes.get("buildAudienceType"),
@@ -546,7 +544,7 @@ class ReleaseController:
             },
         )
         print(
-            f"TestFlight build {self.version} ({self.build}) is available to "
+            f"TestFlight build {self.ios_version} ({self.ios_build}) is available to "
             f"{connection['groupName']}."
         )
         return 0

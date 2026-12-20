@@ -276,6 +276,8 @@ print(Path('summary.json' if sys.argv[4] == 'summary' else 'tree.json').read_tex
         ))
         detail_suites.append(transcription_suite)
         detail_cases.extend(transcription_cases)
+        detail_cases.append('HarcMobileAppTests/HarcMobileConfigurationTests/'
+                            'testEmbeddedRecordingWidgetMatchesAppIdentity')
         first_capture_ui = ('HarcMobileUITests/HarcMobileReleaseReadinessUITests/'
                             'testRecordingGuideLivesInSetupWithoutCrowdingRecordHome')
         home_sync_policy = ('HarcMobileAppTests/HarcMobileCaptureExperienceTests/'

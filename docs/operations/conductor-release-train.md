@@ -18,12 +18,37 @@ Mac and iPhone release. In its chat:
 4. Recheck every approved head and required check immediately before merging.
 5. Merge only the approved set. Wait for the push CI run on the resulting exact
    `origin/main` SHA to finish successfully.
-6. Prepare the shared marketing version and unique Apple build number in a pull
-   request. Merge it and again wait for exact-source main CI.
+6. Prepare only the approved platform identities in a pull request. Recheck
+   Apple build history before assigning an unused phone build. After an
+   approved merge, wait for exact-source main CI again.
 
 Create a fresh workspace from `origin/main` for the artifact stages if the
 coordinator workspace contains any source edit. The controller refuses a dirty
 tree, a stale remote, a non-main source, or a pending/failed latest CI rerun.
+
+## Platform identities
+
+Read the two pairs from the checkout before preparing artifacts.
+
+```bash
+python3 -B scripts/harc_release_identity.py macos
+python3 -B scripts/harc_release_identity.py ios --check-targets
+```
+
+- Mac packaging and Sparkle use project-level `MARKETING_VERSION` and
+  `CURRENT_PROJECT_VERSION` in `project.yml`. Keep HarcCore's fallback aligned
+  with the Mac version.
+- HarcMobile, HarcMobileWidgets and HarcMobileSpikes use
+  `HARC_MOBILE_MARKETING_VERSION` and `HARC_MOBILE_BUILD`. Update the
+  [candidate header and identity row](../evidence/harcmobile-current-candidate-readiness.md)
+  together for a new pair. Mark new artifacts, device checks and screenshots
+  unqualified until verified for that candidate. Retain prior evidence under
+  its original identity.
+- Select `HARC_MOBILE_DISTRIBUTION` with the mobile pair. Use `preparation`
+  while undecided or `store` for a Store candidate. Both stop the private
+  publish command before Apple access. Only an explicitly authorized private
+  build uses `private-testflight-<mobile-version>-<mobile-build>`. A stale
+  private selection fails validation. There is no Store upload action.
 
 ## Conductor Actions
 
@@ -41,8 +66,8 @@ Repository settings on this Mac expose these local, nonconcurrent Actions:
 | Publish Private TestFlight | `./scripts/conductor-release.py publish-testflight` | Uploads the verified archive, waits for processing, and assigns the private internal group |
 
 The two candidate Actions never upload, publish, notarize, modify the appcast,
-or assign a TestFlight group. The TestFlight publish Action is idempotent: it
-skips upload when the exact version/build already exists, requires Apple's
+or assign a TestFlight group. The private action rejects an existing Apple build without a
+matching upload receipt. With a matching receipt it skips upload, requires Apple's
 processed build to be `VALID` and `INTERNAL_ONLY`, assigns only
 `James Only - Experimental`, reads the relationship back, and records Apple's
 opaque build and group IDs in the release manifest. A successful upload is
@@ -52,7 +77,12 @@ Apple Account.
 
 Build output and the resumable manifest live under
 `/Volumes/MacMiniSDD/HarcBuilds/conductor-releases/` and are bound to the exact
-version, build, and source SHA. Swift and Xcode builds are capped at two workers.
+Mac and iOS pairs, mobile distribution selection and source SHA. The schema 2
+manifest keeps connectivity checks separate from archive and distribution
+receipts. Use the original checkout and manifest for historical releases.
+The Mac DMG is `Harc-<mac-version>.dmg` and the phone archive is
+`HarcMobile-<mobile-version>-<mobile-build>.xcarchive`. Swift and Xcode builds
+are capped at two workers.
 
 ## One-time App Store Connect API setup
 
@@ -117,7 +147,7 @@ capacity-only retries), and never retries a test failure or a job cancelled afte
 execution began. Its privileged listener always checks out reviewed default-branch
 code rather than pull-request code.
 
-## Publish gate
+## Combined Mac and private TestFlight publish gate
 
 Do not publish either platform until both candidates exist and their local gates
 pass. In the Release Train chat, explicitly request the publication stage.
