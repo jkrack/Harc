@@ -270,22 +270,15 @@ character_count() {
 
 echo "==> HarcMobile repository preflight"
 
-EXPECTED_VERSION="$(awk -F': ' '
-  /^    MARKETING_VERSION:/ {
-    gsub(/"/, "", $2)
-    print $2
-    exit
-  }
-' "$REPO_ROOT/project.yml")"
-EXPECTED_BUILD="$(awk -F': ' '
-  /^    CURRENT_PROJECT_VERSION:/ {
-    gsub(/"/, "", $2)
-    print $2
-    exit
-  }
-' "$REPO_ROOT/project.yml")"
+MOBILE_IDENTITY="$(/usr/bin/python3 -B "$REPO_ROOT/scripts/harc_release_identity.py" ios "$REPO_ROOT")"
+read -r EXPECTED_VERSION EXPECTED_BUILD <<< "$MOBILE_IDENTITY"
 require_nonempty "$EXPECTED_VERSION" "source marketing version"
 require_nonempty "$EXPECTED_BUILD" "source project build number"
+if /usr/bin/python3 -B "$REPO_ROOT/scripts/harc_release_identity.py" ios "$REPO_ROOT" --check-targets >/dev/null; then
+  pass "Mac and mobile targets use their respective version settings"
+else
+  fail "invalid platform version bindings"
+fi
 if [[ "$EXPECTED_SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
   pass "source commit is a full Git object ID"
 else
@@ -328,6 +321,8 @@ else
 fi
 
 for PLIST in \
+  "$REPO_ROOT/HarcMobileWidgets/Info.plist" \
+  "$REPO_ROOT/HarcMobileSpikes/Info.plist" \
   "$REPO_ROOT/HarcMobileApp/Info.plist" \
   "$REPO_ROOT/HarcMobileApp/PrivacyInfo.xcprivacy" \
   "$REPO_ROOT/HarcMobileApp/HarcMobile.entitlements"; do
@@ -338,10 +333,30 @@ for PLIST in \
   fi
 done
 
-require_equal \
-  "$(plutil -extract HarcBuildSHA raw -o - "$REPO_ROOT/HarcMobileApp/Info.plist" 2>/dev/null || true)" \
-  '$(HARC_BUILD_SHA)' \
-  "packaged source-commit build setting"
+for PRODUCT in HarcMobileApp HarcMobileWidgets HarcMobileSpikes; do
+  SOURCE_PLIST="$REPO_ROOT/$PRODUCT/Info.plist"
+  for PAIR in 'CFBundleShortVersionString=$(MARKETING_VERSION)' 'CFBundleVersion=$(CURRENT_PROJECT_VERSION)' 'HarcBuildSHA=$(HARC_BUILD_SHA)'; do
+    require_equal "$(plutil -extract "${PAIR%%=*}" raw -o - "$SOURCE_PLIST" 2>/dev/null || true)" \
+      "${PAIR#*=}" "$PRODUCT ${PAIR%%=*} build setting"
+  done
+done
+
+require_widget_identity() {
+  local info="$1/PlugIns/HarcMobileWidgets.appex/Info.plist"
+  if [[ ! -f "$info" ]]; then
+    fail "embedded HarcMobileWidgets Info.plist is missing"
+    return
+  fi
+  require_equal "$(plutil -extract CFBundleIdentifier raw -o - "$info")" \
+    "com.harc.HarcMobile.RecordingActivity" "embedded widget bundle identifier"
+  require_equal "$(plutil -extract CFBundleShortVersionString raw -o - "$info")" \
+    "$EXPECTED_VERSION" "embedded widget marketing version"
+  require_equal "$(plutil -extract CFBundleVersion raw -o - "$info")" \
+    "$EXPECTED_BUILD" "embedded widget build number"
+  require_equal "$(plutil -extract HarcBuildSHA raw -o - "$info")" \
+    "$EXPECTED_SOURCE_COMMIT" "embedded widget source commit"
+}
+
 require_equal \
   "$(plutil -extract HarcPrivacyPolicyURL raw -o - "$REPO_ROOT/HarcMobileApp/Info.plist" 2>/dev/null || true)" \
   "$PUBLIC_PRIVACY_URL" \
@@ -614,6 +629,12 @@ if [[ -n "$ARCHIVE" ]]; then
         "com.harc.HarcMobile" \
         "archive metadata bundle identifier"
       require_equal \
+        "$(plutil -extract ApplicationProperties.CFBundleShortVersionString raw -o - "$ARCHIVE_INFO" 2>/dev/null || true)" \
+        "$EXPECTED_VERSION" "archive metadata marketing version"
+      require_equal \
+        "$(plutil -extract ApplicationProperties.CFBundleVersion raw -o - "$ARCHIVE_INFO" 2>/dev/null || true)" \
+        "$EXPECTED_BUILD" "archive metadata build number"
+      require_equal \
         "$(plutil -extract ApplicationProperties.Architectures json -o - "$ARCHIVE_INFO" 2>/dev/null || true)" \
         '["arm64"]' \
         "archive metadata architecture"
@@ -648,6 +669,7 @@ if [[ -n "$ARCHIVE" ]]; then
         "$(plutil -extract HarcBuildSHA raw -o - "$APP_INFO" 2>/dev/null || true)" \
         "$EXPECTED_SOURCE_COMMIT" \
         "archived source commit"
+      require_widget_identity "$APP"
       evidence "expected source commit: $EXPECTED_SOURCE_COMMIT"
       require_equal \
         "$(plutil -extract CFBundleSupportedPlatforms json -o - "$APP_INFO" 2>/dev/null || true)" \
@@ -799,6 +821,7 @@ if [[ -n "$DISTRIBUTION_APP" ]]; then
         "$(plutil -extract HarcBuildSHA raw -o - "$DISTRIBUTION_INFO" 2>/dev/null || true)" \
         "$EXPECTED_SOURCE_COMMIT" \
         "distribution source commit"
+      require_widget_identity "$DISTRIBUTION_APP"
       require_equal \
         "$(plutil -extract MinimumOSVersion raw -o - "$DISTRIBUTION_INFO" 2>/dev/null || true)" \
         "26.0" \

@@ -37,7 +37,7 @@ class CurrentCandidateReadinessTests(unittest.TestCase):
         # Use production version/build extraction and the actual repository
         # register: fixture-only checks cannot catch drift in committed inputs.
         source = SCRIPT.read_text()
-        expected = source[source.index('EXPECTED_VERSION="$(awk'):
+        expected = source[source.index('MOBILE_IDENTITY="$('):
                           source.index('\nrequire_nonempty "$EXPECTED_VERSION"')]
         gate = source[source.index('READINESS_EVIDENCE='):
                       source.index('\nAVAILABLE_GIB=')]
@@ -63,8 +63,8 @@ class CurrentCandidateReadinessTests(unittest.TestCase):
     def test_live_gate_row_matches_project_configuration(self):
         root = SCRIPT.parents[1]
         project = (root / 'project.yml').read_text()
-        version = re.search(r'^    MARKETING_VERSION: "([^"\n]+)"$', project, re.M)[1]
-        build = re.search(r'^    CURRENT_PROJECT_VERSION: "([^"\n]+)"$', project, re.M)[1]
+        version = re.search(r'^    HARC_MOBILE_MARKETING_VERSION: "([^"\n]+)"$', project, re.M)[1]
+        build = re.search(r'^    HARC_MOBILE_BUILD: "([^"\n]+)"$', project, re.M)[1]
         self.assert_live_gate_identity((root / ACTIVE).read_text(), version, build)
 
     def test_live_gate_row_rejects_drift_without_relabeling_history(self):

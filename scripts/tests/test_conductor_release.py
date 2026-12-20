@@ -17,20 +17,23 @@ SPEC.loader.exec_module(MODULE)
 
 
 class ConductorReleaseTests(unittest.TestCase):
-    def make_repo(self, root: Path) -> Path:
+    def make_repo(self, root: Path, distribution: str) -> Path:
         repo = root / "repo"
         (repo / "Sources/HarcCore").mkdir(parents=True)
         (repo / "project.yml").write_text(
             'settings:\n  base:\n    MARKETING_VERSION: "1.2.3"\n'
             '    CURRENT_PROJECT_VERSION: "42"\n'
+            '    HARC_MOBILE_MARKETING_VERSION: "2.5"\n'
+            '    HARC_MOBILE_BUILD: "93"\n'
+            f'    HARC_MOBILE_DISTRIBUTION: "{distribution}"\n'
         )
         (repo / "Sources/HarcCore/Version.swift").write_text(
             'public static let fallbackVersion = "1.2.3"\n'
         )
         return repo
 
-    def controller(self, root: Path):
-        repo = self.make_repo(root)
+    def controller(self, root: Path, distribution="private-testflight-2.5-93"):
+        repo = self.make_repo(root, distribution)
         release = root / "release"
         release.mkdir()
         environment = {
@@ -46,34 +49,106 @@ class ConductorReleaseTests(unittest.TestCase):
     def test_candidate_identity_and_path_are_source_bound(self):
         with tempfile.TemporaryDirectory() as directory:
             controller = self.controller(Path(directory))
-            self.assertEqual(controller.version, "1.2.3")
-            self.assertEqual(controller.build, "42")
+            self.assertEqual(controller.mac_version, "1.2.3")
+            self.assertEqual(controller.mac_build, "42")
             self.assertEqual(
-                controller.candidate.name, "Harc-1.2.3-42-aaaaaaaaaaaa"
+                controller.candidate.name, "Harc-1.2.3-42-HarcMobile-2.5-93-private-testflight-aaaaaaaaaaaa"
             )
 
-    def test_manifest_refuses_another_source(self):
+    def test_store_and_unassigned_candidates_stop_before_private_release_actions(self):
+        for channel in ("store", "preparation"):
+            with self.subTest(channel=channel), tempfile.TemporaryDirectory() as directory:
+                controller = self.controller(Path(directory), channel)
+                with mock.patch.object(controller, "common_gate") as gate, mock.patch.object(
+                    MODULE.AppStoreConnectConfig, "load"
+                ) as config, mock.patch.object(MODULE, "upload_archive") as upload:
+                    with self.assertRaisesRegex(MODULE.ReleaseError, "private TestFlight"):
+                        controller.publish_testflight()
+                    gate.assert_not_called()
+                    config.assert_not_called()
+                    upload.assert_not_called()
+
+    def test_connectivity_preflight_keeps_distribution_receipts(self):
         with tempfile.TemporaryDirectory() as directory:
             controller = self.controller(Path(directory))
-            controller.candidate.mkdir()
-            controller.manifest.write_text(
-                json.dumps(
-                    {
-                        "version": "1.2.3",
-                        "build": "42",
-                        "sourceSHA": "b" * 40,
-                    }
-                )
-            )
-            with self.assertRaises(MODULE.ReleaseError):
-                controller._write_manifest("source-gate")
+            self.prepare_ios_manifest(controller, api_state="private-group-verified")
+            prior = json.loads(controller.manifest.read_text())["artifacts"]
+            with mock.patch.object(controller, "common_gate"), mock.patch.object(
+                controller, "generate_project"
+            ), mock.patch.object(MODULE, "run"), mock.patch.object(
+                MODULE.AppStoreConnectConfig, "load"
+            ), mock.patch.object(MODULE, "AppStoreConnectClient") as client:
+                client.return_value.check.return_value = {"appID": "app-1"}
+                controller.preflight()
+            after = json.loads(controller.manifest.read_text())["artifacts"]
+            for key in prior:
+                self.assertEqual(after[key], prior[key])
+
+    def test_publish_rejects_mismatched_receipts_before_apple_lookup(self):
+        for artifact in ("iosArchive", "appStoreConnect"):
+            for key, value in (("distribution", "store"), ("build", "42"), ("version", "1.2.3")):
+                with self.subTest(artifact=artifact, key=key), tempfile.TemporaryDirectory() as directory:
+                    controller = self.controller(Path(directory))
+                    self.prepare_ios_manifest(controller, api_state="upload-submitted-processing")
+                    data = json.loads(controller.manifest.read_text())
+                    data["artifacts"][artifact][key] = value
+                    controller.manifest.write_text(json.dumps(data))
+                    with mock.patch.object(controller, "common_gate"), mock.patch.object(
+                        MODULE.AppStoreConnectConfig, "load"
+                    ) as config, mock.patch.object(MODULE, "run"), mock.patch.object(
+                        MODULE, "upload_archive"
+                    ) as upload:
+                        with self.assertRaisesRegex(MODULE.ReleaseError, "identity"):
+                            controller.publish_testflight()
+                        config.assert_not_called()
+                        upload.assert_not_called()
+
+    def test_mac_build_retains_mac_name_and_receipt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller = self.controller(Path(directory))
+
+            def simulate_build(command, *, env, **kwargs):
+                self.assertEqual(command, ["./scripts/build-release.sh"])
+                output = Path(env["HARC_RELEASE_DIST"])
+                output.mkdir(parents=True)
+                (output / "Harc-1.2.3.dmg").write_bytes(b"fixture")
+
+            with mock.patch.object(controller, "common_gate"), mock.patch.object(
+                controller, "generate_project"
+            ), mock.patch.object(MODULE, "run", side_effect=simulate_build):
+                controller.build_mac()
+            receipt = json.loads(controller.manifest.read_text())["artifacts"]["macDMG"]
+            self.assertEqual((receipt["version"], receipt["build"]), ("1.2.3", "42"))
+
+    def test_private_selection_must_match_the_exact_mobile_pair(self):
+        for value in ("private-testflight", "private-testflight-2.5-92",
+                      "private-testflight-1.2.3-42", "unknown", ""):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as directory:
+                with self.assertRaisesRegex(ValueError, "DISTRIBUTION"):
+                    self.controller(Path(directory), value)
+
+    def test_manifest_refuses_another_source_or_platform_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller = self.controller(Path(directory))
+            controller._write_manifest("source-gate")
+            data = json.loads(controller.manifest.read_text())
+            self.assertEqual(data["iOS"], {"version": "2.5", "build": "93",
+                                          "distribution": "private-testflight"})
+            self.assertEqual(data["macOS"], {"version": "1.2.3", "build": "42"})
+            for changes in ({"sourceSHA": "b" * 40}, {"schemaVersion": 1},
+                            {"macOS": data["iOS"]}, {"iOS": data["macOS"]},
+                            {"iOS": {**data["iOS"], "distribution": "store"}}):
+                with self.subTest(changes=changes):
+                    controller.manifest.write_text(json.dumps({**data, **changes}))
+                    with self.assertRaises(MODULE.ReleaseError):
+                        controller._write_manifest("source-gate")
 
     def test_manifest_records_artifact_without_losing_prior_stage(self):
         with tempfile.TemporaryDirectory() as directory:
             controller = self.controller(Path(directory))
             controller._write_manifest("source-gate")
             controller._write_manifest(
-                "mac-candidate-built", {"macDMG": {"sha256": "abc"}}
+                "mac-candidate-built", {"macDMG": {**controller.mac, "sha256": "abc"}}
             )
             data = json.loads(controller.manifest.read_text())
             self.assertEqual(set(data["stages"]), {"source-gate", "mac-candidate-built"})
@@ -142,34 +217,25 @@ class ConductorReleaseTests(unittest.TestCase):
         archive = (
             controller.candidate
             / "ios"
-            / f"HarcMobile-{controller.version}-{controller.build}.xcarchive"
+            / "HarcMobile-2.5-93.xcarchive"
         )
         archive.mkdir(parents=True)
         info = archive / "Info.plist"
         info.write_bytes(b"archive-identity")
         artifacts = {
             "iosArchive": {
+                "version": "2.5", "build": "93", "distribution": "private-testflight",
                 "path": str(archive),
                 "infoPlistSHA256": MODULE.sha256(info),
                 "state": "archived-not-uploaded",
             }
         }
         if api_state:
-            artifacts["appStoreConnect"] = {"state": api_state}
-        controller.manifest.write_text(
-            json.dumps(
-                {
-                    "schemaVersion": 1,
-                    "version": controller.version,
-                    "build": controller.build,
-                    "sourceSHA": controller.source_sha,
-                    "defaultBranch": "main",
-                    "candidateDirectory": str(controller.candidate),
-                    "stages": {"ios-candidate-archived": {}},
-                    "artifacts": artifacts,
-                }
-            )
-        )
+            artifacts["appStoreConnect"] = {
+                "version": "2.5", "build": "93", "distribution": "private-testflight",
+                "state": api_state,
+            }
+        controller._write_manifest("ios-candidate-archived", artifacts)
         return archive
 
     def test_archive_ios_uses_api_key_for_automatic_provisioning(self):
@@ -214,6 +280,11 @@ class ConductorReleaseTests(unittest.TestCase):
             archive_command = next(
                 command for command in commands if command[0] == "xcodebuild"
             )
+            self.assertEqual(Path(archive_command[archive_command.index("-archivePath") + 1]).name,
+                             "HarcMobile-2.5-93.xcarchive")
+            receipt = json.loads(controller.manifest.read_text())["artifacts"]["iosArchive"]
+            self.assertEqual((receipt["version"], receipt["build"], receipt["distribution"]),
+                             ("2.5", "93", "private-testflight"))
             self.assertIn("-allowProvisioningUpdates", archive_command)
             self.assertIn("-authenticationKeyPath", archive_command)
             self.assertIn("-authenticationKeyID", archive_command)
@@ -253,6 +324,8 @@ class ConductorReleaseTests(unittest.TestCase):
             self.assertEqual(result, 0)
             upload.assert_called_once()
             self.assertEqual(upload.call_args.kwargs["archive"], archive)
+            api.find_build.assert_called_once_with("app-1", "2.5", "93")
+            self.assertEqual(api.wait_for_build.call_args.args, ("app-1", "2.5", "93"))
             api.add_build_to_group.assert_called_once_with("build-1", "group-1")
             manifest = json.loads(controller.manifest.read_text())
             self.assertEqual(
