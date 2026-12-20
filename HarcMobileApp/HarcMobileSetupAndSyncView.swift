@@ -117,7 +117,7 @@ struct HarcMobileSetupAndSyncView: View {
                     }
                 } footer: {
                     Text(
-                        "Audio stays on your iPhone and your Mac. No cloud account."
+                        "Harc Remote can relay encrypted audio and keeps connection details. See Privacy & data."
                     )
                 }
                 }
@@ -920,7 +920,7 @@ private struct HarcMobilePairingFlowView: View {
             )
 
             Text(
-                "Harc asks for the camera to scan, then Local Network to reach your Mac directly. The code is short-lived and no cloud account is used."
+                "The camera scans a short-lived code. Harc tries your Mac over the local network first. If your Mac allows Harc Remote, Cloudflare can relay pairing and keep connection details."
             )
             .font(.footnote)
             .foregroundStyle(.secondary)

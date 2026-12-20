@@ -1,104 +1,113 @@
 # Harc Mobile Privacy Policy
 
-**Effective date:** 2026-08-09
+Last updated December 19, 2026
 
-Harc is a local-first recording and knowledge-library application. Harc does
-not operate a cloud account, advertising, app-use analytics, or audio processing
-service. Harc offers an optional content-blind connection relay for reaching an
-adopted Host across networks. The Harc developer and relay provider cannot
-decrypt recordings, transcripts, summaries, or other content stored on a user's
-iPhone or adopted Host computer.
+Harc saves recordings on your iPhone first. You can record without an account,
+a Mac or an internet connection. If you pair a Mac, Harc syncs only with the
+Mac you approve (your **Host**). The optional Harc Remote service can help
+your devices connect. It keeps some connection details, but it cannot read
+your recordings or other Library content.
 
-## Information Harc handles
+## What stays on your devices
 
-Harc handles microphone audio only after the user explicitly starts a
-recording. It stores a protected durable master on the iPhone. Harc may also
-create transfer status, transcript, summary, speaker-label, tag, note, and
-library-cache data needed to provide the requested app features.
+- Harc uses the microphone when you start a recording. Recording can continue
+  when you lock your screen or switch apps. Optional transcript previews use
+  Apple speech models on your iPhone. Harc does not send audio to a cloud
+  transcription service, even when you download a model.
+- The camera scans a short-lived pairing code. Local Network access helps
+  Harc find and connect to your Mac. You can change these permissions in
+  iPhone Settings.
+- Your devices can store audio, transcripts, summaries, speaker information,
+  tags, notes and sync status. Your Mac can process recordings and share
+  Library items with paired devices you authorize. Harc’s developer has no
+  access to your Library through this process.
 
-Harc automatically transfers content only to the Harc Host computer that the
-user adopts through the local pairing flow. That Host is owned or controlled by
-the user, is authenticated cryptographically, and is not operated by or
-accessible to the Harc developer or a third-party processing provider.
+Harc uses iOS Data Protection and excludes recording, transfer and cache
+files from device backups. It keeps the original
+audio on your iPhone while your Mac is offline and checks a signed receipt
+from your Mac before allowing you to remove that copy. After verification,
+use **Remove** in the iPhone Library to remove local playback audio. Notes
+and the Mac copy remain. Manage the Mac copy in Harc on your Mac. Deleting
+the iPhone app can erase recordings that have not transferred.
 
-## Optional Harc Remote relay
+## What Harc Remote can see
 
-Direct local-network connections are preferred. If the user enables Harc
-Remote, Cloudflare Durable Objects forward bounded ciphertext frames between
-the client and adopted Host. The inner Harc connection retains pinned TLS and
-application-layer authentication; the relay does not receive TLS keys or
-plaintext content. Cloudflare necessarily processes minimum connection metadata
-such as IP addresses, timing, route identifiers, and byte counts while servicing
-the connection. Harc's target production configuration disables persistent
-Cloudflare Workers Logs and Traces and exports no request telemetry. A distinct
-staging release exercise may temporarily sample coarse operational fields for
-named testers to verify reliability and redaction; it is not the production
-service used by the App Store build. Harc never uses connection metadata for
-advertising or tracking.
+Harc Remote is off by default on the Mac. When enabled, the Mac connects
+to Cloudflare and can register a route even if you pair over local Wi-Fi.
+Your iPhone tries a direct connection first. If that fails and it has a
+route, it can automatically try Cloudflare’s relay for pairing or sync.
 
-## Permissions
+Your Library content is encrypted end to end between your devices. Neither
+Cloudflare nor Harc’s developer gets the keys to read it. The relay forwards
+encrypted data without saving recordings.
 
-- **Microphone:** records audio only after the user taps the recording control.
-- **Camera:** scans a short-lived pairing code displayed by the user's Host.
-- **Local Network:** discovers and connects to the adopted Host.
-- **Background audio:** permits an explicitly started recording to continue
-  through ordinary lock and background transitions.
+Cloudflare processes IP addresses, connection times and the amount of data
+sent. Harc’s relay software uses route IDs to limit connection attempts and
+does not put IP addresses in its route or session records. Cloudflare may
+keep separate network and security records under its
+[privacy policy](https://www.cloudflare.com/privacypolicy/).
 
-Harc does not request contacts, photo-library, precise-location, advertising,
-or tracking permission. It does not include advertising or third-party
-analytics SDKs.
+To connect the right devices, check access and prevent abuse, Harc stores
+these details on Cloudflare. Harc’s developer can access these records.
 
-## Storage, transfer, and retention
+- **Routes.** The Mac has a random ID for remote connections. Pairing uses
+  a one-time invitation. With Harc Remote on, the Mac creates a new random
+  route ID for each pairing you approve. The relay can link repeat requests
+  to the same approval and group routes under the same Mac.
+- **Access checks.** The relay receives access codes and stores one-way
+  checks of them (hashes). It records each route’s type, expiry, use status,
+  remaining connection allowance and when it was last updated. A
+  separate Host credential hash lets the Mac reconnect.
+- **Sessions.** The relay keeps session IDs, the Mac’s route ID, access code
+  hashes for both sides, which side has connected, and start and expiry
+  times. It checks when data last moved to close idle connections.
 
-Recordings remain local when the Host or network is unavailable. The iPhone
-retains its last durable audio copy until it has persistently verified a signed
-receipt proving that the Host committed the canonical audio. The user's Host is
-the canonical library owner and controls the retention of committed content.
+Harc does not use this information for advertising or tracking across apps
+or websites.
 
-Cloudflare processes minimum connection metadata in real time when Harc Remote
-is enabled. The production Worker is configured not to retain per-request
-Workers Logs or Traces. Aggregate service counts used for capacity planning do
-not contain recording content, device capabilities, or Harc secrets.
+## How long connection details last
 
-Harc protects mobile files with iOS Data Protection and excludes capture,
-transfer, and cache artifacts from device backup. Removing the app removes its
-local app container; it does not delete a recording already committed to the
-user's Host.
+A pairing invitation works once for up to two minutes. An approved device
+route can start new sessions for **366 days** from approval unless revoked
+earlier. Records can remain after access expires. When that Mac authorizes
+another route, the relay clears expired routes for that Mac. There is no
+fixed deletion date for an expired route or the separate Host credential hash.
 
-## User-directed export
+Each session has a 24-hour time limit and a two-minute idle timeout. The
+relay tries to clear session data on disconnect or timeout. If that fails,
+the relay may keep an expired entry on its list of active sessions until a
+later session request for that Mac. Cloudflare also supports
+[restoring database history for the past 30 days](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/).
+Removed records may still be recoverable during that window.
 
-Automatic synchronization targets only the adopted Host. It may travel through
-the optional content-blind relay, but the relay is not a storage or processing
-destination. A user may explicitly export one selected local recording through
-the iOS share sheet. Before bytes are handed to the selected destination, Harc
-explains that the destination is outside the adopted-Host trust boundary. The
-destination's privacy practices then apply.
+## How to stop remote access
 
-## App Privacy disclosure
+On your Mac, open **Harc → Settings → Devices & Sync**.
 
-The App Store Connect answer is a release gate, not a permanent architectural
-claim. Before submitting a relay-capable build, the Account Holder must verify
-the exact Cloudflare configuration and retention behavior, including IP address
-and operational metadata, then answer App Privacy for that exact build. A
-relay-disabled build may use the prior **No, we do not collect data from this
-app** answer only after confirming that no developer or third-party partner can
-access transmitted data beyond servicing requests in real time.
+- **Revoke one iPhone.** In **Manage Devices…**, choose **Revoke…** for
+  the iPhone and confirm **Revoke Device**. This ends its permission to use
+  your Mac, including over the local network. The Mac then tries to remove
+  the relay route. Do this while Harc Remote is connected. If removal fails,
+  use **Retry Remote Revocation** after reconnecting. The Mac needs the
+  saved route to remove it. Removing a route blocks new sessions through
+  it and does not itself close an existing tunnel or erase other records.
+- **Turn off Harc Remote for this Mac.** Under **Harc Remote**, turn off
+  **Reach my Host from other networks** and restart Harc. This leaves local
+  pairing in place. A paired phone with a saved route may still contact
+  Cloudflare when it cannot reach the Mac directly.
 
-The production relay was deployed on 2026-08-09 with persistent Workers logs
-and traces disabled. The Account Holder must still verify the exact deployed
-configuration when answering App Privacy for an iOS submission. If the
-production operator enables per-request retention, the privacy manifest, this
-policy, and the App Store Connect answer must all change before that
-configuration serves an App Store build.
+On iPhone, open **Setup & Sync → Advanced** and tap **Forget** next to
+your Mac’s name. This removes the pairing on this phone only. The Mac
+continues to trust the iPhone until you revoke its access there.
+None of these controls deletes recordings or guarantees deletion of all
+connection records.
 
-This review must be repeated whenever a build changes relay logging or
-retention, developer-accessible servers, accounts, analytics, advertising,
-telemetry, crash collection, or third-party processing.
+## Sharing and support
 
-## Questions
+**Export** lets you send a recording outside Harc using the iOS share sheet.
+Harc warns you before sharing. If you export or paste copied text into
+another app, that destination’s privacy practices apply.
 
-Privacy questions may be submitted through the public
-[Harc support tracker](https://github.com/jkrack/Harc/issues). This policy's
-current public URL is the canonical document in the public Harc repository and
-must match the URL packaged in the app and entered in App Store Connect.
-Optional TestFlight distribution does not replace this requirement.
+For privacy questions or requests about your data, email
+[support@cloudarchitech.com](mailto:support@cloudarchitech.com).
+Please leave out recordings, transcripts, pairing codes and access credentials.
