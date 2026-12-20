@@ -24,8 +24,9 @@ Prepared artifacts:
   profile UUID. If retaining an exported IPA, also record that file's SHA-256.
 - Keep `TARGETED_DEVICE_FAMILY = 1`; iPad remains outside this release.
 - Complete the physical codec gate and freeze the selected lossless codec.
-- Complete C1-C7, T1-T7, T2b-T2e, P1, and H1 for the declared launch hardware
-  scope, with the repetitions required by the implementation specification.
+- Complete C1, C3-C7, T1-T7, T2b-T2e, P1 and H1. C1, T1 and T2 each require
+  three consecutive passes on the recorded iPhone. C2 is optional endurance
+  evidence under [the implementation specification](../specs/2026-08-02-host-client-mobile-implementation-spec.md).
 - Verify microphone consent, the persistent recording banner and Stop control,
   lock/background continuation, accurate post-stop state, VoiceOver, and the
   largest supported Dynamic Type sizes.
@@ -47,12 +48,11 @@ Prepared artifacts:
 
 App Review requires no account or developer LAN access:
 
-1. Launch Harc and select **Library**.
-2. Tap **Open Offline Review Sample**. If a Library is already populated, use
-   the document-and-magnifying-glass toolbar button.
-3. Play the generated eight-second synthetic audio.
-4. Review the fixed status, summary, transcript, and metadata sections.
-5. Open **Privacy & Data** from the sample or the hand icon on the Host tab.
+1. Open **Record** and tap the **Settings** gear at the top right.
+2. Under **This iPhone**, tap **Try a sample**.
+3. Tap **Play synthetic sample** to hear an eight-second tone.
+4. Review the fixed status, summary, transcript and metadata.
+5. Open **Privacy & Data** near the top of the sample.
 
 The sample contains no user data, requests no permission, makes no network
 request, and never enters the Library cache or transfer outbox. It demonstrates
@@ -89,7 +89,12 @@ npm run privacy:deployed:check
 npm run privacy:account-logpush:check
 ```
 
-The check passed again on 2026-08-23 at 17:33 UTC against Worker version
+The December 19 check was incomplete. Cloudflare omitted the streaming Tail
+Worker field and denied the account job list. See the [current privacy
+assessment](../app-store/harcmobile-app-privacy-assessment.md) before relying
+on historical checks.
+
+The deployment check passed on 2026-08-23 at 17:33 UTC against Worker version
 `6aee297a-49ea-4f92-8dab-3bdad4037976` at 100%, with Logpush disabled, no Tail
 Workers, observability disabled, and live health OK. This check does not prove
 that records from the superseded sampled configuration have expired; retain
@@ -137,19 +142,9 @@ runbook is not legal advice.
 
 ## App Review notes
 
-Harc has no cloud account or reviewer-accessible content-processing server. The
-automatic content destination is a user's approved Host computer. Harc Remote,
-when enabled, is a content-blind connection relay. Reviewers are not expected to
-reach the developer's LAN; use **Library > Open Offline Review Sample** for a
-permission-free offline demonstration. Its audio is generated on device and its
-text is fixed bundled content.
-
-To test microphone capture, use **Record > Start Recording** and grant microphone
-permission. Harc uses the `audio` background mode only for a recording the user
-explicitly starts. Returning to the foreground shows a persistent red Recording
-banner, elapsed time, and Stop control. Camera access is requested only for Host
-QR scanning. Local Network access is requested only for adopted-Host discovery
-and connection.
+Use the [submission review notes](../app-store/harcmobile-metadata.md#app-review-information).
+Verify both the sample and the recording instructions on the candidate before
+copying the notes into the existing App Store Connect draft.
 
 ## Archive, upload, and submission
 
@@ -230,26 +225,28 @@ when the direct-upload workflow does not retain an exported app. Neither
 preflight replaces the physical, secondary-Mac, relay staging/deployment, or
 App Store Connect gates in the evidence matrix.
 
-1. Create the App Store Connect app record and complete the exact name, immutable
-   SKU, primary language, bundle ID, user access, content rights, DSA status,
+1. Use the existing **Harc: Private Memory** iOS record (Apple ID `6805325772`,
+   bundle ID `com.harc.HarcMobile`, SKU `harc-ios-001`). Verify the draft version
+   matches the archive. Confirm user access, content rights, DSA status,
    seller identity, description, keywords, category, age rating, pricing,
    availability, screenshots, support URL, and privacy-policy URL.
 2. Archive the exact clean commit and validate the archive's packaged identity.
-3. Export or upload for App Store distribution. If retaining a local IPA,
-   validate its distribution signing and record the IPA SHA-256; otherwise
-   retain the archive preflight output and exact Xcode upload/processing result.
-4. For the private internal TestFlight train, run Conductor's **Publish Private
-   TestFlight** Action. It authenticates Xcode and the App Store Connect API with
-   the dedicated team key, waits for a `VALID` internal-only build, assigns the
-   approved private group, and verifies the relationship. Public App Store
-   submission remains a separate Account Holder decision.
+3. Use Xcode Organizer’s **App Store Connect** distribution option for the
+   public candidate. The private TestFlight workflow sets
+   `testFlightInternalTestingOnly` and its builds [cannot be attached to an
+   App Store version](https://developer.apple.com/forums/thread/823257).
+4. Retain the archive preflight output and Xcode upload result. If retaining
+   a local IPA, validate distribution signing and record its SHA-256.
+   Check Apple reports a valid, App Store-eligible build before selection.
 5. Inspect every processing warning and the thinned device variants.
 6. Select the exact build in the App Store version record.
 7. Reconcile App Privacy, export compliance, review contact, and review notes
    against that build.
-8. Add the version to an App Review submission and submit it.
-9. Use manual release for the first version so approval and publication are
-   separate, observable decisions.
+8. Confirm release timing with the Account Holder **before submission**.
+   The December 19 draft was updated to manual release. Verify that the
+   selected version still has this setting.
+9. Once qualification and owner approval are complete, add the version to App
+   Review and submit it. A manual release requires a separate publication step.
 
 Before creating the final archive, confirm the Release settings still resolve
 to the intended distributable app:
@@ -273,13 +270,13 @@ embedded source identity differs from the checkout being qualified.
 
 ## Values requiring account-owner input
 
-- Public privacy-policy URL: prepared; recheck after the release commit is public
-- Public support URL with actual monitored contact information: **required**
-- Review contact name, phone, and email: **required**
-- Exact app-name availability, immutable SKU, user access, content rights, DSA
+- Recheck the existing privacy-policy URL against the final archive
+- Verify the monitored contact on the existing public support page
+- Verify the existing App Review contact name, phone and email
+- User access, content rights, DSA
   status, seller identity, category, age rating, pricing, and regions:
   **required**
-- Screenshots and promotional text: **required**
+- Supply current screenshots and verify the existing promotional text
 - Exact uploaded version/build, archived executable SHA-256, signature CDHash,
   profile UUID, and processed-build result: **required**
 - Exact-build App Privacy and export-compliance answers: **required**

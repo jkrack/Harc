@@ -1,12 +1,12 @@
 # HarcMobile App Store metadata
 
-**Prepared:** 2026-11-17
+**Prepared:** 2026-12-19
 **Primary localization:** English (U.S.)
 **Bundle ID:** `com.harc.HarcMobile`
 
-This is the canonical copy deck for the first iPhone submission. Account-holder
-decisions are called out explicitly; do not replace them with assumptions when
-creating the App Store Connect record.
+Use the [existing iPhone record](https://appstoreconnect.apple.com/apps/6805325772/distribution/ios/version/inflight)
+for the first submission. The English (US) copy, review notes and privacy URL below were verified
+in the unpublished draft on December 19. Recheck them against the final build.
 
 ## App record values
 
@@ -14,9 +14,9 @@ creating the App Store Connect record.
 | --- | --- |
 | Platform | iOS |
 | Primary language | English (U.S.) |
-| Name | `Harc`; exact-name availability must be confirmed when the record is created |
+| Name | `Harc: Private Memory` |
 | Bundle ID | `com.harc.HarcMobile` |
-| SKU | Recommended immutable internal value: `harc-ios-001`; Account Holder must confirm before creation |
+| SKU | `harc-ios-001` (registered) |
 | User access | Account Holder decision based on the App Store Connect team |
 | Made for Kids | No |
 | Content rights | Harc supplies no third-party content catalog; Account Holder must answer Apple's exact current question |
@@ -25,61 +25,39 @@ creating the App Store Connect record.
 | Regulated medical device | No; Harc is a meeting recorder, not a medical device |
 | Tax category, price, regions | Account Holder decision |
 
-The SKU cannot be changed after the record is created. A public App Store search
-found an existing app titled **Harc - Patasxan**, so neither this deck nor a web
-search proves that the exact localized name **Harc** can be reserved. App Store
-Connect is authoritative.
-
 ## Product page copy
 
 **Name**
-Harc
+Harc: Private Memory
 
 **Subtitle**
-Private meeting memory
+Meeting recorder & notes
 
 **Promotional text**
-Record meetings on iPhone, keep a protected local copy, and sync securely to the
-Harc Host you control—without accounts, ads, or cloud speech processing.
+Record offline, take notes and play back meetings on your iPhone. Pair with Harc on your Mac for speaker names, summaries and a searchable meeting library.
 
 **Description**
 
-Harc is a private, local-first meeting recorder and knowledge library for iPhone
-and Mac.
+Record a conversation, add notes and listen back on your iPhone, even when
+you’re offline. No account or Mac is needed to record. Harc saves your audio
+on your iPhone first.
 
-Record on your iPhone even when your network or Harc Host is unavailable. Harc
-keeps a protected local master until the Mac you adopt confirms that it has
-durably committed the recording. When the Host is reachable, encrypted audio
-syncs directly over your local network or through the optional content-blind
-Harc Remote relay.
+On supported iPhones, Harc can create a transcript on the device after you
+save a recording. Availability depends on your device and language. If you
+need a speech model, you can download it separately. Local transcription works without
+sending your audio to a cloud speech service.
 
-On a compatible iPhone and supported language, Harc can create an on-device
-transcript preview after saving a recording. Apple speech models must be
-installed; a separate download action is offered when a model is missing.
-Routine transcription stays on the iPhone and does not upload your audio.
-Availability varies by device and language. Recording remains available when
-local transcription is unavailable.
+Pair with Harc on an Apple silicon Mac to get meeting summaries, action items,
+speaker names and a searchable library. Open a recording to review your notes
+alongside the summary, or switch to the transcript.
 
-Your Harc Host transcribes, summarizes, and organizes recordings locally on
-Apple silicon. Host transcripts take precedence over local previews. Harc has
-no cloud account, advertising, app-use analytics, or cloud speech-processing
-service.
+When your Mac is unavailable, Harc keeps a protected copy on your iPhone and
+retries the transfer when it can reconnect. Your iPhone waits for confirmation
+that your Mac has saved the recording before treating the transfer as complete.
 
-Features include:
-
-- explicit, user-started iPhone recording with a persistent recording indicator;
-- durable offline capture and safe retry after Host or network interruption;
-- a searchable, host-backed meeting library with transcript and summary detail;
-- cryptographic Host pairing and authenticated transfer receipts;
-- local playback and explicit, disclosed export through the system share sheet;
-- an offline review sample containing no user data; and
-- optional Harc Remote reachability without exposing recording content to the
-  relay.
-
-Harc for Mac is required for summaries, speaker names, and the canonical
-host-backed library. Compatible iPhones can provide local transcript previews
-without a reachable Host. Recording and the bundled offline review sample do
-not require an account.
+Harc connects directly over your local network or through the optional Harc
+Remote relay. The relay cannot read your recordings or transcripts. You can
+also choose to share a recording through the iPhone share sheet.
 
 **Keywords**
 meeting,recorder,transcription,voice,notes,audio,private,offline,summary,speech
@@ -101,8 +79,8 @@ Store Connect in the same release.
 
 ## Recommended classification
 
-- Primary category: **Productivity**
-- Secondary category: **Utilities**
+- Primary category: **Productivity** (verified in the draft)
+- Optional secondary category suggestion: **Utilities** (unset)
 - Copyright: **2026 CloudArchitech LLC**
 
 The Account Holder must confirm the categories, complete Apple's current age
@@ -116,36 +94,34 @@ name before submission.
 
 **Review notes**
 
-Harc is a companion to a user-controlled Harc Host on Mac. App Review does not
-need an account, our LAN, or a Host to inspect the app.
+No sign-in, Mac or network connection is needed to test recording, playback
+or the bundled sample. Pairing with Harc on a Mac enables synced Library
+access, summaries and speaker names.
 
-1. Launch Harc and select Library.
-2. Tap Open Offline Review Sample. If the Library already contains items, use
-   the document-and-magnifying-glass toolbar button.
-3. Play the generated eight-second synthetic audio and inspect its fixed
-   status, summary, transcript, and metadata.
-4. Open Privacy & Data from the sample or from the hand icon on the Host tab.
+1. On Record, tap the Settings gear at the top right.
+2. Under This iPhone, tap Try a sample.
+3. Tap Play synthetic sample to hear an eight-second tone. Scroll down to
+   inspect the fixed summary, transcript and metadata.
+4. Open Privacy & Data near the top of the sample.
 
 The sample contains no user data, requests no permission, makes no network
-request, and never enters the transfer outbox.
+request and stays separate from the Library.
 
-To test capture, select Record, tap Start Recording, and grant microphone
-permission. Harc uses the audio background mode only for a recording the user
-explicitly starts. Returning to the foreground shows a persistent red Recording
-banner, elapsed time, and Stop control. Camera access is only for scanning a
-short-lived Host pairing code. Local Network access is only for discovering and
-connecting to the Host the user approves.
+To test capture, return to Record and tap the control above “Tap to record”.
+Grant microphone permission. You can lock the phone or switch apps during
+recording. Return to Record and tap the control above “Stop and save”.
+Harc uses background audio for user-initiated recording. Camera access is
+for scanning a Mac pairing code. Local Network access is for discovering and
+connecting to the Mac you approve.
 
-Harc Remote is an optional, content-blind relay. Inner pinned TLS and
-application authentication remain end to end between the iPhone and adopted
-Host; the relay cannot decrypt recordings or library content.
+Harc Remote is an optional relay. The connection is encrypted end to end
+between iPhone and Mac. The relay cannot decrypt recordings or Library content.
 
 ## Account-holder decisions still required
 
-- Review contact name, monitored email, and phone number
-- App record creation: exact name availability, immutable SKU, user access,
-  content-rights answer, DSA status, and seller identity
-- Final category selection, age rating, price, regions, and release mode
+- Verify the existing review contact details and team access
+- Confirm content rights, DSA status and seller identity
+- Confirm age rating, price, regions and the manual release setting
 - Exact-build App Privacy answers after verifying relay logging and retention
 - Exact-build export-compliance answers
 - Final version/build selection and copyright confirmation
