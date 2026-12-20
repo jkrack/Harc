@@ -13,6 +13,7 @@ struct RecordingNotesWorkspaceTests {
         var section = RecordingDetailSection.notes
         var showsSummary = true
         var saves: [String] = []
+        let promptDraft = RecordingNotesDraft()
         let notes = """
         ### Q2 Launch Sync
 
@@ -39,6 +40,7 @@ struct RecordingNotesWorkspaceTests {
                         recording: recording, activeSummarizerID: "fixture",
                         onOpenModels: {}, onClearSummary: { _ in }
                     ) : nil,
+                    promptDraft: fixture.promptDraft,
                     onSave: { fixture.saves.append($0 ?? "") }
                 )
                 .disabled(!active)
@@ -116,6 +118,9 @@ struct RecordingNotesWorkspaceTests {
         editor.apply(.bold)
         let expected = fixture.notes.replacingOccurrences(of: "Thursday", with: "**Thursday**")
         #expect(text.string == expected)
+        #expect(fixture.saves.isEmpty)
+        #expect(fixture.promptDraft.pending?.text == expected)
+        #expect(fixture.promptDraft.pending?.recordingID == 1)
         let selection = text.selectedRange()
         window.setContentSize(NSSize(width: 800, height: 520))
         try #require(try await settle { viewport.frame.height == wideHeight })
@@ -131,12 +136,14 @@ struct RecordingNotesWorkspaceTests {
         fixture.section = .transcript
         try #require(try await settle { !text.isEditable && fixture.saves.last == expected })
         #expect(!text.isSelectable)
+        #expect(fixture.promptDraft.pending == nil)
         fixture.section = .notes
         try #require(try await settle { text.isEditable && text.isSelectable })
         #expect(findEditor(host) === text)
         #expect(text.undoManager === history)
         history.undo()
         #expect(text.string == fixture.notes)
+        #expect(fixture.promptDraft.pending?.text == fixture.notes)
         // Undo must reach the save path even when the observed value
         // hasn't caught up with the previous save yet.
         fixture.section = .transcript

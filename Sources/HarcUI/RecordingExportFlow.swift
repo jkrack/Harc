@@ -71,6 +71,22 @@ struct RecordingExportSelection: Identifiable, Sendable {
     let recording: Recording
     let transcript: String
 
+    func clipboardText(asPrompt: Bool, includeSummary: Bool, notesDraft: Editor?) -> String? {
+        let hasTranscript = !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard asPrompt else { return hasTranscript ? transcript : nil }
+        // An empty draft explicitly clears saved notes, even during autosave.
+        let notes: String?
+        if let notesDraft, notesDraft.recordingID == recording.id {
+            notes = notesDraft.text
+        } else {
+            notes = recording.notesMarkdown
+        }
+        guard hasTranscript || notes?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        else { return nil }
+        return ExportService.promptString(for: recording, includeSummary: includeSummary,
+                                          visibleTranscript: transcript, notesMarkdown: notes)
+    }
+
     static func resolve(_ requested: Recording, store: RecordingStore, editor: Editor?) async -> Self? {
         guard let id = requested.id, let current = try? await store.fetch(id: id),
               !Task.isCancelled, current.deletedAt == nil, current.canonicalID == requested.canonicalID,

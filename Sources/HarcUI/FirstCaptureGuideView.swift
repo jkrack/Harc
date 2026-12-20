@@ -53,7 +53,7 @@ struct FirstCaptureGuideView: View {
                         .font(.harcBody)
                     choice(
                         "Record a meeting", symbol: "waveform",
-                        detail: "Start, speak a few sentences, then choose Stop in the sidebar. Open the saved recording in the Library to play it back. Use Copy for Prompt once the transcript is ready.",
+                        detail: "Start, speak a few sentences, then choose Stop in the sidebar. Open the saved recording in the Library to play it back. Copy for Prompt includes your notes and any available transcript.",
                         action: "Start Recording", id: "recording", enabled: blocker == nil
                     ) { choose(.recording) }
                     if let blocker {

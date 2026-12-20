@@ -9,6 +9,7 @@ final class RecordingNotesEditor: NSObject, NSTextViewDelegate {
     private(set) var disabledFormats: Set<RecordingNoteFormat> = []
     private(set) var tasks: Set<String> = []
 
+    @ObservationIgnored private var revealed = IndexSet()
     @ObservationIgnored private weak var view: RecordingNotesTextView?
     @ObservationIgnored private var onChange: ((String) -> Void)?
     @ObservationIgnored private var pendingEdit: (range: NSRange, length: Int)?
@@ -28,6 +29,7 @@ final class RecordingNotesEditor: NSObject, NSTextViewDelegate {
         self.view = view
         self.onChange = onChange
         view.delegate = self
+        view.layoutManager?.delegate = self
         refresh(view)
     }
 
@@ -115,6 +117,7 @@ final class RecordingNotesEditor: NSObject, NSTextViewDelegate {
 
     private func updateFormats(_ view: NSTextView) {
         guard !view.hasMarkedText() else { return }
+        updatePreview(view, focused: view.window?.firstResponder === view)
         let text = view.string
         let selection = view.selectedRange()
         activeFormats = RecordingNotesMarkdown.active(in: text, selection: selection)
@@ -138,9 +141,104 @@ final class RecordingNotesEditor: NSObject, NSTextViewDelegate {
     }
 }
 
+extension NSAttributedString.Key {
+    /// Zero hides the marker. Other values substitute one BMP character.
+    static let notesPreview = NSAttributedString.Key("HarcNotesPreview")
+}
+
+/// Change glyphs only. Native editing, selection, copy, IME and undo all keep
+/// the same UTF-16 positions in the original Markdown string.
+extension RecordingNotesEditor: @MainActor NSLayoutManagerDelegate {
+    fileprivate func updatePreview(_ view: NSTextView, focused: Bool) {
+        guard !view.hasMarkedText(), let layout = view.layoutManager else { return }
+        let text = view.string as NSString
+        let selection = view.selectedRange()
+        var next = IndexSet()
+        if focused, NSMaxRange(selection) <= text.length {
+            let lines = text.lineRange(for: selection)
+            func touches(_ range: NSRange) -> Bool {
+                NSLocationInRange(selection.location, range) || NSIntersectionRange(selection, range).length > 0
+            }
+            for regex in [RecordingNotesMarkdown.emphasisRegex, RecordingNotesMarkdown.linkRegex] {
+                for match in regex.matches(in: view.string, range: lines) where touches(match.range) {
+                    next.insert(integersIn: match.range.location..<NSMaxRange(match.range))
+                }
+            }
+            for match in RecordingNotesMarkdown.lineRegex.matches(in: view.string, range: lines) {
+                let prefix = match.range(at: 2)
+                guard prefix.location != NSNotFound else { continue }
+                // Heading syntax belongs to the whole line. Keep task boxes
+                // clickable while typing in the body of a list item.
+                if text.substring(with: prefix).hasPrefix("#") || touches(prefix) {
+                    next.insert(integersIn: prefix.location..<NSMaxRange(prefix))
+                }
+            }
+        }
+        let changed = revealed.symmetricDifference(next)
+        revealed = next
+        // TextKit caches underline positions across the line. Invalidate each
+        // affected line once, even when selecting an entire formatted note.
+        var end = 0
+        for range in changed.rangeView {
+            let start = max(end, range.lowerBound)
+            let limit = min(text.length, range.upperBound)
+            guard start < limit else { continue }
+            let line = text.lineRange(for: NSRange(location: start, length: limit - start))
+            end = NSMaxRange(line)
+            layout.invalidateGlyphs(forCharacterRange: line, changeInLength: 0, actualCharacterRange: nil)
+            layout.invalidateLayout(forCharacterRange: line, actualCharacterRange: nil)
+            layout.invalidateDisplay(forCharacterRange: line)
+        }
+    }
+
+    func layoutManager(
+        _ layoutManager: NSLayoutManager, shouldGenerateGlyphs glyphs: UnsafePointer<CGGlyph>,
+        properties props: UnsafePointer<NSLayoutManager.GlyphProperty>, characterIndexes indexes: UnsafePointer<Int>,
+        font: NSFont, forGlyphRange range: NSRange
+    ) -> Int {
+        guard let storage = layoutManager.textStorage, range.length > 0 else { return 0 }
+        var run = NSRange()
+        var marker = storage.attribute(.notesPreview, at: indexes[0], effectiveRange: &run) as? Int
+        if marker == nil, NSLocationInRange(indexes[range.length - 1], run) { return 0 }
+        var output = Array(UnsafeBufferPointer(start: glyphs, count: range.length))
+        var properties = Array(UnsafeBufferPointer(start: props, count: range.length))
+        var changed = false
+        for i in output.indices {
+            let offset = indexes[i]
+            if !NSLocationInRange(offset, run) {
+                marker = storage.attribute(.notesPreview, at: offset, effectiveRange: &run) as? Int
+            }
+            guard let marker, !revealed.contains(offset) else { continue }
+            if marker == 0 {
+                properties[i].insert(.null)
+            } else {
+                var character = UniChar(marker)
+                guard CTFontGetGlyphsForCharacters(font, &character, &output[i], 1) else { continue }
+            }
+            changed = true
+        }
+        guard changed else { return 0 }
+        layoutManager.setGlyphs(output, properties: properties, characterIndexes: indexes,
+                                font: font, forGlyphRange: range)
+        return range.length
+    }
+}
+
 /// Keep formatting commands on the first responder. Hidden retained editors
 /// and unrelated text fields must never receive these commands.
 final class RecordingNotesTextView: NSTextView {
+    override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        (delegate as? RecordingNotesEditor)?.updatePreview(self, focused: true)
+        return true
+    }
+
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        (delegate as? RecordingNotesEditor)?.updatePreview(self, focused: false)
+        return true
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if window?.firstResponder === self, isEditable, !hasMarkedText(),
            event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,

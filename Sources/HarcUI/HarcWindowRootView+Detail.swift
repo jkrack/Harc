@@ -321,6 +321,7 @@ extension HarcWindowRootView {
                         isActive: recordingDetailSection == .notes,
                         summary: recordingDetailSection == .notes && showsRecordingSummary
                             ? recordingSummaryCard(recording: recording) : nil,
+                        promptDraft: notesDraft,
                         onSave: { [store] text in
                             try await store.updateNotes(id: recID, markdown: text)
                         }
