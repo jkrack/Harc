@@ -233,6 +233,17 @@ struct ExportServiceTests {
         #expect(contents.contains("hello prompt"))
     }
 
+    @Test("Notes are included only for an explicit prompt copy")
+    func explicitNotes() {
+        let rec = Recording(wavPath: "/synthetic/a.wav", startedAt: .now,
+                            transcriptText: "Transcript", notesMarkdown: "Private notes")
+        let ordinary = ExportService.promptString(for: rec)
+        #expect(!ordinary.contains("Private notes"))
+        #expect(ExportService.promptString(for: rec, notesMarkdown: "  \n") == ordinary)
+        let explicit = ExportService.promptString(for: rec, notesMarkdown: rec.notesMarkdown)
+        #expect(explicit.contains("## Notes\nPrivate notes\n\n## Transcript\nTranscript"))
+    }
+
     @Test("promptString with includeSummary=true and summary present inserts summary + action items + ## Transcript before body")
     func promptStringSummaryPresent() {
         let date = Date(timeIntervalSince1970: 1_714_000_000)

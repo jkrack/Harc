@@ -138,6 +138,7 @@ public struct HarcWindowRootView: View {
     @State var librarySearchFocusToken = 0
     @State var recordingDetailSection: RecordingDetailSection = .notes
     @State var showsRecordingSummary = true
+    @State var notesDraft = RecordingNotesDraft()
     /// The one playback transport for the pane — the transcript's
     /// ⌘-click-to-seek and word highlight drive the same clock the waveform
     /// shows, instead of the second player the editor window used to own.
@@ -568,7 +569,7 @@ public struct HarcWindowRootView: View {
                 .disabled(currentRecording == nil)
                 .opacity(currentRecording == nil ? 0.45 : 1)
                 .keyboardShortcut("c", modifiers: [.command, .shift])
-                .help("Copy the prompt-formatted transcript for pasting into an LLM")
+                .help("Copy notes and transcript for pasting into an LLM")
 
                 Menu {
                     Button("Copy Transcript Only") {
@@ -1792,6 +1793,7 @@ public struct HarcWindowRootView: View {
         let request = UUID()
         copyRequest = request
         let visible = visibleTranscript(for: recording)
+        let notes = asPrompt ? notesDraft.pending : nil
         let clipboardRevision = NSPasteboard.general.changeCount
         let includeSummary = prefs.includeSummaryInPrompt
         Task {
@@ -1801,15 +1803,15 @@ public struct HarcWindowRootView: View {
             }
             guard copyRequest == request else { return }
             let current = snapshot.recording
-            guard !snapshot.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                showNotice("No transcript to copy for \(current.displayTitle).")
-                return
-            }
             let text = await Task.detached(priority: .userInitiated) {
-                asPrompt ? ExportService.promptString(for: current, includeSummary: includeSummary,
-                    visibleTranscript: snapshot.transcript) : snapshot.transcript
+                snapshot.clipboardText(asPrompt: asPrompt, includeSummary: includeSummary, notesDraft: notes)
             }.value
             guard copyRequest == request else { return }
+            guard let text else {
+                let missing = asPrompt ? "notes or transcript" : "transcript"
+                showNotice("No \(missing) to copy for \(current.displayTitle).")
+                return
+            }
             let board = NSPasteboard.general
             guard board.changeCount == clipboardRevision else {
                 showNotice("The clipboard changed. Copy again to replace it.")
