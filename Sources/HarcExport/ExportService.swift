@@ -137,25 +137,27 @@ public enum ExportService {
         guard includeSummary, let summary = PromptSummaryBlock.make(from: recording) else {
             return body
         }
-        return compose(header: "", summaryBlock: renderSummaryBlock(summary), body: body)
+        return compose(header: "", context: renderSummaryBlock(summary), body: body)
     }
 
-    /// Render the prompt-formatted blob. When `includeSummary` is true AND the
-    /// recording has a complete summary (all four required columns populated),
-    /// prepends `## Summary` + `## Action Items` above a `## Transcript` heading
-    /// and the body. Falls back to today's byte-identical output when summary
-    /// is absent or excluded. Pure.
+    /// Only explicit Copy for Prompt supplies personal notes. File exports,
+    /// the post-stop tray and automatic paste retain their existing payload.
     public static func promptString(
         for recording: Recording,
         includeSummary: Bool = true,
-        visibleTranscript: String? = nil
+        visibleTranscript: String? = nil,
+        notesMarkdown: String? = nil
     ) -> String {
         let input = ExportInputBuilder.documentInput(from: recording, visibleTranscript: visibleTranscript)
         let summary = includeSummary ? PromptSummaryBlock.make(from: recording) : nil
         let header = PromptFrontMatter.render(input, summary: summary)
         let body = MarkdownExporter.render(input)
-        let summaryBlock = summary.map(Self.renderSummaryBlock) ?? ""
-        return Self.compose(header: header, summaryBlock: summaryBlock, body: body)
+        var sections: [String] = []
+        if let summary { sections.append(renderSummaryBlock(summary)) }
+        if let notesMarkdown, !notesMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            sections.append("## Notes\n" + notesMarkdown)
+        }
+        return compose(header: header, context: sections.joined(separator: "\n\n"), body: body)
     }
 
     private static func renderSummaryBlock(_ s: PromptSummaryBlock) -> String {
@@ -169,18 +171,18 @@ public enum ExportService {
     }
 
     /// Joins the three composed pieces. Inserts `## Transcript\n` between the
-    /// summary block and the body only when both are present — today's
-    /// summary-less prompt output stays byte-identical (no new headings).
-    private static func compose(header: String, summaryBlock: String, body: String) -> String {
-        switch (body.isEmpty, summaryBlock.isEmpty) {
+    /// context and the body only when both are present — today's
+    /// transcript-only prompt output stays byte-identical (no new headings).
+    private static func compose(header: String, context: String, body: String) -> String {
+        switch (body.isEmpty, context.isEmpty) {
         case (true, true):
             return header.isEmpty ? "" : header + "\n"
         case (true, false):
-            return [header, summaryBlock].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            return [header, context].filter { !$0.isEmpty }.joined(separator: "\n\n")
         case (false, true):
             return [header, body].filter { !$0.isEmpty }.joined(separator: "\n\n")
         case (false, false):
-            return [header, summaryBlock, "## Transcript\n" + body]
+            return [header, context, "## Transcript\n" + body]
                 .filter { !$0.isEmpty }
                 .joined(separator: "\n\n")
         }

@@ -33,11 +33,9 @@ committed with release evidence.
 
 ## Reviewer-accessible path
 
-Use the [App Store reviewer steps](app-store-release-readiness.md#reviewer-accessible-path).
-On **Record**, open the **Settings** gear. In **Setup & Sync** under **This
-iPhone**, choose **Try a sample**. Tap **Play synthetic sample** and inspect
-the fixed status, summary, transcript and metadata. Scroll back to **Privacy & Data**
-within the sample. This requires no account, Mac or network connection.
+Follow the [App Store reviewer steps](app-store-release-readiness.md#reviewer-accessible-path)
+from **Record → Settings → Try a sample**. The sample works without an
+account, Mac or network connection.
 
 The sample contains no user data, does not request a permission, makes no
 network request, and never enters the Library cache or transfer outbox. It is a

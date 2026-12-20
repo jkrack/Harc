@@ -21,7 +21,10 @@ REQUIRED = ('Name', 'Description', 'Keywords', 'Review notes')
 
 
 def deck(fields):
-    return '\n\n'.join('**' + key + '**\n' + value for key, value in fields.items()) + '\n' + URLS
+    values = (fields.get(key, '').strip() for key in FIELDS)
+    digest = hashlib.sha256(b''.join(value.encode() + b'\0' for value in values)).hexdigest()
+    return ('\n\n'.join('**' + key + '**\n' + value for key, value in fields.items())
+            + '\n' + URLS + f'Approved copy SHA-256: `{digest}`\n')
 
 
 class MetadataSectionsTests(unittest.TestCase):
@@ -59,13 +62,27 @@ class MetadataSectionsTests(unittest.TestCase):
     def test_current_copy(self):
         result = self.run_gate(CURRENT)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('Public reference only', result.stdout)
-        self.assertRegex(CURRENT, r'Approved copy SHA-256: `[0-9a-f]{64}`')
-        self.assertNotEqual(self.run_gate(CURRENT, CURRENT).returncode, 0)
+        self.assertIn('matches approved copy', result.stdout)
+        self.assertIn('description 1122/4000', result.stdout)
+        self.assertIn('1149/4000 bytes', result.stdout)
+        self.assertEqual(self.run_gate(CURRENT, CURRENT).returncode, 0)
+
+    def test_checked_in_fields_cannot_drift_or_drop_the_digest(self):
+        for field in FIELDS:
+            with self.subTest(field=field):
+                marker = '**' + field + '**\n'
+                self.assert_invalid(CURRENT.replace(marker, marker + 'Changed '), 'differs from approved copy')
+        self.assert_invalid(CURRENT.replace('Approved copy SHA-256:', 'Removed:'), 'differs from approved copy')
+
+    def test_soft_wraps_preserve_paragraphs_and_numbered_steps(self):
+        fields = dict(FIELDS, **{'Review notes': 'Open sample.\n\n1. Play audio.\n2. Open privacy.'})
+        wrapped = deck(fields).replace('Play audio.', 'Play\n   audio.')
+        self.assert_valid(wrapped)
+        for changed in (wrapped.replace('\n2.', ' 2.'), wrapped.replace('\n\n1.', '\n1.')):
+            self.assert_invalid(changed, 'differs from approved copy')
 
     def test_private_copy_requires_all_six_approved_values_without_printing_them(self):
-        digest = hashlib.sha256(b''.join(v.encode() + b'\0' for v in FIELDS.values())).hexdigest()
-        reference = deck(FIELDS) + f'Approved copy SHA-256: `{digest}`\n'
+        reference = deck(FIELDS)
         result = self.run_gate(reference, deck(FIELDS))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('matches approved copy', result.stdout)
@@ -154,7 +171,8 @@ class MetadataSectionsTests(unittest.TestCase):
                                         '1-4000 bytes' if field == 'Review notes' else 'product-page limit')
 
     def test_markdown_heading_ends_body_without_consuming_later_prose(self):
-        self.assert_valid(deck(dict(FIELDS, Description='Short intro\n\n### Other section\n' + 'x' * 4001)))
+        copy = deck(dict(FIELDS, Description='Short intro'))
+        self.assert_valid(copy.replace('Short intro', 'Short intro\n\n### Other section\n' + 'x' * 4001))
 
     def test_future_update_field_still_bounds_keywords(self):
         copy = deck(FIELDS).replace('**Review notes**',

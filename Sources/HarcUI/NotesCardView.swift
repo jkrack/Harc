@@ -1,6 +1,13 @@
 import SwiftUI
 import HarcPresenceUI
 
+/// A window-local snapshot for Copy for Prompt. Keystrokes do not need to
+/// invalidate the whole Library while the recording's autosave is pending.
+@MainActor
+final class RecordingNotesDraft {
+    var pending: RecordingExportSelection.Editor?
+}
+
 /// Editable free-form notes card, shared by the recording and session
 /// detail panes. Autosaves on pause (~1.5s after the last keystroke) and
 /// flushes on disappear, mirroring the transcript editor's contract: what's
@@ -20,6 +27,7 @@ struct NotesCardView: View {
     var expandsEditor = false
     var isActive = true
     var summary: SummaryCardView? = nil
+    var promptDraft: RecordingNotesDraft? = nil
     let onSave: (String?) async throws -> Void
 
     @State private var draft = ""
@@ -178,7 +186,10 @@ struct NotesCardView: View {
     private var noteText: some View {
         Group {
             if expandsEditor {
-                TranscriptDetailEditor(notes: $draft, editor: editor)
+                TranscriptDetailEditor(notes: Binding(get: { draft }, set: { value in
+                    draft = value
+                    promptDraft?.pending = .init(recordingID: itemID, text: value)
+                }), editor: editor)
             } else {
                 TextEditor(text: $draft)
                     .focused($focused)
@@ -234,6 +245,9 @@ struct NotesCardView: View {
         guard dirty else { return }
         do {
             try await onSave(text.isEmpty ? nil : text)
+            if promptDraft?.pending?.recordingID == itemID, promptDraft?.pending?.text == text {
+                promptDraft?.pending = nil
+            }
             dirty = (draft != text)
             lastLoaded = text.isEmpty ? nil : text
             saveError = nil

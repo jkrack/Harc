@@ -12,6 +12,96 @@ struct RecordingNotesEditorTests {
         return view
     }
 
+    @Test("Live preview hides delimiters until the insertion point enters that span")
+    func livePreview() throws {
+        _ = NSApplication.shared
+        let text = "# Launch\n## Next\n### Details\n📌 **Bold** and *later* [plan](https://example.org)\n#tag"
+        let source = text as NSString
+        let view = makeView(text)
+        let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        defer { window.close() }
+        let editor = RecordingNotesEditor()
+        var changes = 0
+        editor.attach(to: view) { _ in changes += 1 }
+        let layout = try #require(view.layoutManager)
+        let storage = try #require(view.textStorage)
+        func hidden(_ marker: String) -> Bool {
+            let index = source.range(of: marker).location
+            let glyph = layout.glyphIndexForCharacter(at: index)
+            return layout.propertyForGlyph(at: glyph).contains(.null)
+        }
+        func size(_ word: String) throws -> CGFloat {
+            let font = storage.attribute(.font, at: source.range(of: word).location, effectiveRange: nil)
+            return try #require(font as? NSFont).pointSize
+        }
+        #expect(try size("Launch") > size("Next"))
+        #expect(try size("Next") > size("Details"))
+        #expect(try size("Details") > size("#tag"))
+        #expect(!hidden("#tag"))
+        #expect(window.makeFirstResponder(view))
+        view.setSelectedRange(NSRange(location: source.range(of: "Bold").location + 1, length: 0))
+        #expect(hidden("# Launch"))
+        #expect(!hidden("**Bold"))
+        #expect(hidden("*later"))
+        #expect(hidden("https"))
+        view.setSelectedRange(source.range(of: "plan"))
+        #expect(hidden("**Bold"))
+        #expect(!hidden("https"))
+        view.setSelectedRange(NSRange(location: 3, length: 0))
+        #expect(!hidden("# Launch"))
+        #expect(hidden("https"))
+        #expect(window.makeFirstResponder(nil))
+        #expect(hidden("# Launch"))
+        #expect(view.string == text)
+        #expect(changes == 0)
+        #expect(view.undoManager?.canUndo == false)
+    }
+
+    @Test("Typing and deleting Markdown updates the preview without changing source offsets")
+    func typingPreview() throws {
+        _ = NSApplication.shared
+        let view = makeView("")
+        let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        defer { window.close() }
+        let editor = RecordingNotesEditor()
+        var draft = ""
+        editor.attach(to: view) { draft = $0 }
+        #expect(window.makeFirstResponder(view))
+        let layout = try #require(view.layoutManager)
+        func hidden(_ index: Int) -> Bool {
+            layout.propertyForGlyph(at: layout.glyphIndexForCharacter(at: index)).contains(.null)
+        }
+        let phrase = "**First**"
+        for character in phrase {
+            view.insertText(String(character), replacementRange: view.selectedRange())
+        }
+        #expect(draft == phrase)
+        #expect(hidden(0))
+        view.deleteBackward(nil)
+        #expect(draft == "**First*")
+        #expect(!hidden(0))
+        view.insertText("*\n- [ ] Next", replacementRange: view.selectedRange())
+        #expect(hidden(0))
+        let marker = (draft as NSString).range(of: "[ ]").location
+        #expect(hidden(marker - 2))
+        #expect(!hidden(marker))
+        #expect(hidden(marker + 2))
+        let box = layout.glyph(at: layout.glyphIndexForCharacter(at: marker))
+        #expect(editor.toggleTask(at: marker))
+        #expect(draft == "**First**\n- [x] Next")
+        #expect(layout.glyph(at: layout.glyphIndexForCharacter(at: marker)) != box)
+        view.setSelectedRange(NSRange(location: 0, length: draft.utf16.count))
+        #expect(!hidden(0))
+        #expect(!hidden(marker - 2))
+        view.insertText("New", replacementRange: view.selectedRange())
+        #expect(draft == "New")
+        #expect(!hidden(0))
+    }
+
     @Test("Formatting updates the same draft on edit, undo and redo")
     func formattingUndo() throws {
         let original = "📌 Launch\nShip by Friday.\n\n[Agenda](https://example.org)"

@@ -5,12 +5,6 @@ TestFlight distribution is optional and is not a release gate. Missing physical
 evidence, privacy answers, export-compliance answers, or App Store Connect
 metadata still block submission.
 
-**December 19 hold.** The [current register](../evidence/harcmobile-current-candidate-readiness.md)
-records manual release, no selected build and zero submissions. None of the
-11 internal-only builds through 0.14.30 (87) qualifies for the App Store.
-The steps below require separate authorization for distribution, submission
-and publication.
-
 Prepared artifacts:
 
 - [metadata verification and App Review instructions](../app-store/harcmobile-metadata.md)
@@ -56,7 +50,9 @@ Prepared artifacts:
 
 ## Reviewer-accessible path
 
-App Review requires no account or developer LAN access:
+Follow the [approved App Review notes](../app-store/harcmobile-metadata.md#app-review-information)
+on the final build without an account or developer LAN access. Keep private
+contact information in App Store Connect.
 
 1. Open **Record** and tap the **Settings** gear at the top right.
 2. In **Setup & Sync**, under **This iPhone**, tap **Try a sample**.
@@ -156,12 +152,6 @@ signed application objects. The Account Holder must verify the App Store Connect
 export-compliance answers against the exact archive and applicable rules. This
 runbook is not legal advice.
 
-## App Review notes
-
-Use the [review workflow](../app-store/harcmobile-metadata.md#app-review-information).
-Verify the existing notes against the sample and recording controls on the
-public candidate. Keep private review contact details in App Store Connect.
-
 ## Archive, upload, and submission
 
 From the root of the clean Git checkout for the intended source commit,
@@ -195,21 +185,15 @@ Recheck the published support and policy URLs over HTTPS before submission.
 ./scripts/preflight-harcmobile-app-store.sh --check-public-urls
 ```
 
-The default check covers only the public reference. Before submission, compare
-the private English (US) deck to the [approved copy digest](../app-store/harcmobile-metadata.md#approved-copy-verification).
-Keep the local file outside Git. Use one bold marker per field (`**Name**`,
-`**Subtitle**`, `**Promotional text**`, `**Description**`, `**Keywords**`,
-`**Review notes**`). Put the plain text immediately below each marker. Preserve
-paragraphs and numbered steps without Markdown line wrapping. Include the
-same URLs section as the reference. Exclude contacts and credentials.
-Reconcile any mismatch with the owner before changing the digest.
+Preflight verifies the [checked-in English (US) copy](../app-store/harcmobile-metadata.md#approved-copy-verification)
+against the approved digest. To check a separate copy in the same Markdown
+format, add `--submission-metadata "$DECK"`. Keep contact details out of both.
+Verify any differences with the owner before updating the digest.
 
 Set `SCREENSHOTS_DIR` to the folder containing the five source images.
-Run the private check together with the five screenshot checks.
 
 ```bash
 ./scripts/preflight-harcmobile-app-store.sh \
-  --submission-metadata .context/harcmobile-metadata.md \
   --screenshots-dir "$SCREENSHOTS_DIR"
 ```
 
@@ -251,7 +235,8 @@ when the direct-upload workflow does not retain an exported app. Neither
 preflight replaces the physical, secondary-Mac, relay staging/deployment, or
 App Store Connect gates in the evidence matrix.
 
-1. Use the existing iOS record for `com.harc.HarcMobile`. Verify the draft version
+1. Use the existing **Harc: Private Memory** iOS record (Apple ID `6805325772`,
+   bundle ID `com.harc.HarcMobile`, SKU `harc-ios-001`). Verify the draft version
    matches the archive. Confirm user access, content rights, DSA status,
    seller identity, description, keywords, category, age rating, pricing,
    availability, screenshots, support URL, and privacy-policy URL.

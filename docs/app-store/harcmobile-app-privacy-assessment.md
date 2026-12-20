@@ -34,7 +34,8 @@ nor the final binary’s behavior. Verify both before deciding what to disclose.
 ### December 19 operational evidence
 
 The source privacy check passed and the production health endpoint returned
-OK. Wrangler reported the same single version as August at 100% of traffic. The settings API reported Logpush off,
+OK. Wrangler reported the same single version as August at 100% of traffic.
+The settings API reported Logpush off,
 no ordinary Tail Workers and null observability. The active version listed
 two Durable Object bindings and one rate limiter.
 

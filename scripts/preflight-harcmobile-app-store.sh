@@ -199,24 +199,9 @@ PUBLIC_PRIVACY_URL="https://github.com/jkrack/Harc/blob/main/docs/privacy/harc-m
 
 # A value ends at the next known metadata field or Markdown heading.
 # Bullets and emphasis are body text and must remain in the length checks.
-metadata_block() {
-  local marker="$1"
-  awk -v marker="$marker" '
-    { line = $0; sub(/[[:space:]]+$/, "", line) }
-    line == marker { found = 1; next }
-    found && (line ~ /^\*\*(Name|Subtitle|Promotional text|Description|Keywords|Review notes)\*\*$/ ||
-              line == "**What\047s New (future updates; not entered for the first version)**" ||
-              line ~ /^ ? ? ?##?#?#?#?#?[ \t]/) { exit }
-    found { print }
-  ' "$METADATA"
-}
-
-metadata_single_line() {
-  metadata_block "$1" | awk 'NF { print; exit }'
-}
-
 validate_metadata_sections() {
-  /usr/bin/python3 - "$METADATA" <<'PY_METADATA'
+  /usr/bin/python3 - "$METADATA" "$REFERENCE" <<'PY_METADATA'
+import hashlib
 import re
 import sys
 from pathlib import Path
@@ -258,14 +243,39 @@ for field in sorted(fields):
             errors.append(f"blank metadata section: {field}")
         if field in single_line and len(nonblank) > 1:
             errors.append(f"metadata section must be a single line: {field}")
+# Compare both the checked-in deck and any separate submission copy with
+# the approved digest in the repository. Never trust a supplied deck's hash.
+if not errors:
+    expected = re.findall(r"^Approved copy SHA-256: `([0-9a-f]{64})`$",
+                          Path(sys.argv[2]).read_text(), re.M)
+    digest = hashlib.sha256()
+    # Digest order matches the approved deck. Only keywords and review notes
+    # use UTF-8 byte limits. Measure the same plain text that is hashed.
+    limits = {"Name": 30, "Subtitle": 30, "Promotional text": 170,
+              "Description": 4000, "Keywords": 100, "Review notes": 4000}
+    counts = []
+    for field, limit in limits.items():
+        value = "\n".join(sections[field][0]).strip() if sections[field] else ""
+        # Unwrap Markdown prose while preserving paragraphs and numbered steps.
+        value = re.sub(r"(?<!\n)\n(?!\n|\d+\.)[ \t]*", " ", value)
+        encoded = value.encode("utf-8")
+        digest.update(encoded + b"\0")
+        byte_limit = field in {"Keywords", "Review notes"}
+        size = len(encoded) if byte_limit else len(value)
+        count = f"{field.lower()} {size}/{limit}" + (" bytes" if byte_limit else "")
+        counts.append(count)
+        if field == "Review notes" and not 1 <= size <= limit:
+            errors.append(f"App Review notes must contain 1-4000 bytes (found {size})")
+        elif size > limit:
+            errors.append(f"metadata exceeds a product-page limit ({count})")
+    if expected != [digest.hexdigest()]:
+        errors.append("metadata differs from approved copy")
+    if not errors:
+        print(", ".join(counts))
 for error in errors:
     print(error)
 sys.exit(bool(errors))
 PY_METADATA
-}
-
-character_count() {
-  LC_ALL=en_US.UTF-8 wc -m | tr -d ' '
 }
 
 echo "==> HarcMobile repository preflight"
@@ -457,48 +467,11 @@ check_metadata() {
     fail "App Store metadata deck is missing"
     return
   fi
-  if SECTION_ERRORS="$(validate_metadata_sections)"; then
-    pass "metadata section structure and required values"
+  local result
+  if result="$(validate_metadata_sections)"; then
+    pass "$2 metadata matches approved copy ($result)"
   else
-    fail "metadata section structure: $SECTION_ERRORS"
-  fi
-  NAME="$(metadata_single_line '**Name**')"
-  SUBTITLE="$(metadata_single_line '**Subtitle**')"
-  PROMOTIONAL_TEXT="$(metadata_block '**Promotional text**' | awk 'NF { if (text) text = text " "; text = text $0 } END { print text }')"
-  DESCRIPTION="$(metadata_block '**Description**')"
-  KEYWORDS="$(metadata_single_line '**Keywords**')"
-  REVIEW_NOTES="$(metadata_block '**Review notes**')"
-
-  if [[ "$2" == submission ]]; then
-    EXPECTED_COPY="$(sed -n 's/^Approved copy SHA-256: `\([a-f0-9]\{64\}\)`$/\1/p' "$REFERENCE")"
-    ACTUAL_COPY="$(
-      printf '%s\0' "$NAME" "$SUBTITLE" "$PROMOTIONAL_TEXT" "$DESCRIPTION" "$KEYWORDS" "$REVIEW_NOTES" |
-        shasum -a 256 | awk '{print $1}'
-    )"
-    if [[ "$EXPECTED_COPY" =~ ^[a-f0-9]{64}$ && "$ACTUAL_COPY" == "$EXPECTED_COPY" ]]; then
-      pass "submission metadata matches approved copy"
-    else
-      fail "submission metadata differs from approved copy"
-    fi
-  fi
-  NAME_COUNT="$(printf '%s' "$NAME" | character_count)"
-  SUBTITLE_COUNT="$(printf '%s' "$SUBTITLE" | character_count)"
-  PROMOTIONAL_COUNT="$(printf '%s' "$PROMOTIONAL_TEXT" | character_count)"
-  DESCRIPTION_COUNT="$(printf '%s' "$DESCRIPTION" | character_count)"
-  KEYWORD_BYTES="$(printf '%s' "$KEYWORDS" | wc -c | tr -d ' ')"
-  REVIEW_NOTES_BYTES="$(printf '%s' "$REVIEW_NOTES" | wc -c | tr -d ' ')"
-
-  if [[ "$NAME_COUNT" -le 30 && "$SUBTITLE_COUNT" -le 30 && \
-        "$PROMOTIONAL_COUNT" -le 170 && "$DESCRIPTION_COUNT" -le 4000 && \
-        "$KEYWORD_BYTES" -le 100 ]]; then
-    pass "metadata limits (name $NAME_COUNT/30, subtitle $SUBTITLE_COUNT/30, promotional $PROMOTIONAL_COUNT/170, description $DESCRIPTION_COUNT/4000, keywords $KEYWORD_BYTES/100 bytes)"
-  else
-    fail "metadata exceeds a product-page limit (name $NAME_COUNT/30, subtitle $SUBTITLE_COUNT/30, promotional $PROMOTIONAL_COUNT/170, description $DESCRIPTION_COUNT/4000, keywords $KEYWORD_BYTES/100 bytes)"
-  fi
-  if [[ "$REVIEW_NOTES_BYTES" -le 4000 && "$REVIEW_NOTES_BYTES" -gt 0 ]]; then
-    pass "App Review notes limit ($REVIEW_NOTES_BYTES/4000 bytes)"
-  else
-    fail "App Review notes must contain 1-4000 bytes (found $REVIEW_NOTES_BYTES)"
+    fail "$2 metadata validation: $result"
   fi
 
   SUPPORT_LINE="$(awk '/^- Support URL:/ { sub(/[[:space:]]+$/, ""); print }' "$METADATA")"
@@ -524,11 +497,9 @@ check_metadata() {
   fi
 }
 
-check_metadata "$REFERENCE" reference
+check_metadata "$REFERENCE" repository
 if [[ -n "$SUBMISSION_METADATA" ]]; then
   check_metadata "$SUBMISSION_METADATA" submission
-else
-  evidence "Public reference only. Check private copy separately with --submission-metadata."
 fi
 
 if [[ -n "$SCREENSHOTS_DIR" ]]; then

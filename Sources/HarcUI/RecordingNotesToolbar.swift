@@ -60,6 +60,7 @@ private extension RecordingNoteFormat {
         case .bold: "Bold (⌘B)"
         case .italic: "Italic (⌘I)"
         case .link: "Insert link (⌘K)"
+        case .heading: "Heading (type # followed by a space)"
         default: title
         }
     }

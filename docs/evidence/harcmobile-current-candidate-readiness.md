@@ -7,22 +7,29 @@
 
 ## First public iPhone submission
 
-The December 19, 2026 App Store Connect audit found iOS **0.14.11** in
-**Prepare for Submission** with manual release, no selected build and zero
-submissions. All 11 uploads through 0.14.30 (87) were internal-only. A new
-App Store distribution build and matching version are required. No submission
-or publication is authorized. Recheck manual release before submission and
-obtain separate approval before publication.
+App Store Connect draft updated and verified on December 19, 2026. Recheck the
+[app record](https://appstoreconnect.apple.com/apps/6805325772) before submission.
 
-| Area | December 19 evidence | Still required |
+| Item | Observed | Next step |
 | --- | --- | --- |
-| Listing | Productivity, English (US) copy matched the privately held deck ([verification](../app-store/harcmobile-metadata.md#approved-copy-verification)), review fields populated, support and packaged privacy URLs present | Verify the fields and run the offline sample and capture instructions on the public candidate. |
-| Screenshots | All five [iPhone images](../app-store/harcmobile-screenshot-plan.md) processed and matched. Release simulator source `9f627fc7` differs from the private archive source above. | Recheck against the public build. Local playback with demo notes provides no evidence of Host transfer. |
-| Account | Age rating and content rights blank. Price and availability unverified. | Complete declarations and verify agreements, seller status, pricing, territories and export compliance. |
-| Privacy | [Submission hold](../app-store/harcmobile-app-privacy-assessment.md). Relay routing state persists across requests independently of logging. | Resolve retention, classification, linkability and outstanding deployment checks with the Account Holder for the exact build. |
+| Version | Harc: Private Memory, iOS 0.14.11, Prepare for Submission, no selected build, zero submissions | Match the draft to the chosen public version and upload a new App Store distribution build. All 11 uploads through 0.14.30 (87) were internal-only. |
+| Release timing | Changed from automatic after approval to manual. | Verify manual release before submitting. Approval and publication are separate decisions. |
+| Listing | Productivity. English (US) subtitle, promotional text, description and keywords match the [copy deck](../app-store/harcmobile-metadata.md). Support URL is present. | Five [iPhone screenshots](../app-store/harcmobile-screenshot-plan.md) uploaded to the draft. Recheck against the public build. |
+| App Review | Contact fields populated. Updated notes now direct reviewers to Record → Settings → Try a sample. | Verify contact details and run the reviewer path on the candidate. |
+| Privacy and rights | Added the packaged privacy URL. Public support and policy URLs returned HTTP 200. Content rights and age rating blank. Price and availability unverified. | Complete the questionnaires and verify the [privacy assessment](../app-store/harcmobile-app-privacy-assessment.md) against the final build and relay deployment. |
 
+On December 19, App Store Connect reported all five English (US) screenshots
+complete. Order, file sizes, checksums and 1290 × 2796 dimensions were verified.
+The screens show Record, active recording, the bundled review sample, local
+playback with demo notes and Privacy & Data. They came from the 0.14.30 (87)
+Release simulator build at `9f627fc7` on iOS 26.2. The local playback screen
+does not establish paired Host behavior. The draft still has no selected build.
+
+Confirm pricing, regions, seller declarations and export compliance separately.
 Follow the [release checklist](../operations/app-store-release-readiness.md)
-and the physical gates below before submitting.
+for the physical device, network, accessibility, upgrade and archive checks.
+No build was uploaded, selected or submitted during the draft update.
+Submission and publication require separate approvals.
 
 ## Private TestFlight history
 
@@ -425,7 +432,7 @@ logs, result bundles, hardware/OS identity, and artifact digests together.
 | C/T/P/H capture and transfer matrix | UNRUN for this candidate | Perform the specified repetitions, durable-prefix/receipt/recovery checks, and actual phone-to-Mac-to-Library round trip. |
 | Physical UI/accessibility/protection/upgrade | UNRUN for this candidate; earlier Omega results remain historical | Execute first launch, migrations, UI/playback/export, VoiceOver/largest text, lock/reboot, interruption, storage and upgrade acceptance on an eligible physical phone. Earlier physical app passes and UI runner startup failures do not qualify build 87. |
 | Physical two-network/direct-route/revocation | UNRUN for this candidate | Verify authenticated direct/relay lifecycle and visible revocation on actual devices/networks. |
-| Deployed privacy and prior-record expiry | Partial read-back on December 19 | Verify persistent relay state and deletion separately from streaming Tail Workers, account Logpush and historical log expiry. |
+| Deployed privacy and prior-record expiry | Partial read-back on December 19 | Verify relay route retention and deletion separately from streaming Tail Workers, account Logpush and historical log expiry. See the [App Privacy hold](../app-store/harcmobile-app-privacy-assessment.md). |
 | Exact-build App Privacy and export answers | OPEN, Account Holder | Complete the existing privacy assessment and App Store Connect declarations for the exact candidate; a required-reason manifest pass is insufficient. |
 | Signed archive and distribution export | Passed for private TestFlight | Xcode uploaded the verified archive with the same version and build. Apple confirmed INTERNAL_ONLY. |
 | Exact-build screenshots/reviewer path | Five draft screenshots processed, public build checks open | Recheck the five screenshots and offline reviewer path on the final public candidate. |
