@@ -23,10 +23,10 @@ your recordings or other Library content.
   access to your Library through this process.
 
 Harc uses iOS Data Protection and excludes recording, transfer and cache
-files from device backups. It keeps the original
-audio on your iPhone while your Mac is offline and checks a signed receipt
-from your Mac before allowing you to remove that copy. After verification,
-use **Remove** in the iPhone Library to remove local playback audio. Notes
+files from device backups. It keeps the original audio on your iPhone while
+your Mac is offline and checks a signed receipt from your Mac before
+allowing you to remove that copy. After verification, use **Remove** in
+the iPhone Library to remove local playback audio. Notes
 and the Mac copy remain. Manage the Mac copy in Harc on your Mac. Deleting
 the iPhone app can erase recordings that have not transferred.
 
@@ -67,18 +67,28 @@ or websites.
 
 ## How long connection details last
 
-A pairing invitation works once for up to two minutes. An approved device
-route can start new sessions for **366 days** from approval unless revoked
-earlier. Records can remain after access expires. When that Mac authorizes
-another route, the relay clears expired routes for that Mac. There is no
-fixed deletion date for an expired route or the separate Host credential hash.
+**Access.** A relay invitation expires after two minutes or as soon as it
+is used, whichever comes first. Each device approval authorizes a reusable
+route for **366 days** unless revoked sooner. The separate Host credential
+hash has no expiry. It lets the Mac reconnect even after a device route
+expires.
 
-Each session has a 24-hour time limit and a two-minute idle timeout. The
-relay tries to clear session data on disconnect or timeout. If that fails,
-the relay may keep an expired entry on its list of active sessions until a
-later session request for that Mac. Cloudflare also supports
-[restoring database history for the past 30 days](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/).
-Removed records may still be recoverable during that window.
+**Sessions.** A session has a 24-hour time limit and a two-minute idle
+timeout. The relay normally releases the session’s reservation when the
+connection closes. If it misses that signal, the reservation lasts up to
+24 hours from the start of the session. The relay’s scheduled cleanup of
+individual session data can be delayed or retried.
+
+**Cleanup.** Records can remain after access expires. A later route
+authorization for the same Mac clears expired routes. A later session
+request can clear expired reservations. These route and reservation records
+have no guaranteed deletion date. If the Mac never uses the relay again,
+records without a cleanup schedule can remain indefinitely.
+
+**Recovery.** Even after removal, records may still be recoverable.
+Cloudflare’s [database recovery feature](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/)
+can restore up to 30 days of history. This window does not limit how long
+the relay keeps a record before removing it.
 
 ## How to stop remote access
 

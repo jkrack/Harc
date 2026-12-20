@@ -169,7 +169,7 @@ enum HarcMobilePrivacyCopy {
     Harc syncs only with your paired Mac. If you export a recording through the iOS share sheet or paste text into another app, that destination’s privacy practices apply.
     """
     static let relayData = """
-    Cloudflare sees IP addresses, timing and traffic size. To check access and prevent abuse, the relay stores route IDs, hashed access codes, session times and connection limits. Harc’s developer can see these records and link requests with the same random ID. Your Mac authorizes a route for up to 366 days. Records can remain after it expires. Harc doesn’t use these details for advertising or tracking.
+    Cloudflare sees IP addresses, timing and traffic size. To check access and prevent abuse, the relay stores route IDs, hashed access codes, session times and connection limits. Harc’s developer can see these records and link requests with the same random ID. Your Mac authorizes each paired device’s route for up to 366 days. Records can remain after expiry, sometimes indefinitely. Harc doesn’t use these details for advertising or tracking.
     """
     static let remoteControls = """
     On your Mac, open Harc Settings → Devices & Sync. Use Manage Devices to revoke access. Forgetting the Mac on iPhone only removes the local pairing. To disable Harc Remote, turn off “Reach my Host from other networks” and restart Harc. A paired iPhone can still try a saved route. Relay records may remain.

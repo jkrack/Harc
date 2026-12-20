@@ -80,7 +80,8 @@ final class HarcMobileReviewSampleTests: XCTestCase {
         XCTAssertTrue(disclosure.contains("session times"))
         XCTAssertTrue(disclosure.contains("link requests"))
         XCTAssertTrue(disclosure.contains("366 days"))
-        XCTAssertTrue(disclosure.contains("can remain after"))
+        XCTAssertTrue(disclosure.contains("can remain after expiry"))
+        XCTAssertTrue(disclosure.contains("indefinitely"))
         XCTAssertTrue(disclosure.contains("advertising or tracking"))
     }
 
