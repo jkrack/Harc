@@ -47,6 +47,38 @@ struct LibraryInteractionTests {
         #expect(deleted == nil)
     }
 
+    @Test("Copy for Prompt includes the matching notes draft independently of summary and transcript")
+    func copyNotes() throws {
+        let saved = "Saved notes"
+        let draft = "## Plan\n- [ ] **Review** [proposal](https://example.org)"
+        let recording = Recording(id: 1, wavPath: "/synthetic/a.wav", startedAt: .now,
+                                  summaryMarkdown: "Summary text", actionItemsMarkdown: "- Confirm",
+                                  notesMarkdown: saved, summaryModelID: "fixture", summaryGeneratedAt: .now)
+        let selection = RecordingExportSelection(recording: recording, transcript: "Edited transcript")
+        let editor = RecordingExportSelection.Editor(recordingID: 1, text: draft)
+        let prompt = try #require(selection.clipboardText(asPrompt: true, includeSummary: false, notesDraft: editor))
+        #expect(prompt.contains("## Notes\n" + draft + "\n\n## Transcript\nEdited transcript"))
+        #expect(!prompt.contains("Summary text"))
+        #expect(!prompt.contains(saved))
+        #expect(selection.clipboardText(asPrompt: false, includeSummary: true, notesDraft: editor) == "Edited transcript")
+        let other = RecordingExportSelection.Editor(recordingID: 2, text: "Other notes")
+        let withSummary = try #require(selection.clipboardText(asPrompt: true, includeSummary: true, notesDraft: other))
+        #expect(withSummary.contains("## Summary\nSummary text"))
+        #expect(withSummary.contains("## Notes\nSaved notes"))
+        #expect(!withSummary.contains("Other notes"))
+        let cleared = RecordingExportSelection.Editor(recordingID: 1, text: "")
+        let withoutNotes = try #require(selection.clipboardText(asPrompt: true, includeSummary: false, notesDraft: cleared))
+        #expect(!withoutNotes.contains("## Notes"))
+        #expect(!withoutNotes.contains(saved))
+
+        let empty = RecordingExportSelection(recording: recording, transcript: "  \n")
+        let notesOnly = try #require(empty.clipboardText(asPrompt: true, includeSummary: false, notesDraft: nil))
+        #expect(notesOnly.hasSuffix("## Notes\nSaved notes"))
+        #expect(!notesOnly.contains("## Transcript"))
+        #expect(empty.clipboardText(asPrompt: false, includeSummary: true, notesDraft: editor) == nil)
+        #expect(empty.clipboardText(asPrompt: true, includeSummary: false, notesDraft: cleared) == nil)
+    }
+
     @Test("Only the chosen eligible row is preselected, even on a busy day")
     func explicitSessionMembership() {
         let source = CombineSessionContext(day: .now, preselectedRecordingID: 1)

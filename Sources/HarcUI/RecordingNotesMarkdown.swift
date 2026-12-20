@@ -22,7 +22,7 @@ enum RecordingNotesMarkdown {
         pattern: #"(?<![!\\])\[([^\[\]\r\n]+)\]\(([^)\r\n]*)\)"#
     )
     static let lineRegex = try! NSRegularExpression(
-        pattern: #"^([ \t]*)((?:#{1,3}|-(?:[ \t]+(\[[ xX]\]))?)[ \t])?"#,
+        pattern: #"^([ \t]*)((?:#{1,6}|-(?:[ \t]+(\[[ xX]\]))?)[ \t])?"#,
         options: .anchorsMatchLines
     )
 
