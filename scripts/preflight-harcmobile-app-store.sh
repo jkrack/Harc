@@ -101,44 +101,18 @@ require_equal() {
 }
 
 # Keep source, archive, and exported-app declarations equally strict.
-# CA92.1 covers the app-local Host presentation cache and relay preference.
-# Apple reasons: https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitypereasons
 require_mobile_privacy_manifest() {
   local manifest="$1"
   local label="$2"
-  # Optional means absent, not a present value of the wrong plist type.
-  local domains_type
-  if domains_type="$(plutil -type NSPrivacyTrackingDomains "$manifest" 2>/dev/null)"; then
-    require_equal "$domains_type" "array" "$label tracking domains must be an array"
+  local result
+  # plistlib alone skips unknown XML tags.
+  if ! plutil -lint "$manifest" >/dev/null 2>&1; then
+    fail "$label is not a valid plist"
+  elif result="$(/usr/bin/python3 -B "$REPO_ROOT/scripts/validate-mobile-privacy.py" "$REPO_ROOT" "$manifest" 2>&1)"; then
+    pass "$label matches expected collection, tracking and required-reason declarations"
+  else
+    fail "$label validation failed ($result)"
   fi
-  local index
-  local category
-  local reason
-  require_equal \
-    "$(plutil -extract NSPrivacyAccessedAPITypes raw -expect array -o - "$manifest" 2>/dev/null || true)" \
-    "2" \
-    "$label contains exactly two required-reason API declarations"
-  for index in 0 1; do
-    if [[ "$index" == "0" ]]; then
-      category="NSPrivacyAccessedAPICategoryFileTimestamp"
-      reason="C617.1"
-    else
-      category="NSPrivacyAccessedAPICategoryUserDefaults"
-      reason="CA92.1"
-    fi
-    require_equal \
-      "$(plutil -extract NSPrivacyAccessedAPITypes.$index.NSPrivacyAccessedAPIType raw -expect string -o - "$manifest" 2>/dev/null || true)" \
-      "$category" \
-      "$label category $index"
-    require_equal \
-      "$(plutil -extract NSPrivacyAccessedAPITypes.$index.NSPrivacyAccessedAPITypeReasons raw -expect array -o - "$manifest" 2>/dev/null || true)" \
-      "1" \
-      "$label category $index reason count"
-    require_equal \
-      "$(plutil -extract NSPrivacyAccessedAPITypes.$index.NSPrivacyAccessedAPITypeReasons.0 raw -expect string -o - "$manifest" 2>/dev/null || true)" \
-      "$reason" \
-      "$label category $index reason"
-  done
 }
 
 require_nonempty() {
@@ -280,10 +254,11 @@ PY_METADATA
 
 echo "==> HarcMobile repository preflight"
 
-MOBILE_IDENTITY="$(/usr/bin/python3 -B "$REPO_ROOT/scripts/harc_release_identity.py" ios "$REPO_ROOT")"
-read -r EXPECTED_VERSION EXPECTED_BUILD <<< "$MOBILE_IDENTITY"
+MOBILE_IDENTITY="$(/usr/bin/python3 -B "$REPO_ROOT/scripts/harc_release_identity.py" ios "$REPO_ROOT" --with-distribution)"
+read -r EXPECTED_VERSION EXPECTED_BUILD MOBILE_DISTRIBUTION <<< "$MOBILE_IDENTITY"
 require_nonempty "$EXPECTED_VERSION" "source marketing version"
 require_nonempty "$EXPECTED_BUILD" "source project build number"
+require_nonempty "$MOBILE_DISTRIBUTION" "source mobile distribution channel"
 if /usr/bin/python3 -B "$REPO_ROOT/scripts/harc_release_identity.py" ios "$REPO_ROOT" --check-targets >/dev/null; then
   pass "Mac and mobile targets use their respective version settings"
 else
@@ -334,7 +309,6 @@ for PLIST in \
   "$REPO_ROOT/HarcMobileWidgets/Info.plist" \
   "$REPO_ROOT/HarcMobileSpikes/Info.plist" \
   "$REPO_ROOT/HarcMobileApp/Info.plist" \
-  "$REPO_ROOT/HarcMobileApp/PrivacyInfo.xcprivacy" \
   "$REPO_ROOT/HarcMobileApp/HarcMobile.entitlements"; do
   if plutil -lint "$PLIST" >/dev/null; then
     pass "$(basename "$PLIST") is structurally valid"
@@ -400,23 +374,7 @@ for USAGE_KEY in NSMicrophoneUsageDescription NSCameraUsageDescription NSLocalNe
     "$(plutil -extract "$USAGE_KEY" raw -o - "$REPO_ROOT/HarcMobileApp/Info.plist" 2>/dev/null || true)" \
     "$USAGE_KEY"
 done
-require_equal \
-  "$(plutil -extract NSPrivacyTracking raw -expect bool -o - "$REPO_ROOT/HarcMobileApp/PrivacyInfo.xcprivacy" 2>/dev/null || true)" \
-  "false" \
-  "privacy manifest tracking declaration"
-require_equal \
-  "$(plutil -extract NSPrivacyCollectedDataTypes raw -expect array -o - "$REPO_ROOT/HarcMobileApp/PrivacyInfo.xcprivacy" 2>/dev/null || true)" \
-  "0" \
-  "privacy manifest collected-data list is empty"
-SOURCE_TRACKING_DOMAIN_COUNT="$(plutil -extract NSPrivacyTrackingDomains raw -o - "$REPO_ROOT/HarcMobileApp/PrivacyInfo.xcprivacy" 2>/dev/null || true)"
-if [[ -z "$SOURCE_TRACKING_DOMAIN_COUNT" || "$SOURCE_TRACKING_DOMAIN_COUNT" == "0" ]]; then
-  pass "privacy manifest tracking-domain list is absent or empty"
-else
-  fail "privacy manifest tracking-domain list must be absent or empty"
-fi
-require_mobile_privacy_manifest \
-  "$REPO_ROOT/HarcMobileApp/PrivacyInfo.xcprivacy" \
-  "privacy manifest"
+require_mobile_privacy_manifest "$REPO_ROOT/HarcMobileApp/PrivacyInfo.xcprivacy" "privacy manifest"
 require_equal \
   "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.default-data-protection' "$REPO_ROOT/HarcMobileApp/HarcMobile.entitlements" 2>/dev/null || true)" \
   "NSFileProtectionComplete" \
@@ -682,23 +640,7 @@ if [[ -n "$ARCHIVE" ]]; then
 
       if [[ -f "$APP/PrivacyInfo.xcprivacy" ]]; then
         pass "privacy manifest is bundled in the archive"
-        require_equal \
-          "$(plutil -extract NSPrivacyTracking raw -expect bool -o - "$APP/PrivacyInfo.xcprivacy" 2>/dev/null || true)" \
-          "false" \
-          "archived privacy manifest tracking declaration"
-        require_equal \
-          "$(plutil -extract NSPrivacyCollectedDataTypes raw -expect array -o - "$APP/PrivacyInfo.xcprivacy" 2>/dev/null || true)" \
-          "0" \
-          "archived privacy manifest collected-data list is empty"
-        ARCHIVE_TRACKING_DOMAIN_COUNT="$(plutil -extract NSPrivacyTrackingDomains raw -o - "$APP/PrivacyInfo.xcprivacy" 2>/dev/null || true)"
-        if [[ -z "$ARCHIVE_TRACKING_DOMAIN_COUNT" || "$ARCHIVE_TRACKING_DOMAIN_COUNT" == "0" ]]; then
-          pass "archived privacy manifest tracking-domain list is absent or empty"
-        else
-          fail "archived privacy manifest tracking-domain list must be absent or empty"
-        fi
-        require_mobile_privacy_manifest \
-          "$APP/PrivacyInfo.xcprivacy" \
-          "archived privacy manifest"
+        require_mobile_privacy_manifest "$APP/PrivacyInfo.xcprivacy" "archived privacy manifest"
       else
         fail "privacy manifest is missing from the archived app"
       fi
@@ -837,23 +779,7 @@ if [[ -n "$DISTRIBUTION_APP" ]]; then
 
       if [[ -f "$DISTRIBUTION_APP/PrivacyInfo.xcprivacy" ]]; then
         pass "privacy manifest is bundled in the distribution app"
-        require_equal \
-          "$(plutil -extract NSPrivacyTracking raw -expect bool -o - "$DISTRIBUTION_APP/PrivacyInfo.xcprivacy" 2>/dev/null || true)" \
-          "false" \
-          "distribution privacy manifest tracking declaration"
-        require_equal \
-          "$(plutil -extract NSPrivacyCollectedDataTypes raw -expect array -o - "$DISTRIBUTION_APP/PrivacyInfo.xcprivacy" 2>/dev/null || true)" \
-          "0" \
-          "distribution privacy manifest collected-data list is empty"
-        DISTRIBUTION_TRACKING_DOMAIN_COUNT="$(plutil -extract NSPrivacyTrackingDomains raw -o - "$DISTRIBUTION_APP/PrivacyInfo.xcprivacy" 2>/dev/null || true)"
-        if [[ -z "$DISTRIBUTION_TRACKING_DOMAIN_COUNT" || "$DISTRIBUTION_TRACKING_DOMAIN_COUNT" == "0" ]]; then
-          pass "distribution privacy manifest tracking-domain list is absent or empty"
-        else
-          fail "distribution privacy manifest tracking-domain list must be absent or empty"
-        fi
-        require_mobile_privacy_manifest \
-          "$DISTRIBUTION_APP/PrivacyInfo.xcprivacy" \
-          "distribution privacy manifest"
+        require_mobile_privacy_manifest "$DISTRIBUTION_APP/PrivacyInfo.xcprivacy" "distribution privacy manifest"
       else
         fail "privacy manifest is missing from the distribution app"
       fi
@@ -949,6 +875,12 @@ if [[ "$FAILURES" -eq 0 ]]; then
   echo "Repository-side HarcMobile inputs passed; submission readiness is not implied."
 else
   echo "Local HarcMobile App Store preflight has $FAILURES open item(s)."
+fi
+# This check also runs before and after archive creation and for standalone
+# diagnostics. The submission hold is independent of local validation results.
+if [[ "$MOBILE_DISTRIBUTION" == "store" ]]; then
+  echo "HOLD  Do not submit to the App Store. The Account Holder must review retained relay metadata for Harc Remote."
+  echo "      docs/app-store/harcmobile-app-privacy-assessment.md"
 fi
 echo "Current candidate and open qualification gates:"
 echo "  docs/evidence/harcmobile-current-candidate-readiness.md"
