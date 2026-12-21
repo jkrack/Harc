@@ -33,6 +33,9 @@ TEST_OPTIONS=("${XCODE_OPTIONS[@]}" \
   -only-testing:HarcMobileAppTests/HarcMobileCaptureExperienceTests \
   -only-testing:HarcMobileUITests/HarcMobileReleaseReadinessUITests/testRecordingGuideLivesInSetupWithoutCrowdingRecordHome \
   -only-testing:HarcMobileUITests/HarcMobileReleaseReadinessUITests/testOfflineReviewSampleAndPrivacyAreReachableWithoutHost \
+  -only-testing:HarcMobileAppTests/HarcMobileReviewSampleTests/testPrivacyExplainsEncryptedContentAndReusableRelayRoutes \
+  -only-testing:HarcMobileAppTests/HarcMobileReviewSampleTests/testPrivacyDistinguishesForgettingFromRevokingAccess \
+  -only-testing:HarcMobileAppTests/HarcMobileReviewSampleTests/testPrivacyPreservesLocalRecordingAndSharingBoundaries \
   -only-testing:HarcMobileAppTests/HarcMobileCapturePipelineTests \
   -only-testing:HarcMobileAppTests/HarcMobileSyncStatusPresentationTests \
   -only-testing:HarcMobileAppTests/HarcMobileLocalLibraryTests \
@@ -119,6 +122,9 @@ python3 scripts/check-xcode-test-results.py \
   --require-test HarcMobileAppTests/HarcMobileCaptureExperienceTests/testHomeSyncPresentationCollapsesRoutineStatesWithoutLosingReceiptMeaning \
   --require-test HarcMobileUITests/HarcMobileReleaseReadinessUITests/testRecordingGuideLivesInSetupWithoutCrowdingRecordHome \
   --require-test HarcMobileUITests/HarcMobileReleaseReadinessUITests/testOfflineReviewSampleAndPrivacyAreReachableWithoutHost \
+  --require-test HarcMobileAppTests/HarcMobileReviewSampleTests/testPrivacyExplainsEncryptedContentAndReusableRelayRoutes \
+  --require-test HarcMobileAppTests/HarcMobileReviewSampleTests/testPrivacyDistinguishesForgettingFromRevokingAccess \
+  --require-test HarcMobileAppTests/HarcMobileReviewSampleTests/testPrivacyPreservesLocalRecordingAndSharingBoundaries \
   --require-bundle HarcMobileUITests \
   --require-test HarcMobileUITests/HarcMobileReleaseReadinessUITests/testRefreshStatusProbePreservesPredicateAndRedactsLabels \
   --require-test HarcMobileUITests/HarcMobileReleaseReadinessUITests/testRecordHomeRemainsFocusedAtLargestTextAndLibraryOwnsTimeline \
