@@ -167,8 +167,11 @@ Run these steps in the candidate checkout, not an archive of the source tree.
 Preflight reads the Git commit and the generated `HarcMobileApp/Info.plist`;
 without them, it reports missing source identity and plist declarations.
 
-It checks the active current-candidate record against source version/build; the
-historical evidence file is not a current-version requirement. A matching record
+Use the mobile pair from `python3 -B scripts/harc_release_identity.py ios`
+for the candidate register, screenshot filenames and App Store comparisons.
+Follow the [platform identity rules](conductor-release-train.md#platform-identities)
+to select the distribution path. The source check verifies the active
+candidate record and version bindings for the app, widget and codec diagnostic. A matching record
 identifies preparation inputs and does not requalify historical results. Keep
 unrun physical, deployed-privacy, Account Holder, archive/export, and submission
 gates visible in that record. Source preflight success alone is not a go decision.
@@ -206,6 +209,10 @@ After creating the exact candidate archive, run it against those bytes:
 ./scripts/preflight-harcmobile-app-store.sh \
   --archive /path/to/HarcMobile.xcarchive
 ```
+
+The archive metadata and app must match the mobile version and build. Both
+archive and distribution checks also require the embedded recording widget
+to match the phone version, build, source commit and expected extension ID.
 
 The archive check verifies the bundle identity and minimum OS, packaged privacy
 URL and manifest contents, relay/export declarations, exact version/build,

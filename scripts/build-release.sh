@@ -77,11 +77,8 @@ PY
 DERIVED="$(validate_release_output "$DERIVED" build/release-derived HARC_RELEASE_DERIVED)"
 DIST="$(validate_release_output "$DIST" build/release-dist HARC_RELEASE_DIST)"
 
-VERSION="$(sed -n 's/^ *MARKETING_VERSION: "\(.*\)"/\1/p' project.yml)"
-if [[ -z "$VERSION" ]]; then
-  echo "error: could not read MARKETING_VERSION from project.yml" >&2
-  exit 1
-fi
+MAC_VERSION="$(/usr/bin/python3 -B scripts/harc_release_identity.py macos)"
+read -r VERSION BUILD <<< "$MAC_VERSION"
 
 SOURCE_SHA="$(git rev-parse HEAD)"
 SOURCE_STATUS="$(git status --porcelain=v1 --untracked-files=all)"
@@ -127,6 +124,12 @@ APP_DST="$STAGING/$APP_NAME"
 
 if [[ ! -d "$APP_SRC" ]]; then
   echo "error: build succeeded but $APP_SRC is missing" >&2
+  exit 1
+fi
+
+if [[ "$(plutil -extract CFBundleShortVersionString raw -o - "$APP_SRC/Contents/Info.plist")" != "$VERSION" ||
+      "$(plutil -extract CFBundleVersion raw -o - "$APP_SRC/Contents/Info.plist")" != "$BUILD" ]]; then
+  echo "error: built Mac app does not match $VERSION ($BUILD)" >&2
   exit 1
 fi
 

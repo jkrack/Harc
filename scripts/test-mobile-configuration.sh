@@ -115,6 +115,7 @@ python3 scripts/check-xcode-test-results.py \
   --require-test HarcMobileAppTests/HarcMobileProtectedLibraryCacheTests/lockBeforeCacheCreation \
   --require-test HarcMobileAppTests/HarcMobileAudioEnvelopeTests/testCanonicalPlaybackPreservesRPCStatusWithoutTransportCause \
   --require-bundle HarcMobileAppTests \
+  --require-test HarcMobileAppTests/HarcMobileConfigurationTests/testEmbeddedRecordingWidgetMatchesAppIdentity \
   --require-test HarcMobileAppTests/HarcMobileCaptureExperienceTests/testHomeSyncPresentationCollapsesRoutineStatesWithoutLosingReceiptMeaning \
   --require-test HarcMobileUITests/HarcMobileReleaseReadinessUITests/testRecordingGuideLivesInSetupWithoutCrowdingRecordHome \
   --require-test HarcMobileUITests/HarcMobileReleaseReadinessUITests/testOfflineReviewSampleAndPrivacyAreReachableWithoutHost \

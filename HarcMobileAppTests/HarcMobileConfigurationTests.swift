@@ -125,6 +125,17 @@ final class HarcMobileConfigurationTests: XCTestCase {
 #endif
     }
 
+    func testEmbeddedRecordingWidgetMatchesAppIdentity() throws {
+        let plugins = try XCTUnwrap(Bundle.main.builtInPlugInsURL)
+        let widget = try XCTUnwrap(Bundle(url: plugins.appendingPathComponent("HarcMobileWidgets.appex")))
+        XCTAssertEqual(widget.bundleIdentifier, "com.harc.HarcMobile.RecordingActivity")
+        for key in ["CFBundleShortVersionString", "CFBundleVersion", "HarcBuildSHA"] {
+            let value = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: key) as? String)
+            XCTAssertFalse(value.isEmpty, key)
+            XCTAssertEqual(widget.object(forInfoDictionaryKey: key) as? String, value, key)
+        }
+    }
+
     func testPublicPolicyLinkIsAPackagedHTTPSURL() throws {
         let privacyPolicy = try XCTUnwrap(
             HarcMobilePublicLinks.privacyPolicy

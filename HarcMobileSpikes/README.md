@@ -57,7 +57,9 @@ acceptance rules apply regardless of whether the button or launch argument
 started the run.
 
 When comparing two devices and both codec candidates, validate the optional
-four-report diagnostic matrix on the Mac with:
+four-report diagnostic matrix on the Mac. Use the iOS version and build from
+`python3 -B scripts/harc_release_identity.py ios` in the recorded checkout.
+The diagnostic and shipping phone app share these settings.
 
 ```bash
 swift run harcctl qualify-codec-matrix \
@@ -65,8 +67,8 @@ swift run harcctl qualify-codec-matrix \
   --current-device iPhoneN,M \
   --build-sha <40-hex-commit> \
   --team-id <10-character-team-id> \
-  --version <marketing-version> \
-  --build <build-number> \
+  --version <mobile-marketing-version> \
+  --build <mobile-build-number> \
   --oldest-alac <oldest-alac.json> \
   --oldest-flac <oldest-flac.json> \
   --current-alac <current-alac.json> \
