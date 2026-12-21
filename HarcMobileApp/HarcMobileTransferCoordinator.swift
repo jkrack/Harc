@@ -470,9 +470,9 @@ final class HarcMobileTransferCoordinator {
                     }
                 },
                 process: { master in
-                    let recordingID = master.originRecordingID.recordingUUID.uuidString
-                    Self.logger.info("Starting Host transfer retry for recording \(recordingID, privacy: .public)")
+                    Self.logger.info("Starting Host transfer retry")
 #if DEBUG
+                    let recordingID = master.originRecordingID.recordingUUID.uuidString
                     print("[Harc host-transfer] starting \(recordingID)")
 #endif
                     let outcome = try await transfer(master)
@@ -517,7 +517,7 @@ final class HarcMobileTransferCoordinator {
     private func handleTransferFailure(
         _ error: any Error, master: HarcMobileFinalizedMaster
     ) throws {
-        Self.logger.error("Host transfer failed: \(String(reflecting: error), privacy: .public)")
+        Self.logger.error("Host transfer failed")
         queuedOrigins.remove(master.originRecordingID)
         try HarcMobileTransferFailureAdapter.handle(
             error, origin: master.originRecordingID, store: store,
@@ -539,8 +539,8 @@ final class HarcMobileTransferCoordinator {
                 }
                 refreshLocalRecording(master.originRecordingID)
             },
-            persistenceFailure: {
-                Self.logger.error("Could not persist pairing-repair security stop: \(String(reflecting: $0), privacy: .public)")
+            persistenceFailure: { _ in
+                Self.logger.error("Could not persist pairing-repair security stop")
             }
         )
     }

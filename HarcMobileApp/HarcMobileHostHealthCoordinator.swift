@@ -233,9 +233,7 @@ final class HarcMobileHostHealthCoordinator {
             )
             status = .pairingRepairRequired(lastAttemptedAt: .now)
         } catch {
-            Self.logger.info(
-                "Authenticated Host health check failed: \(String(reflecting: error), privacy: .public)"
-            )
+            Self.logger.info("Authenticated Host health check failed")
             status = .unavailable(lastAttemptedAt: .now)
         }
     }
