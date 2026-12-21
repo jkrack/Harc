@@ -6,13 +6,14 @@ import {
   runDurableObjectAlarm,
   SELF,
 } from "cloudflare:test";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   HEADER_CAPABILITY,
   HEADER_DEVICE_ROUTE,
   HEADER_ROLE,
   HEADER_SESSION_ID,
+  MAX_DEVICE_CAPABILITY_LIFETIME_MS,
   SESSION_LIFETIME_MS,
   SESSION_IDLE_TIMEOUT_MS,
   type SessionInitialization,
@@ -239,6 +240,141 @@ describe("Harc Remote Worker", () => {
     socket?.close(1000, "done");
   });
 
+  it("cleans idle rendezvous grants after eviction without another authorization", async () => {
+    const routeID = randomOpaqueToken();
+    const host = await connectHost(routeID, randomOpaqueToken());
+    const stub = env.HOST_RENDEZVOUS.getByName(routeID);
+    const device = randomOpaqueToken();
+    const pairing = randomOpaqueToken();
+    const now = Date.now();
+    const alarm = () => runInDurableObject(stub, (_, state) => state.storage.getAlarm());
+
+    await authorize(host, device, "device", now + MAX_DEVICE_CAPABILITY_LIFETIME_MS);
+    expect(await alarm()).toBe(now + MAX_DEVICE_CAPABILITY_LIFETIME_MS);
+    await authorize(host, pairing, "pairing", now + 60_000);
+    await authorize(host, device, "device", now + 120_000);
+    expect(await alarm()).toBe(now + 60_000);
+
+    // Age just the pairing row, then fire the real handler without sleeping.
+    await runInDurableObject(stub, (_, state) => {
+      state.storage.sql.exec(
+        "UPDATE relay_capabilities SET expires_at = ? WHERE route_id = ?", now, pairing,
+      );
+    });
+    await evictDurableObject(stub);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await alarm()).toBe(now + 120_000);
+    expect(await runInDurableObject(stub, (_, state) =>
+      state.storage.sql.exec("SELECT route_id FROM relay_capabilities").toArray(),
+    )).toEqual([{ route_id: device }]);
+
+    // An early or repeated wake must leave the replacement untouched.
+    await authorize(host, device, "device", now + 180_000);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await alarm()).toBe(now + 180_000);
+    await runInDurableObject(stub, (_, state) => {
+      state.storage.sql.exec("UPDATE relay_capabilities SET expires_at = ?", now);
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await alarm()).toBeNull();
+    expect(await runInDurableObject(stub, (_, state) => ({
+      routes: state.storage.sql.exec("SELECT count(*) AS n FROM relay_capabilities").one().n,
+      hostBound: state.storage.kv.get("host-capability-hash") !== undefined,
+    }))).toEqual({ routes: 0, hostBound: true });
+    host.close(1000, "done");
+  });
+
+  it("expires a stale rendezvous reservation before a long-lived grant", async () => {
+    const routeID = randomOpaqueToken();
+    const host = await connectHost(routeID, randomOpaqueToken());
+    const stub = env.HOST_RENDEZVOUS.getByName(routeID);
+    const device = randomOpaqueToken();
+    const expiresAt = Date.now() + MAX_DEVICE_CAPABILITY_LIFETIME_MS;
+    const capability = await authorize(host, device, "device", expiresAt);
+    const offered = expectMessage(host);
+    const issued = await requestRelaySession(routeID, device, capability);
+    expect(issued.status).toBe(201);
+    const offer = JSON.parse(String((await offered).data));
+    await issued.text();
+    expect(await runInDurableObject(stub, (_, state) =>
+      state.storage.getAlarm(),
+    )).toBe(offer.expiresAt);
+    await runInDurableObject(stub, (_, state) => {
+      state.storage.sql.exec("UPDATE active_sessions SET expires_at = ?", Date.now());
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await runInDurableObject(stub, async (_, state) => ({
+      sessions: state.storage.sql.exec("SELECT count(*) AS n FROM active_sessions").one().n,
+      tokens: state.storage.sql.exec("SELECT rate_tokens FROM relay_capabilities").one().rate_tokens,
+      alarm: await state.storage.getAlarm(),
+    }))).toEqual({ sessions: 0, tokens: 2, alarm: expiresAt });
+    host.close(1000, "done");
+  });
+
+  it("repairs missing legacy rendezvous schedules on cold start", async () => {
+    const stub = env.HOST_RENDEZVOUS.getByName(randomOpaqueToken());
+    const deadline = Date.now() + 60_000;
+    await runInDurableObject(stub, async (_, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO active_sessions VALUES (?, ?)", randomOpaqueToken(), deadline,
+      );
+      expect(await state.storage.getAlarm()).toBeNull();
+    });
+    await evictDurableObject(stub);
+    expect(await runInDurableObject(stub, (_, state) =>
+      state.storage.getAlarm(),
+    )).toBe(deadline);
+  });
+
+  it("rolls back a rendezvous grant if scheduling fails", async () => {
+    const routeID = randomOpaqueToken();
+    const host = await connectHost(routeID, randomOpaqueToken());
+    const stub = env.HOST_RENDEZVOUS.getByName(routeID);
+    await runInDurableObject(stub, async (instance, state) => {
+      const failure = vi.spyOn(state.storage, "setAlarm").mockRejectedValueOnce(
+        new Error("fixture alarm failure"),
+      );
+      try {
+        await expect(instance.webSocketMessage(state.getWebSockets("host")[0]!, JSON.stringify({
+          type: "authorize", routeID: randomOpaqueToken(), kind: "pairing",
+          expiresAt: Date.now() + 60_000, capabilityHash: randomOpaqueToken(),
+        }))).rejects.toThrow("fixture alarm failure");
+        expect(state.storage.sql.exec("SELECT count(*) AS n FROM relay_capabilities").one().n).toBe(0);
+        expect(await state.storage.getAlarm()).toBeNull();
+      } finally {
+        failure.mockRestore();
+      }
+    });
+    host.close(1000, "done");
+  });
+
+  it("retries failed rendezvous cleanup and stops when empty", async () => {
+    const stub = env.HOST_RENDEZVOUS.getByName(randomOpaqueToken());
+    await runInDurableObject(stub, async (_, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO active_sessions VALUES (?, ?)", randomOpaqueToken(), Date.now(),
+      );
+      state.storage.sql.exec(`
+        CREATE TRIGGER fail_delete BEFORE DELETE ON active_sessions
+        BEGIN SELECT RAISE(ABORT, 'fixture failure'); END
+      `);
+      await state.storage.setAlarm(Date.now() + 300_000);
+    });
+    const start = Date.now();
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await runInDurableObject(stub, async (_, state) => {
+      expect(await state.storage.getAlarm()).toBeGreaterThanOrEqual(start + 60_000);
+      expect(await state.storage.getAlarm()).toBeLessThanOrEqual(Date.now() + 60_000);
+      expect(state.storage.sql.exec("SELECT count(*) AS n FROM active_sessions").one().n).toBe(1);
+      state.storage.sql.exec("DROP TRIGGER fail_delete");
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await runInDurableObject(stub, async (_, state) => {
+      expect(state.storage.sql.exec("SELECT count(*) AS n FROM active_sessions").one().n).toBe(0);
+      expect(await state.storage.getAlarm()).toBeNull();
+    });
+  });
+
   it("survives Host eviction and enforces the durable admission burst", async () => {
     const routeID = randomOpaqueToken();
     const hostCapability = randomOpaqueToken();
@@ -317,12 +453,25 @@ describe("Harc Remote Worker", () => {
     expect(attempts.map((response) => response.status).sort()).toEqual([201, 401]);
     expect(JSON.parse(String((await offered).data)).type).toBe("session");
 
+    const stub = env.HOST_RENDEZVOUS.getByName(routeID);
+    await runInDurableObject(stub, async (_, state) => {
+      const active = state.storage.sql.exec("SELECT expires_at FROM active_sessions").one();
+      expect(await state.storage.getAlarm()).toBe(active.expires_at);
+    });
+
     const replay = await requestRelaySession(
       routeID,
       pairingRouteID,
       pairingCapability,
     );
     expect(replay.status).toBe(401);
+    const issued = attempts.find((attempt) => attempt.status === 201)!;
+    const { sessionID } = await issued.json<{ sessionID: string }>();
+    const release = await stub.fetch("https://relay.internal/release", {
+      method: "POST", headers: { [HEADER_SESSION_ID]: sessionID },
+    });
+    expect(release.status).toBe(204);
+    expect(await runInDurableObject(stub, (_, state) => state.storage.getAlarm())).toBeNull();
     host.close(1000, "done");
   });
 
@@ -392,6 +541,22 @@ describe("Harc Remote Worker", () => {
     host.close(1000, "done");
   });
 });
+
+async function authorize(
+  host: WebSocket,
+  routeID: string,
+  kind: "device" | "pairing",
+  expiresAt: number,
+): Promise<string> {
+  const capability = randomOpaqueToken();
+  const authorized = expectMessage(host, "authorized");
+  host.send(JSON.stringify({
+    type: "authorize", routeID, kind, expiresAt,
+    capabilityHash: await hashOpaqueToken(capability),
+  }));
+  await authorized;
+  return capability;
+}
 
 async function connectHost(
   routeID: string,
