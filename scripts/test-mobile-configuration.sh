@@ -32,6 +32,7 @@ TEST_OPTIONS=("${XCODE_OPTIONS[@]}" \
   -only-testing:HarcMobileAppTests/HarcMobileConfigurationTests \
   -only-testing:HarcMobileAppTests/HarcMobileCaptureExperienceTests \
   -only-testing:HarcMobileUITests/HarcMobileReleaseReadinessUITests/testRecordingGuideLivesInSetupWithoutCrowdingRecordHome \
+  -only-testing:HarcMobileUITests/HarcMobileReleaseReadinessUITests/testOfflineReviewSampleAndPrivacyAreReachableWithoutHost \
   -only-testing:HarcMobileAppTests/HarcMobileCapturePipelineTests \
   -only-testing:HarcMobileAppTests/HarcMobileSyncStatusPresentationTests \
   -only-testing:HarcMobileAppTests/HarcMobileLocalLibraryTests \
@@ -116,6 +117,7 @@ python3 scripts/check-xcode-test-results.py \
   --require-bundle HarcMobileAppTests \
   --require-test HarcMobileAppTests/HarcMobileCaptureExperienceTests/testHomeSyncPresentationCollapsesRoutineStatesWithoutLosingReceiptMeaning \
   --require-test HarcMobileUITests/HarcMobileReleaseReadinessUITests/testRecordingGuideLivesInSetupWithoutCrowdingRecordHome \
+  --require-test HarcMobileUITests/HarcMobileReleaseReadinessUITests/testOfflineReviewSampleAndPrivacyAreReachableWithoutHost \
   --require-bundle HarcMobileUITests \
   --require-test HarcMobileUITests/HarcMobileReleaseReadinessUITests/testRefreshStatusProbePreservesPredicateAndRedactsLabels \
   --require-test HarcMobileUITests/HarcMobileReleaseReadinessUITests/testRecordHomeRemainsFocusedAtLargestTextAndLibraryOwnsTimeline \

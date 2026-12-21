@@ -3,11 +3,39 @@
 **Updated:** 2026-12-19
 **Decision owner:** App Store Connect Account Holder
 
-## December 19 production check
+## Submission hold · December 19, 2026
 
-**Submission remains on hold.** The source privacy check passed and the
-production health endpoint returned OK. Wrangler reported the same single
-version as August at 100% of traffic. The settings API reported Logpush off,
+**Do not attest “Data Not Collected” or submit this candidate.** Disabling
+Workers Logs, Traces and exports addresses telemetry. Harc Remote also stores
+operational data across requests. [Apple’s collection definition](https://developer.apple.com/app-store/app-privacy-details/)
+asks who can access data sent off device beyond the real-time request, including
+data used for app functionality. Encrypted recording content and readable
+routing data require separate assessments.
+
+### Optional relay state in source `9f627fc7`
+
+1. After approval the [Host pairing controller](https://github.com/jkrack/Harc/blob/9f627fc7713a91f60e245991c8a6c10b8bd582a9/Sources/HarcHostTransport/HarcForegroundPairingTicketControllerV1.swift#L210-L253)
+   replaces a one-time invitation with a fresh, reusable device route per
+   grant. Its authorization expires 366 days after approval.
+2. The [session request](https://github.com/jkrack/Harc/blob/9f627fc7713a91f60e245991c8a6c10b8bd582a9/Sources/HarcRemoteTransport/HarcRemoteRelay.swift#L527-L544)
+   sends random Host and device route identifiers and presents a capability.
+   Reusing the route lets the service associate requests for the same grant.
+   That alone does not settle whether Apple considers the data linked to a user.
+3. The [rendezvous Durable Object](https://github.com/jkrack/Harc/blob/9f627fc7713a91f60e245991c8a6c10b8bd582a9/CloudflareRelay/src/host-rendezvous.ts#L47-L139)
+   persists the route ID, capability hash, kind, expiry, consumption flag,
+   rate-limit balance and last rate-limit update time. [Session admission](https://github.com/jkrack/Harc/blob/9f627fc7713a91f60e245991c8a6c10b8bd582a9/CloudflareRelay/src/host-rendezvous.ts#L220-L256)
+   checks the row and updates rate-limit state. Expiry denies access. The row
+   may remain until a later authorization sweeps expired rows or the Host
+   revokes the route. **366 days is not a verified deletion deadline.**
+
+This is a source trace. It establishes neither the deployed storage lifetime
+nor the final binary’s behavior. Verify both before deciding what to disclose.
+
+### December 19 operational evidence
+
+The source privacy check passed and the production health endpoint returned
+OK. Wrangler reported the same single version as August at 100% of traffic.
+The settings API reported Logpush off,
 no ordinary Tail Workers and null observability. The active version listed
 two Durable Object bindings and one rate limiter.
 
@@ -20,12 +48,10 @@ App Privacy questionnaire.
 
 ## August evidence
 
-The target production source configuration now disables persistent Cloudflare
-Workers Logs and Traces and exports no request telemetry. This aligns with
-Harc's no-external-telemetry product rule and the app privacy manifest's empty
-`NSPrivacyCollectedDataTypes` array.
+The August configuration disabled persistent Workers Logs and Traces and
+request telemetry exports. These checks did not assess Durable Object state.
 
-Production Worker version `6aee297a-49ea-4f92-8dab-3bdad4037976` is active at
+Production Worker version `6aee297a-49ea-4f92-8dab-3bdad4037976` was active at
 100%. On 2026-08-09 at 15:12 UTC, the script-settings API returned Logpush
 disabled, no Tail Workers, and `observability: null` after the reviewed
 settings-only privacy change; the live health endpoint remained HTTP 200.
@@ -42,10 +68,7 @@ OAuth token lacks Cloudflare's separate account Logs permission; both available
 browser sessions were signed out, so historical-retention/account-export
 closeout remains an Account Holder dashboard action.
 
-This closes the deployed-configuration mismatch. **No, we do not collect data
-from this app** still requires the remaining operator checks below, expiration
-of records retained by the superseded sampled configuration, and Account Holder
-confirmation for the exact uploaded build.
+These historical observations cover logging and exports only.
 
 Apple defines collection as readable data retained longer than necessary to
 service the transmitted request. Apple specifically says an IP address sent on
@@ -99,20 +122,20 @@ such as coarse location, device ID, or diagnostics.
   then passed through the deployed staging Worker, including during the bounded
   safe-redaction exercise.
 
-## App Store Connect answer branches
+## Account Holder decision for the exact build
 
-| Exact production behavior | App Privacy answer |
-| --- | --- |
-| No readable per-request data retained beyond real-time service; no exports | **No data collected** is supportable, subject to Account Holder confirmation |
-| Sampled logs/traces or another per-request destination enabled | **Yes**; disclose every retained type and update the manifest/policy before service |
-| Behavior or retention cannot be verified | **Stop submission**; do not guess |
+Keep submission on hold until the Account Holder has recorded all of the following.
 
-If retention is enabled, the conservative assessment must consider at least
-Coarse Location, Other Usage Data, and Other Diagnostic Data for App
-Functionality, with no tracking. Whether each type is linked to the user depends
-on the exact fields and whether IP, device-level, route, or other identifying
-data remains joinable. Audio Data is not a relay collection type when the relay
-receives only inner-TLS ciphertext and cannot decrypt it.
+- Match the candidate and deployed relay to the reviewed source. Inventory
+  stored route, Host and session state separately from request logs, provider
+  access, IP handling and exports. Verify retention and deletion behavior,
+  including an expired grant with no subsequent traffic.
+- Determine which fields are accessible beyond a request, their purposes,
+  applicable Apple categories, linkability and any disclosure exceptions.
+  Random values, optional use and disabled logging alone do not settle this.
+- Resolve the streaming consumer, account export and historical expiry gaps.
+  Reconcile the resulting answers across the surfaces below and obtain
+  exact-build owner attestation. If any answer remains uncertain, stop.
 
 ## Privacy manifest consistency
 

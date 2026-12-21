@@ -7,7 +7,7 @@ metadata still block submission.
 
 Prepared artifacts:
 
-- [submission metadata and App Review copy](../app-store/harcmobile-metadata.md)
+- [metadata verification and App Review instructions](../app-store/harcmobile-metadata.md)
 - [screenshot plan](../app-store/harcmobile-screenshot-plan.md)
 - [exact-build App Privacy assessment](../app-store/harcmobile-app-privacy-assessment.md)
 - [current candidate and open qualification gates](../evidence/harcmobile-current-candidate-readiness.md)
@@ -25,9 +25,13 @@ Prepared artifacts:
 - Keep `TARGETED_DEVICE_FAMILY = 1`; iPad remains outside this release.
 - Complete the physical codec gate and freeze the selected lossless codec.
 - Complete C1, C3-C7, T1-T7, T2b-T2e, P1 and H1. C1, T1 and T2 each require
-  three consecutive passes on the recorded iPhone. C2 is optional endurance
-  evidence under [the implementation specification](../specs/2026-08-02-host-client-mobile-implementation-spec.md).
-- Verify microphone consent, the persistent recording banner and Stop control,
+  three consecutive passes on the recorded physical iPhone. Only C2 (three
+  hours locked in Low Power Mode) is optional endurance evidence under
+  [specification §25.2](../specs/2026-08-02-host-client-mobile-implementation-spec.md#252-physical-device-qualification).
+  Follow the [physical runbook](mobile-physical-qualification.md#remaining-iphone-qualification)
+  for canonical PCM hash equality, duplicate prevention, final-copy protection
+  until verified receipt and explicit accounting for lost intervals.
+- Verify microphone consent, the Recording indicator, elapsed time and Stop control,
   lock/background continuation, accurate post-stop state, VoiceOver, and the
   largest supported Dynamic Type sizes.
 - Run client-store upgrade fixtures and an installed-build upgrade without
@@ -46,13 +50,19 @@ Prepared artifacts:
 
 ## Reviewer-accessible path
 
-App Review requires no account or developer LAN access:
+Follow the [approved App Review notes](../app-store/harcmobile-metadata.md#app-review-information)
+on the final build without an account or developer LAN access. Keep private
+contact information in App Store Connect.
 
 1. Open **Record** and tap the **Settings** gear at the top right.
-2. Under **This iPhone**, tap **Try a sample**.
+2. In **Setup & Sync**, under **This iPhone**, tap **Try a sample**.
 3. Tap **Play synthetic sample** to hear an eight-second tone.
 4. Review the fixed status, summary, transcript and metadata.
-5. Open **Privacy & Data** near the top of the sample.
+5. Scroll back up and open **Privacy & Data** within the sample.
+6. Go back, close the sample and tap **Done** to return to Record. For a
+   separate capture test, tap the control above **Tap to record**, grant
+   microphone access and test lock/background continuation. Return and tap
+   the control above **Stop and save**. Check the saved audio and local playback.
 
 The sample contains no user data, requests no permission, makes no network
 request, and never enters the Library cache or transfer outbox. It demonstrates
@@ -60,24 +70,26 @@ the reviewable UI but does not replace physical Host/capture/transfer evidence.
 
 ## App Privacy and public policy
 
-Do not carry a prior **No, we do not collect data from this app** answer into a
-relay-capable build without re-review. The adopted Host remains the recording
-destination and the relay cannot decrypt content, but the infrastructure
-provider can observe connection metadata. The Account Holder must verify exact
-production logging and retention and answer App Privacy for the uploaded build.
+**Hold “Data Not Collected” and submission.** Even with ordinary logging off,
+the optional relay stores reusable per-grant route IDs, capability hashes,
+expiry and rate-limit state including the last update time across requests.
+The 366-day authorization limit rejects expired access. Deletion can wait for
+another authorization or revocation. Verify actual retention and deletion,
+category, purpose and linkability with the Account Holder for the exact build
+and deployment. See the [source trace and unresolved checks](../app-store/harcmobile-app-privacy-assessment.md).
 
 Before submission:
 
 - confirm the public policy remains reachable at the HTTPS URL packaged as
-  `HarcPrivacyPolicyURL`, and enter that exact URL in App Store Connect;
-- enter monitored support and review-contact email addresses;
+  `HarcPrivacyPolicyURL`, and verify the draft uses that URL;
+- verify monitored support and review contacts privately;
 - re-audit the final dependency graph and `PrivacyInfo.xcprivacy`;
 - record whether Harc Remote is configured in the submitted build;
 - document Cloudflare observability, IP-address handling, and retention;
 - prove the production deployment has persistent Workers Logs, Traces, and
   per-request exports disabled, or update both the manifest and App Privacy
   answer to disclose every retained type;
-- have the Account Holder publish the exact-build App Privacy answer; and
+- obtain Account Holder attestation for the exact-build App Privacy answer; and
 - repeat the review whenever a developer-accessible service or third-party SDK
   is added.
 
@@ -140,12 +152,6 @@ signed application objects. The Account Holder must verify the App Store Connect
 export-compliance answers against the exact archive and applicable rules. This
 runbook is not legal advice.
 
-## App Review notes
-
-Use the [submission review notes](../app-store/harcmobile-metadata.md#app-review-information).
-Verify both the sample and the recording instructions on the candidate before
-copying the notes into the existing App Store Connect draft.
-
 ## Archive, upload, and submission
 
 From the root of the clean Git checkout for the intended source commit,
@@ -173,18 +179,22 @@ dimensions/alpha, product-page copy limits, and the public support URL. Open
 items fail the command. During preparation, `--report-only` prints the same
 findings without a nonzero exit.
 
-After the policy and support files are committed to public `main`, verify the
-exact URLs over HTTPS:
+Recheck the published support and policy URLs over HTTPS before submission.
 
 ```bash
 ./scripts/preflight-harcmobile-app-store.sh --check-public-urls
 ```
 
-After capturing the five product-page images, add the screenshot directory:
+Preflight verifies the [checked-in English (US) copy](../app-store/harcmobile-metadata.md#approved-copy-verification)
+against the approved digest. To check a separate copy in the same Markdown
+format, add `--submission-metadata "$DECK"`. Keep contact details out of both.
+Verify any differences with the owner before updating the digest.
+
+Set `SCREENSHOTS_DIR` to the folder containing the five source images.
 
 ```bash
 ./scripts/preflight-harcmobile-app-store.sh \
-  --screenshots-dir /path/to/harcmobile-app-store-screenshots
+  --screenshots-dir "$SCREENSHOTS_DIR"
 ```
 
 This requires the five versioned names in the screenshot plan, exact 1290 by
@@ -233,8 +243,8 @@ App Store Connect gates in the evidence matrix.
 2. Archive the exact clean commit and validate the archive's packaged identity.
 3. Use Xcode Organizer’s **App Store Connect** distribution option for the
    public candidate. The private TestFlight workflow sets
-   `testFlightInternalTestingOnly` and its builds [cannot be attached to an
-   App Store version](https://developer.apple.com/forums/thread/823257).
+   `testFlightInternalTestingOnly` and its builds [cannot be submitted to
+   customers](https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers/).
 4. Retain the archive preflight output and Xcode upload result. If retaining
    a local IPA, validate distribution signing and record its SHA-256.
    Check Apple reports a valid, App Store-eligible build before selection.
@@ -246,7 +256,7 @@ App Store Connect gates in the evidence matrix.
    The December 19 draft was updated to manual release. Verify that the
    selected version still has this setting.
 9. Once qualification and owner approval are complete, add the version to App
-   Review and submit it. A manual release requires a separate publication step.
+   Review and submit it. Publish only with separate, explicit owner approval.
 
 Before creating the final archive, confirm the Release settings still resolve
 to the intended distributable app:
@@ -276,7 +286,7 @@ embedded source identity differs from the checkout being qualified.
 - User access, content rights, DSA
   status, seller identity, category, age rating, pricing, and regions:
   **required**
-- Supply current screenshots and verify the existing promotional text
+- Verify all five processed screenshots and promotional text against the final build
 - Exact uploaded version/build, archived executable SHA-256, signature CDHash,
   profile UUID, and processed-build result: **required**
 - Exact-build App Privacy and export-compliance answers: **required**
