@@ -44,11 +44,15 @@ revision, recovery, and OKF rules in the base specification remain normative.
   Objects, Cloudflare logs, and Cloudflare operators never receive them.
 - Pairing still requires possession of a short-lived invitation, proof of the
   device key, four-word SAS comparison, and approval on the Host.
-- The production Worker disables persistent Workers Logs and Traces and exports
-  no request telemetry. Cloudflare still processes minimum connection metadata
-  in real time to service a request, but Harc does not retain it. Time-bounded
-  staging observability contains no invitation, capability, device key,
-  certificate, recording name, transcript, audio, or inner application frame.
+- The production Worker configuration disables persistent Workers Logs,
+  Traces, and request telemetry exports. Application content remains encrypted
+  end to end. Durable Objects still retain readable route IDs, credential
+  hashes, expiry times, rate-limit state, and session records across requests.
+  Reusing a route can link requests to the same grant. Route expiry blocks
+  new sessions without guaranteeing deletion of the stored records.
+- Time-bounded staging observability contains no invitation, capability,
+  device key, certificate, recording name, transcript, audio, or inner
+  application frame.
 
 ## 3. Trust boundaries
 

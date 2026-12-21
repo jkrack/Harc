@@ -156,18 +156,23 @@ struct HarcMobileReviewSampleView: View {
 }
 
 enum HarcMobilePrivacyCopy {
-    static let dataCollectionAnswer = "No tracking, advertising, app-use analytics, or developer access to recording content."
     static let summary = """
-    Harc has no cloud account, advertising, app-use analytics, or developer-operated processing service. Recordings and derived content stay on your devices and the Harc Host you adopt. If you enable Harc Remote, Cloudflare processes minimum connection metadata in real time to relay the already-encrypted connection but cannot read its content. Harc's production relay configuration does not retain Workers logs or traces.
+    Harc needs no cloud account. Your iPhone tries your Mac directly first. With Harc Remote on, your Mac can register a route with Cloudflare even when you pair locally. If a direct connection fails, your iPhone can try that route automatically. Your recordings, transcripts and notes are encrypted end to end. Cloudflare and Harc’s developer cannot read them through the relay.
     """
     static let recording = """
-    Harc accesses the microphone only after you explicitly start recording. A protected local master remains on this iPhone until the adopted Host returns a verified durable receipt. Harc's developer cannot access your iPhone or Host library.
+    Harc uses the microphone when you start recording. Optional transcript previews run on this iPhone. Harc keeps the audio here until it verifies a signed receipt that confirms your Mac saved a copy.
     """
     static let permissions = """
-    Camera access is used only to scan a short-lived Host pairing code. Local Network access discovers and connects to the Host you approve. Optional Harc Remote exposes minimum connection metadata to the relay provider while servicing the connection, but not recording or transcript content. Harc does not upload photos, contacts, advertising identifiers, or app-use analytics.
+    The camera scans a short-lived pairing code. Local Network access helps Harc find and connect to the Mac you approve.
     """
     static let export = """
-    Automatic transfer is limited to your adopted Host, directly or through the optional content-blind relay. A recording leaves that trust boundary only when you explicitly choose Export and select a destination in the system share sheet.
+    Harc syncs only with your paired Mac. If you export a recording through the iOS share sheet or paste text into another app, that destination’s privacy practices apply.
+    """
+    static let relayData = """
+    Cloudflare sees IP addresses, timing and traffic size. To check access and prevent abuse, the relay stores route IDs, hashed access codes, session times and connection limits. Harc’s developer can see these records and link requests with the same random ID. Your Mac authorizes each paired device’s route for up to 366 days. Records can remain after expiry, sometimes indefinitely. Harc doesn’t use these details for advertising or tracking.
+    """
+    static let remoteControls = """
+    On your Mac, open Harc Settings → Devices & Sync. Use Manage Devices to revoke access. Forgetting the Mac on iPhone only removes the local pairing. To disable Harc Remote, turn off “Reach my Host from other networks” and restart Harc. A paired iPhone can still try a saved route. Relay records may remain.
     """
 }
 
@@ -189,13 +194,11 @@ struct HarcMobilePrivacyView: View {
             Section("Export") {
                 Text(HarcMobilePrivacyCopy.export)
             }
-            Section("App Privacy") {
-                Text(HarcMobilePrivacyCopy.dataCollectionAnswer)
-                Text(
-                    "The App Store privacy disclosure is re-reviewed for every release, including the relay provider's handling of connection metadata."
-                )
-                .font(.footnote)
-                .foregroundStyle(.primary)
+            Section("What the relay can see") {
+                Text(HarcMobilePrivacyCopy.relayData)
+                Text(HarcMobilePrivacyCopy.remoteControls)
+                    .font(.footnote)
+                    .foregroundStyle(.primary)
             }
             Section("Policy and support") {
                 if let privacyPolicy = HarcMobilePublicLinks.privacyPolicy {
