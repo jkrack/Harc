@@ -139,6 +139,7 @@ let package = Package(
             exclude: ["README.md"],
             resources: [
                 .copy("../../Protos/Fixtures/harc-sas-words-v1.txt"),
+                .copy("../../Protos/Fixtures/harc-sas-words-v1-notice.txt"),
             ]
         ),
         .target(

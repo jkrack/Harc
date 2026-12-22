@@ -122,6 +122,15 @@ between iPhone and Mac. The relay cannot decrypt recordings or Library content.
 - Verify the existing review contact details and team access
 - Confirm content rights, DSA status and seller identity
 - Confirm age rating, price, regions and the manual release setting
-- Exact-build App Privacy answers after verifying relay logging and retention
+- Resolve the [App Privacy hold](harcmobile-app-privacy-assessment.md) for the exact build, including retained relay state
 - Exact-build export-compliance answers
 - Final version/build selection and copyright confirmation
+
+## Approved copy verification
+
+Preflight checks the name, subtitle, promotional text, description, keywords
+and review notes in that order. The digest covers each UTF-8 value followed
+by a zero byte. Markdown line wraps become spaces. Paragraph breaks and
+numbered steps are preserved. Refresh only after verifying approved changes.
+
+Approved copy SHA-256: `c9410fd173003b3743987f8d7a2bde253c21d1f82dfb56f659af2e68dcb1fafc`

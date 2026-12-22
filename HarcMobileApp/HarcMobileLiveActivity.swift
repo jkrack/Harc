@@ -46,7 +46,7 @@ final class HarcMobileLiveActivity {
                 }
             }
         } catch {
-            logger.error("Could not present recording activity: \(error.localizedDescription, privacy: .public)")
+            logger.error("Could not present recording activity")
         }
     }
 

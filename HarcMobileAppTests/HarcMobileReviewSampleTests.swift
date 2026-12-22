@@ -67,18 +67,38 @@ final class HarcMobileReviewSampleTests: XCTestCase {
         XCTAssertTrue(identifiers.allSatisfy { $0.hasPrefix("harc.mobile.") })
     }
 
-    func testPrivacyCopyMatchesTheNoTrackingAndNoContentAccessArchitecture() {
-        XCTAssertEqual(
-            HarcMobilePrivacyCopy.dataCollectionAnswer,
-            "No tracking, advertising, app-use analytics, or developer access "
-                + "to recording content."
-        )
-        XCTAssertTrue(HarcMobilePrivacyCopy.summary.contains("no cloud account"))
-        XCTAssertTrue(HarcMobilePrivacyCopy.summary.contains("does not retain Workers logs or traces"))
-        XCTAssertTrue(HarcMobilePrivacyCopy.recording.contains("verified durable receipt"))
+    func testPrivacyExplainsEncryptedContentAndReusableRelayRoutes() {
+        let summary = HarcMobilePrivacyCopy.summary
+        XCTAssertTrue(summary.contains("no cloud account"))
+        XCTAssertTrue(summary.contains("Cloudflare"))
+        XCTAssertTrue(summary.contains("encrypted end to end"))
+        XCTAssertTrue(summary.contains("cannot read"))
+
+        let disclosure = HarcMobilePrivacyCopy.relayData
+        XCTAssertTrue(disclosure.contains("IP addresses"))
+        XCTAssertTrue(disclosure.contains("stores route IDs"))
+        XCTAssertTrue(disclosure.contains("session times"))
+        XCTAssertTrue(disclosure.contains("link requests"))
+        XCTAssertTrue(disclosure.contains("366 days"))
+        XCTAssertTrue(disclosure.contains("can remain after expiry"))
+        XCTAssertTrue(disclosure.contains("indefinitely"))
+        XCTAssertTrue(disclosure.contains("advertising or tracking"))
+    }
+
+    func testPrivacyDistinguishesForgettingFromRevokingAccess() {
+        let controls = HarcMobilePrivacyCopy.remoteControls
+        XCTAssertTrue(controls.contains("Devices & Sync"))
+        XCTAssertTrue(controls.contains("Manage Devices"))
+        XCTAssertTrue(controls.contains("revoke"))
+        XCTAssertTrue(controls.contains("restart Harc"))
+        XCTAssertTrue(controls.contains("Forgetting"))
+    }
+
+    func testPrivacyPreservesLocalRecordingAndSharingBoundaries() {
+        XCTAssertTrue(HarcMobilePrivacyCopy.recording.contains("microphone"))
+        XCTAssertTrue(HarcMobilePrivacyCopy.recording.contains("signed receipt"))
         XCTAssertTrue(HarcMobilePrivacyCopy.permissions.contains("Local Network"))
-        XCTAssertTrue(HarcMobilePrivacyCopy.permissions.contains("while servicing the connection"))
-        XCTAssertTrue(HarcMobilePrivacyCopy.export.contains("system share sheet"))
+        XCTAssertTrue(HarcMobilePrivacyCopy.export.contains("share sheet"))
     }
 
     private func uint16(_ data: Data, offset: Int) throws -> UInt16 {

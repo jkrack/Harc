@@ -10,7 +10,7 @@ set -u
 # Usage:
 #   ./scripts/preflight-harcmobile-app-store.sh [--archive <path.xcarchive>] \
 #     [--distribution-app <path/Harc.app>] [--screenshots-dir <path>] \
-#     [--check-public-urls] [--report-only]
+#     [--submission-metadata <path>] [--check-public-urls] [--report-only]
 #
 # This command intentionally does not claim external qualification. Physical
 # device matrices, secondary-Mac evidence, relay staging/deployment evidence,
@@ -20,6 +20,7 @@ REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ARCHIVE=""
 DISTRIBUTION_APP=""
 SCREENSHOTS_DIR=""
+SUBMISSION_METADATA=""
 CHECK_PUBLIC_URLS=0
 REPORT_ONLY=0
 FAILURES=0
@@ -52,6 +53,14 @@ while [[ $# -gt 0 ]]; do
       SCREENSHOTS_DIR="$2"
       shift 2
       ;;
+    --submission-metadata)
+      if [[ -z "${2:-}" || "$2" == --* || -n "$SUBMISSION_METADATA" ]]; then
+        echo "error: --submission-metadata requires a path" >&2
+        exit 64
+      fi
+      SUBMISSION_METADATA="$2"
+      shift 2
+      ;;
     --check-public-urls)
       CHECK_PUBLIC_URLS=1
       shift
@@ -61,7 +70,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     *)
-      echo "usage: $0 [--archive <path.xcarchive>] [--distribution-app <path/Harc.app>] [--screenshots-dir <path>] [--check-public-urls] [--report-only]" >&2
+      echo "usage: $0 [--archive <path.xcarchive>] [--distribution-app <path/Harc.app>] [--screenshots-dir <path>] [--submission-metadata <path>] [--check-public-urls] [--report-only]" >&2
       exit 64
       ;;
   esac
@@ -92,44 +101,18 @@ require_equal() {
 }
 
 # Keep source, archive, and exported-app declarations equally strict.
-# CA92.1 covers the app-local Host presentation cache and relay preference.
-# Apple reasons: https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitypereasons
 require_mobile_privacy_manifest() {
   local manifest="$1"
   local label="$2"
-  # Optional means absent, not a present value of the wrong plist type.
-  local domains_type
-  if domains_type="$(plutil -type NSPrivacyTrackingDomains "$manifest" 2>/dev/null)"; then
-    require_equal "$domains_type" "array" "$label tracking domains must be an array"
+  local result
+  # plistlib alone skips unknown XML tags.
+  if ! plutil -lint "$manifest" >/dev/null 2>&1; then
+    fail "$label is not a valid plist"
+  elif result="$(/usr/bin/python3 -B "$REPO_ROOT/scripts/validate-mobile-privacy.py" "$REPO_ROOT" "$manifest" 2>&1)"; then
+    pass "$label matches expected collection, tracking and required-reason declarations"
+  else
+    fail "$label validation failed ($result)"
   fi
-  local index
-  local category
-  local reason
-  require_equal \
-    "$(plutil -extract NSPrivacyAccessedAPITypes raw -expect array -o - "$manifest" 2>/dev/null || true)" \
-    "2" \
-    "$label contains exactly two required-reason API declarations"
-  for index in 0 1; do
-    if [[ "$index" == "0" ]]; then
-      category="NSPrivacyAccessedAPICategoryFileTimestamp"
-      reason="C617.1"
-    else
-      category="NSPrivacyAccessedAPICategoryUserDefaults"
-      reason="CA92.1"
-    fi
-    require_equal \
-      "$(plutil -extract NSPrivacyAccessedAPITypes.$index.NSPrivacyAccessedAPIType raw -expect string -o - "$manifest" 2>/dev/null || true)" \
-      "$category" \
-      "$label category $index"
-    require_equal \
-      "$(plutil -extract NSPrivacyAccessedAPITypes.$index.NSPrivacyAccessedAPITypeReasons raw -expect array -o - "$manifest" 2>/dev/null || true)" \
-      "1" \
-      "$label category $index reason count"
-    require_equal \
-      "$(plutil -extract NSPrivacyAccessedAPITypes.$index.NSPrivacyAccessedAPITypeReasons.0 raw -expect string -o - "$manifest" 2>/dev/null || true)" \
-      "$reason" \
-      "$label category $index reason"
-  done
 }
 
 require_nonempty() {
@@ -185,26 +168,14 @@ require_future_profile_date() {
   fi
 }
 
+PUBLIC_SUPPORT_URL="https://github.com/jkrack/Harc/blob/main/docs/support/harcmobile-support.md"
+PUBLIC_PRIVACY_URL="https://github.com/jkrack/Harc/blob/main/docs/privacy/harc-mobile-privacy-policy.md"
+
 # A value ends at the next known metadata field or Markdown heading.
 # Bullets and emphasis are body text and must remain in the length checks.
-metadata_block() {
-  local marker="$1"
-  awk -v marker="$marker" '
-    { line = $0; sub(/[[:space:]]+$/, "", line) }
-    line == marker { found = 1; next }
-    found && (line ~ /^\*\*(Name|Subtitle|Promotional text|Description|Keywords|Review notes)\*\*$/ ||
-              line == "**What\047s New (future updates; not entered for the first version)**" ||
-              line ~ /^ ? ? ?##?#?#?#?#?[ \t]/) { exit }
-    found { print }
-  ' "$REPO_ROOT/docs/app-store/harcmobile-metadata.md"
-}
-
-metadata_single_line() {
-  metadata_block "$1" | awk 'NF { print; exit }'
-}
-
 validate_metadata_sections() {
-  /usr/bin/python3 - "$METADATA" <<'PY_METADATA'
+  /usr/bin/python3 - "$METADATA" "$REFERENCE" <<'PY_METADATA'
+import hashlib
 import re
 import sys
 from pathlib import Path
@@ -246,34 +217,53 @@ for field in sorted(fields):
             errors.append(f"blank metadata section: {field}")
         if field in single_line and len(nonblank) > 1:
             errors.append(f"metadata section must be a single line: {field}")
+# Compare both the checked-in deck and any separate submission copy with
+# the approved digest in the repository. Never trust a supplied deck's hash.
+if not errors:
+    expected = re.findall(r"^Approved copy SHA-256: `([0-9a-f]{64})`$",
+                          Path(sys.argv[2]).read_text(), re.M)
+    digest = hashlib.sha256()
+    # Digest order matches the approved deck. Only keywords and review notes
+    # use UTF-8 byte limits. Measure the same plain text that is hashed.
+    limits = {"Name": 30, "Subtitle": 30, "Promotional text": 170,
+              "Description": 4000, "Keywords": 100, "Review notes": 4000}
+    counts = []
+    for field, limit in limits.items():
+        value = "\n".join(sections[field][0]).strip() if sections[field] else ""
+        # Unwrap Markdown prose while preserving paragraphs and numbered steps.
+        value = re.sub(r"(?<!\n)\n(?!\n|\d+\.)[ \t]*", " ", value)
+        encoded = value.encode("utf-8")
+        digest.update(encoded + b"\0")
+        byte_limit = field in {"Keywords", "Review notes"}
+        size = len(encoded) if byte_limit else len(value)
+        count = f"{field.lower()} {size}/{limit}" + (" bytes" if byte_limit else "")
+        counts.append(count)
+        if field == "Review notes" and not 1 <= size <= limit:
+            errors.append(f"App Review notes must contain 1-4000 bytes (found {size})")
+        elif size > limit:
+            errors.append(f"metadata exceeds a product-page limit ({count})")
+    if expected != [digest.hexdigest()]:
+        errors.append("metadata differs from approved copy")
+    if not errors:
+        print(", ".join(counts))
 for error in errors:
     print(error)
 sys.exit(bool(errors))
 PY_METADATA
 }
 
-character_count() {
-  LC_ALL=en_US.UTF-8 wc -m | tr -d ' '
-}
-
 echo "==> HarcMobile repository preflight"
 
-EXPECTED_VERSION="$(awk -F': ' '
-  /^    MARKETING_VERSION:/ {
-    gsub(/"/, "", $2)
-    print $2
-    exit
-  }
-' "$REPO_ROOT/project.yml")"
-EXPECTED_BUILD="$(awk -F': ' '
-  /^    CURRENT_PROJECT_VERSION:/ {
-    gsub(/"/, "", $2)
-    print $2
-    exit
-  }
-' "$REPO_ROOT/project.yml")"
+MOBILE_IDENTITY="$(/usr/bin/python3 -B "$REPO_ROOT/scripts/harc_release_identity.py" ios "$REPO_ROOT" --with-distribution)"
+read -r EXPECTED_VERSION EXPECTED_BUILD MOBILE_DISTRIBUTION <<< "$MOBILE_IDENTITY"
 require_nonempty "$EXPECTED_VERSION" "source marketing version"
 require_nonempty "$EXPECTED_BUILD" "source project build number"
+require_nonempty "$MOBILE_DISTRIBUTION" "source mobile distribution channel"
+if /usr/bin/python3 -B "$REPO_ROOT/scripts/harc_release_identity.py" ios "$REPO_ROOT" --check-targets >/dev/null; then
+  pass "Mac and mobile targets use their respective version settings"
+else
+  fail "invalid platform version bindings"
+fi
 if [[ "$EXPECTED_SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
   pass "source commit is a full Git object ID"
 else
@@ -316,8 +306,9 @@ else
 fi
 
 for PLIST in \
+  "$REPO_ROOT/HarcMobileWidgets/Info.plist" \
+  "$REPO_ROOT/HarcMobileSpikes/Info.plist" \
   "$REPO_ROOT/HarcMobileApp/Info.plist" \
-  "$REPO_ROOT/HarcMobileApp/PrivacyInfo.xcprivacy" \
   "$REPO_ROOT/HarcMobileApp/HarcMobile.entitlements"; do
   if plutil -lint "$PLIST" >/dev/null; then
     pass "$(basename "$PLIST") is structurally valid"
@@ -326,13 +317,33 @@ for PLIST in \
   fi
 done
 
-require_equal \
-  "$(plutil -extract HarcBuildSHA raw -o - "$REPO_ROOT/HarcMobileApp/Info.plist" 2>/dev/null || true)" \
-  '$(HARC_BUILD_SHA)' \
-  "packaged source-commit build setting"
+for PRODUCT in HarcMobileApp HarcMobileWidgets HarcMobileSpikes; do
+  SOURCE_PLIST="$REPO_ROOT/$PRODUCT/Info.plist"
+  for PAIR in 'CFBundleShortVersionString=$(MARKETING_VERSION)' 'CFBundleVersion=$(CURRENT_PROJECT_VERSION)' 'HarcBuildSHA=$(HARC_BUILD_SHA)'; do
+    require_equal "$(plutil -extract "${PAIR%%=*}" raw -o - "$SOURCE_PLIST" 2>/dev/null || true)" \
+      "${PAIR#*=}" "$PRODUCT ${PAIR%%=*} build setting"
+  done
+done
+
+require_widget_identity() {
+  local info="$1/PlugIns/HarcMobileWidgets.appex/Info.plist"
+  if [[ ! -f "$info" ]]; then
+    fail "embedded HarcMobileWidgets Info.plist is missing"
+    return
+  fi
+  require_equal "$(plutil -extract CFBundleIdentifier raw -o - "$info")" \
+    "com.harc.HarcMobile.RecordingActivity" "embedded widget bundle identifier"
+  require_equal "$(plutil -extract CFBundleShortVersionString raw -o - "$info")" \
+    "$EXPECTED_VERSION" "embedded widget marketing version"
+  require_equal "$(plutil -extract CFBundleVersion raw -o - "$info")" \
+    "$EXPECTED_BUILD" "embedded widget build number"
+  require_equal "$(plutil -extract HarcBuildSHA raw -o - "$info")" \
+    "$EXPECTED_SOURCE_COMMIT" "embedded widget source commit"
+}
+
 require_equal \
   "$(plutil -extract HarcPrivacyPolicyURL raw -o - "$REPO_ROOT/HarcMobileApp/Info.plist" 2>/dev/null || true)" \
-  "https://github.com/jkrack/Harc/blob/main/docs/privacy/harc-mobile-privacy-policy.md" \
+  "$PUBLIC_PRIVACY_URL" \
   "packaged privacy-policy URL"
 require_equal \
   "$(plutil -extract HarcRemoteRelayOrigin raw -o - "$REPO_ROOT/HarcMobileApp/Info.plist" 2>/dev/null || true)" \
@@ -363,23 +374,7 @@ for USAGE_KEY in NSMicrophoneUsageDescription NSCameraUsageDescription NSLocalNe
     "$(plutil -extract "$USAGE_KEY" raw -o - "$REPO_ROOT/HarcMobileApp/Info.plist" 2>/dev/null || true)" \
     "$USAGE_KEY"
 done
-require_equal \
-  "$(plutil -extract NSPrivacyTracking raw -expect bool -o - "$REPO_ROOT/HarcMobileApp/PrivacyInfo.xcprivacy" 2>/dev/null || true)" \
-  "false" \
-  "privacy manifest tracking declaration"
-require_equal \
-  "$(plutil -extract NSPrivacyCollectedDataTypes raw -expect array -o - "$REPO_ROOT/HarcMobileApp/PrivacyInfo.xcprivacy" 2>/dev/null || true)" \
-  "0" \
-  "privacy manifest collected-data list is empty"
-SOURCE_TRACKING_DOMAIN_COUNT="$(plutil -extract NSPrivacyTrackingDomains raw -o - "$REPO_ROOT/HarcMobileApp/PrivacyInfo.xcprivacy" 2>/dev/null || true)"
-if [[ -z "$SOURCE_TRACKING_DOMAIN_COUNT" || "$SOURCE_TRACKING_DOMAIN_COUNT" == "0" ]]; then
-  pass "privacy manifest tracking-domain list is absent or empty"
-else
-  fail "privacy manifest tracking-domain list must be absent or empty"
-fi
-require_mobile_privacy_manifest \
-  "$REPO_ROOT/HarcMobileApp/PrivacyInfo.xcprivacy" \
-  "privacy manifest"
+require_mobile_privacy_manifest "$REPO_ROOT/HarcMobileApp/PrivacyInfo.xcprivacy" "privacy manifest"
 require_equal \
   "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.default-data-protection' "$REPO_ROOT/HarcMobileApp/HarcMobile.entitlements" 2>/dev/null || true)" \
   "NSFileProtectionComplete" \
@@ -438,47 +433,32 @@ for image in data.get("images", []):
   fi
 fi
 
-METADATA="$REPO_ROOT/docs/app-store/harcmobile-metadata.md"
-if [[ -f "$METADATA" ]]; then
-  if SECTION_ERRORS="$(validate_metadata_sections)"; then
-    pass "metadata section structure and required values"
-  else
-    fail "metadata section structure: $SECTION_ERRORS"
+REFERENCE="$REPO_ROOT/docs/app-store/harcmobile-metadata.md"
+check_metadata() {
+  local METADATA="$1"
+  if [[ ! -f "$METADATA" ]]; then
+    fail "App Store metadata deck is missing"
+    return
   fi
-  NAME="$(metadata_single_line '**Name**')"
-  SUBTITLE="$(metadata_single_line '**Subtitle**')"
-  PROMOTIONAL_TEXT="$(metadata_block '**Promotional text**' | awk 'NF { if (text) text = text " "; text = text $0 } END { print text }')"
-  DESCRIPTION="$(metadata_block '**Description**')"
-  KEYWORDS="$(metadata_single_line '**Keywords**')"
-  REVIEW_NOTES="$(metadata_block '**Review notes**')"
-
-  NAME_COUNT="$(printf '%s' "$NAME" | character_count)"
-  SUBTITLE_COUNT="$(printf '%s' "$SUBTITLE" | character_count)"
-  PROMOTIONAL_COUNT="$(printf '%s' "$PROMOTIONAL_TEXT" | character_count)"
-  DESCRIPTION_COUNT="$(printf '%s' "$DESCRIPTION" | character_count)"
-  KEYWORD_BYTES="$(printf '%s' "$KEYWORDS" | wc -c | tr -d ' ')"
-  REVIEW_NOTES_BYTES="$(printf '%s' "$REVIEW_NOTES" | wc -c | tr -d ' ')"
-
-  if [[ "$NAME_COUNT" -le 30 && "$SUBTITLE_COUNT" -le 30 && \
-        "$PROMOTIONAL_COUNT" -le 170 && "$DESCRIPTION_COUNT" -le 4000 && \
-        "$KEYWORD_BYTES" -le 100 ]]; then
-    pass "metadata limits (name $NAME_COUNT/30, subtitle $SUBTITLE_COUNT/30, promotional $PROMOTIONAL_COUNT/170, description $DESCRIPTION_COUNT/4000, keywords $KEYWORD_BYTES/100 bytes)"
+  local result
+  if result="$(validate_metadata_sections)"; then
+    pass "$2 metadata matches approved copy ($result)"
   else
-    fail "metadata exceeds a product-page limit (name $NAME_COUNT/30, subtitle $SUBTITLE_COUNT/30, promotional $PROMOTIONAL_COUNT/170, description $DESCRIPTION_COUNT/4000, keywords $KEYWORD_BYTES/100 bytes)"
-  fi
-  if [[ "$REVIEW_NOTES_BYTES" -le 4000 && "$REVIEW_NOTES_BYTES" -gt 0 ]]; then
-    pass "App Review notes limit ($REVIEW_NOTES_BYTES/4000 bytes)"
-  else
-    fail "App Review notes must contain 1-4000 bytes (found $REVIEW_NOTES_BYTES)"
+    fail "$2 metadata validation: $result"
   fi
 
-  SUPPORT_LINE="$(awk '/^- Support URL:/ { print; exit }' "$METADATA")"
+  SUPPORT_LINE="$(awk '/^- Support URL:/ { sub(/[[:space:]]+$/, ""); print }' "$METADATA")"
   SUPPORT_PAGE="$REPO_ROOT/docs/support/harcmobile-support.md"
-  if [[ "$SUPPORT_LINE" == *"https://github.com/jkrack/Harc/blob/main/docs/support/harcmobile-support.md"* ]] && \
-    [[ -f "$SUPPORT_PAGE" ]]; then
+  if [[ "$SUPPORT_LINE" == "- Support URL: <$PUBLIC_SUPPORT_URL>" && -f "$SUPPORT_PAGE" ]]; then
     pass "stable public support-page URL is recorded"
   else
-    fail "stable public HTTPS support page and metadata URL are not aligned"
+    fail "expected one Support URL matching the public support page"
+  fi
+  PRIVACY_LINE="$(awk '/^- Privacy Policy URL:/ { sub(/[[:space:]]+$/, ""); print }' "$METADATA")"
+  if [[ "$PRIVACY_LINE" == "- Privacy Policy URL: <$PUBLIC_PRIVACY_URL>" ]]; then
+    pass "metadata privacy-policy URL matches the required app URL"
+  else
+    fail "expected one Privacy Policy URL matching the required app URL"
   fi
   SUPPORT_EMAIL='support@cloudarchitech.com'
   if [[ -f "$SUPPORT_PAGE" ]] && \
@@ -488,8 +468,11 @@ if [[ -f "$METADATA" ]]; then
   else
     fail "support page must contain the approved monitored email and matching mailto target"
   fi
-else
-  fail "App Store metadata deck is missing"
+}
+
+check_metadata "$REFERENCE" repository
+if [[ -n "$SUBMISSION_METADATA" ]]; then
+  check_metadata "$SUBMISSION_METADATA" submission
 fi
 
 if [[ -n "$SCREENSHOTS_DIR" ]]; then
@@ -532,8 +515,6 @@ fi
 if [[ "$CHECK_PUBLIC_URLS" -eq 1 ]]; then
   echo ""
   echo "==> Public App Store URL preflight"
-  PUBLIC_PRIVACY_URL="https://github.com/jkrack/Harc/blob/main/docs/privacy/harc-mobile-privacy-policy.md"
-  PUBLIC_SUPPORT_URL="https://github.com/jkrack/Harc/blob/main/docs/support/harcmobile-support.md"
   PUBLIC_SUPPORT_RAW_URL="https://raw.githubusercontent.com/jkrack/Harc/main/docs/support/harcmobile-support.md"
   for URL_LABEL in privacy-policy support; do
     if [[ "$URL_LABEL" == "privacy-policy" ]]; then
@@ -577,6 +558,12 @@ if [[ -n "$ARCHIVE" ]]; then
         "com.harc.HarcMobile" \
         "archive metadata bundle identifier"
       require_equal \
+        "$(plutil -extract ApplicationProperties.CFBundleShortVersionString raw -o - "$ARCHIVE_INFO" 2>/dev/null || true)" \
+        "$EXPECTED_VERSION" "archive metadata marketing version"
+      require_equal \
+        "$(plutil -extract ApplicationProperties.CFBundleVersion raw -o - "$ARCHIVE_INFO" 2>/dev/null || true)" \
+        "$EXPECTED_BUILD" "archive metadata build number"
+      require_equal \
         "$(plutil -extract ApplicationProperties.Architectures json -o - "$ARCHIVE_INFO" 2>/dev/null || true)" \
         '["arm64"]' \
         "archive metadata architecture"
@@ -611,6 +598,7 @@ if [[ -n "$ARCHIVE" ]]; then
         "$(plutil -extract HarcBuildSHA raw -o - "$APP_INFO" 2>/dev/null || true)" \
         "$EXPECTED_SOURCE_COMMIT" \
         "archived source commit"
+      require_widget_identity "$APP"
       evidence "expected source commit: $EXPECTED_SOURCE_COMMIT"
       require_equal \
         "$(plutil -extract CFBundleSupportedPlatforms json -o - "$APP_INFO" 2>/dev/null || true)" \
@@ -622,7 +610,7 @@ if [[ -n "$ARCHIVE" ]]; then
         "archived device family is iPhone only"
       require_equal \
         "$(plutil -extract HarcPrivacyPolicyURL raw -o - "$APP_INFO" 2>/dev/null || true)" \
-        "https://github.com/jkrack/Harc/blob/main/docs/privacy/harc-mobile-privacy-policy.md" \
+        "$PUBLIC_PRIVACY_URL" \
         "archived privacy-policy URL"
       require_equal \
         "$(plutil -extract HarcRemoteRelayOrigin raw -o - "$APP_INFO" 2>/dev/null || true)" \
@@ -652,23 +640,7 @@ if [[ -n "$ARCHIVE" ]]; then
 
       if [[ -f "$APP/PrivacyInfo.xcprivacy" ]]; then
         pass "privacy manifest is bundled in the archive"
-        require_equal \
-          "$(plutil -extract NSPrivacyTracking raw -expect bool -o - "$APP/PrivacyInfo.xcprivacy" 2>/dev/null || true)" \
-          "false" \
-          "archived privacy manifest tracking declaration"
-        require_equal \
-          "$(plutil -extract NSPrivacyCollectedDataTypes raw -expect array -o - "$APP/PrivacyInfo.xcprivacy" 2>/dev/null || true)" \
-          "0" \
-          "archived privacy manifest collected-data list is empty"
-        ARCHIVE_TRACKING_DOMAIN_COUNT="$(plutil -extract NSPrivacyTrackingDomains raw -o - "$APP/PrivacyInfo.xcprivacy" 2>/dev/null || true)"
-        if [[ -z "$ARCHIVE_TRACKING_DOMAIN_COUNT" || "$ARCHIVE_TRACKING_DOMAIN_COUNT" == "0" ]]; then
-          pass "archived privacy manifest tracking-domain list is absent or empty"
-        else
-          fail "archived privacy manifest tracking-domain list must be absent or empty"
-        fi
-        require_mobile_privacy_manifest \
-          "$APP/PrivacyInfo.xcprivacy" \
-          "archived privacy manifest"
+        require_mobile_privacy_manifest "$APP/PrivacyInfo.xcprivacy" "archived privacy manifest"
       else
         fail "privacy manifest is missing from the archived app"
       fi
@@ -762,6 +734,7 @@ if [[ -n "$DISTRIBUTION_APP" ]]; then
         "$(plutil -extract HarcBuildSHA raw -o - "$DISTRIBUTION_INFO" 2>/dev/null || true)" \
         "$EXPECTED_SOURCE_COMMIT" \
         "distribution source commit"
+      require_widget_identity "$DISTRIBUTION_APP"
       require_equal \
         "$(plutil -extract MinimumOSVersion raw -o - "$DISTRIBUTION_INFO" 2>/dev/null || true)" \
         "26.0" \
@@ -780,7 +753,7 @@ if [[ -n "$DISTRIBUTION_APP" ]]; then
         "distribution primary icon name"
       require_equal \
         "$(plutil -extract HarcPrivacyPolicyURL raw -o - "$DISTRIBUTION_INFO" 2>/dev/null || true)" \
-        "https://github.com/jkrack/Harc/blob/main/docs/privacy/harc-mobile-privacy-policy.md" \
+        "$PUBLIC_PRIVACY_URL" \
         "distribution privacy-policy URL"
       require_equal \
         "$(plutil -extract HarcRemoteRelayOrigin raw -o - "$DISTRIBUTION_INFO" 2>/dev/null || true)" \
@@ -806,23 +779,7 @@ if [[ -n "$DISTRIBUTION_APP" ]]; then
 
       if [[ -f "$DISTRIBUTION_APP/PrivacyInfo.xcprivacy" ]]; then
         pass "privacy manifest is bundled in the distribution app"
-        require_equal \
-          "$(plutil -extract NSPrivacyTracking raw -expect bool -o - "$DISTRIBUTION_APP/PrivacyInfo.xcprivacy" 2>/dev/null || true)" \
-          "false" \
-          "distribution privacy manifest tracking declaration"
-        require_equal \
-          "$(plutil -extract NSPrivacyCollectedDataTypes raw -expect array -o - "$DISTRIBUTION_APP/PrivacyInfo.xcprivacy" 2>/dev/null || true)" \
-          "0" \
-          "distribution privacy manifest collected-data list is empty"
-        DISTRIBUTION_TRACKING_DOMAIN_COUNT="$(plutil -extract NSPrivacyTrackingDomains raw -o - "$DISTRIBUTION_APP/PrivacyInfo.xcprivacy" 2>/dev/null || true)"
-        if [[ -z "$DISTRIBUTION_TRACKING_DOMAIN_COUNT" || "$DISTRIBUTION_TRACKING_DOMAIN_COUNT" == "0" ]]; then
-          pass "distribution privacy manifest tracking-domain list is absent or empty"
-        else
-          fail "distribution privacy manifest tracking-domain list must be absent or empty"
-        fi
-        require_mobile_privacy_manifest \
-          "$DISTRIBUTION_APP/PrivacyInfo.xcprivacy" \
-          "distribution privacy manifest"
+        require_mobile_privacy_manifest "$DISTRIBUTION_APP/PrivacyInfo.xcprivacy" "distribution privacy manifest"
       else
         fail "privacy manifest is missing from the distribution app"
       fi
@@ -918,6 +875,12 @@ if [[ "$FAILURES" -eq 0 ]]; then
   echo "Repository-side HarcMobile inputs passed; submission readiness is not implied."
 else
   echo "Local HarcMobile App Store preflight has $FAILURES open item(s)."
+fi
+# This check also runs before and after archive creation and for standalone
+# diagnostics. The submission hold is independent of local validation results.
+if [[ "$MOBILE_DISTRIBUTION" == "store" ]]; then
+  echo "HOLD  Do not submit to the App Store. The Account Holder must review retained relay metadata for Harc Remote."
+  echo "      docs/app-store/harcmobile-app-privacy-assessment.md"
 fi
 echo "Current candidate and open qualification gates:"
 echo "  docs/evidence/harcmobile-current-candidate-readiness.md"

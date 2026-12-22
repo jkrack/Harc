@@ -16,6 +16,40 @@ Each direction also has one Worker-owned outstanding-frame credit. A peer that
 sends another binary frame before the receiver acknowledges the prior frame
 closes the session with `4429 receiver_overloaded`.
 
+## Rendezvous retention and rollout
+
+Each Host has one SQLite-backed `HostRendezvous`. Its alarm targets the
+earliest stored expiry across both tables, even with the Host offline. The
+handler deletes only rows due at execution, then schedules the next deadline.
+No rows means no periodic wake. Admission still checks expiry independently.
+
+| Working record | Removal trigger |
+| --- | --- |
+| Device route, capability hash, kind, expiry, consumption and rate state | Revocation or expiry. The Host can grant up to 366 days per authorization. Replacement sets a new deadline. |
+| One-time pairing route and the same fields | Consumption, revocation or expiry within the two-minute grant window. Failed setup can restore a still-valid route at its original deadline. |
+| Session ID and absolute expiry | Release, with cleanup at the 24-hour deadline if release is missed. The separate `RelaySession` retains its 120-second idle and 24-hour maximum lifetime. |
+| Host-control capability hash | Persists independently to authenticate reconnects. It has no expiry here. Clearing it would allow a new first claimant. |
+
+These deadlines govern access and schedule cleanup. They do not guarantee
+erasure at the exact millisecond. A failed sweep requests a retry in one minute
+unless an earlier wake is scheduled. If that fails too, Cloudflare provides
+[up to six retries with backoff](https://developers.cloudflare.com/durable-objects/api/alarms/).
+An extended failure can require another activation. Cloudflare also supports
+[SQLite point-in-time recovery](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/)
+for the preceding 30 days, including SQL and key-value state. A deleted row
+may remain recoverable in that window. The recovery window does not
+establish a physical erasure deadline.
+
+**Existing objects** gain a missing schedule on their next construction under
+this code, including for overdue records. Deployment alone does not activate
+dormant objects. An old object that never wakes may retain expired rows
+indefinitely. There is no global backfill or purge in this change. Complete
+historical coverage would require a separately approved, bounded inventory
+and activation of existing objects in the correct namespace, with verification
+and retries. Cloudflare's [namespace listing](https://developers.cloudflare.com/api/durable-objects/namespaces/objects/methods/list/)
+provides object IDs, not proof of row cleanup. Keep that work private and
+preserve the Host binding. Local tests use synthetic objects only.
+
 Local validation:
 
 ```sh

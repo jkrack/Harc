@@ -11,6 +11,9 @@ settings:
     SWIFT_VERSION: "6.0"
     MARKETING_VERSION: "0.14.30"
     CURRENT_PROJECT_VERSION: "87"
+    HARC_MOBILE_MARKETING_VERSION: "0.14.30"
+    HARC_MOBILE_BUILD: "87"
+    HARC_MOBILE_DISTRIBUTION: "private-testflight-0.14.30-87"
     CODE_SIGN_STYLE: Automatic
     DEAD_CODE_STRIPPING: YES
   configs:
@@ -249,6 +252,8 @@ targets:
         com.apple.developer.default-data-protection: NSFileProtectionComplete
     settings:
       base:
+        MARKETING_VERSION: "$(HARC_MOBILE_MARKETING_VERSION)"
+        CURRENT_PROJECT_VERSION: "$(HARC_MOBILE_BUILD)"
         PRODUCT_BUNDLE_IDENTIFIER: com.harc.HarcMobile$(HARC_DIAGNOSTIC_SUFFIX)
         HARC_MOBILE_DISPLAY_NAME: Harc
         PRODUCT_NAME: Harc
@@ -275,12 +280,18 @@ targets:
       path: HarcMobileWidgets/Info.plist
       properties:
         CFBundleDisplayName: Harc Recording
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        HarcBuildSHA: "$(HARC_BUILD_SHA)"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:
       base:
+        MARKETING_VERSION: "$(HARC_MOBILE_MARKETING_VERSION)"
+        CURRENT_PROJECT_VERSION: "$(HARC_MOBILE_BUILD)"
         PRODUCT_BUNDLE_IDENTIFIER: com.harc.HarcMobile$(HARC_DIAGNOSTIC_SUFFIX).RecordingActivity
         PRODUCT_NAME: HarcMobileWidgets
+        HARC_BUILD_SHA: unrecorded
         TARGETED_DEVICE_FAMILY: 1
         SKIP_INSTALL: YES
         APPLICATION_EXTENSION_API_ONLY: YES
@@ -349,6 +360,8 @@ targets:
           - UIInterfaceOrientationPortrait
     settings:
       base:
+        MARKETING_VERSION: "$(HARC_MOBILE_MARKETING_VERSION)"
+        CURRENT_PROJECT_VERSION: "$(HARC_MOBILE_BUILD)"
         PRODUCT_BUNDLE_IDENTIFIER: com.harc.HarcMobileSpikes
         TARGETED_DEVICE_FAMILY: 1
         SUPPORTS_MACCATALYST: NO

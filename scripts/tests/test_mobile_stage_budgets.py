@@ -13,11 +13,17 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / 'scripts/test-mobile-configuration.sh'
 SETUP_SYNC_SUITE = 'HarcMobileUITests/HarcMobileReleaseReadinessUITests'
-SETUP_SYNC_CASES = tuple(SETUP_SYNC_SUITE + '/' + name for name in (
+REVIEW_SAMPLE = SETUP_SYNC_SUITE + '/testOfflineReviewSampleAndPrivacyAreReachableWithoutHost'
+SETUP_SYNC_CASES = (REVIEW_SAMPLE,) + tuple(SETUP_SYNC_SUITE + '/' + name for name in (
     'testSetupAndSyncOpensFromLibraryHostPill',
     'testSendingStatusOpensFromSetupAndSync',
     'testEmptyLocalRecordingsOpenFromSetupAndSync',
     'testRepeatedSetupAndSyncPresentationPreservesSelectedTab',
+))
+PRIVACY_CASES = tuple('HarcMobileAppTests/HarcMobileReviewSampleTests/' + name for name in (
+    'testPrivacyExplainsEncryptedContentAndReusableRelayRoutes',
+    'testPrivacyDistinguishesForgettingFromRevokingAccess',
+    'testPrivacyPreservesLocalRecordingAndSharingBoundaries',
 ))
 
 
@@ -176,20 +182,20 @@ print(Path('summary.json' if sys.argv[4] == 'summary' else 'tree.json').read_tex
                     self.assertIsNotNone(re.search(r'\bfunc\s+' + re.escape(parts[2]) + r'\s*\(', source),
                                          f'{selector}: no matching test method in {source_path}')
 
-    def test_setup_navigation_cases_are_selected_and_execution_required(self):
+    def test_setup_and_privacy_cases_are_selected_and_execution_required(self):
         source = SCRIPT.read_text()
         required = re.findall(r'--require-test ([^\s\\]+)', source)
         result, _, builds, gate, _ = self.invoke()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue(gate['passed'])
-        for case in SETUP_SYNC_CASES:
+        for case in SETUP_SYNC_CASES + PRIVACY_CASES:
             with self.subTest(case=case):
                 self.assertEqual(required.count(case), 1)
                 for arguments in builds:
                     self.assertEqual(arguments.count('-only-testing:' + case), 1)
 
-    def test_missing_setup_navigation_case_fails_the_execution_gate(self):
-        for case in SETUP_SYNC_CASES:
+    def test_missing_setup_or_privacy_case_fails_the_execution_gate(self):
+        for case in SETUP_SYNC_CASES + PRIVACY_CASES:
             with self.subTest(case=case):
                 result, _, builds, gate, exported = self.invoke(omitted_test=case)
                 self.assertEqual(len(builds), 2)
@@ -275,16 +281,18 @@ print(Path('summary.json' if sys.argv[4] == 'summary' else 'tree.json').read_tex
         ))
         detail_suites.append(transcription_suite)
         detail_cases.extend(transcription_cases)
+        detail_cases.append('HarcMobileAppTests/HarcMobileConfigurationTests/'
+                            'testEmbeddedRecordingWidgetMatchesAppIdentity')
         first_capture_ui = ('HarcMobileUITests/HarcMobileReleaseReadinessUITests/'
                             'testRecordingGuideLivesInSetupWithoutCrowdingRecordHome')
         home_sync_policy = ('HarcMobileAppTests/HarcMobileCaptureExperienceTests/'
                             'testHomeSyncPresentationCollapsesRoutineStatesWithoutLosingReceiptMeaning')
         for pattern, expected, additions in [
-            (r'-only-testing:([^\s\\]+)', '48ef1af92dc02b59bcc98f8c3667545cc01fc80be41f4e43100aa40e130d27a7', detail_suites + [first_capture_ui]),
+            (r'-only-testing:([^\s\\]+)', '48ef1af92dc02b59bcc98f8c3667545cc01fc80be41f4e43100aa40e130d27a7', detail_suites + [first_capture_ui, REVIEW_SAMPLE]),
             (r'--require-test ([^\s\\]+)', '7ba65537039e397daa9bc5abfeb2c833dc156f59b5e872b9e6095a70502f4714', detail_cases + list(SETUP_SYNC_CASES) + [first_capture_ui, home_sync_policy]),
         ]:
             selected = re.findall(pattern, source)
-            reviewed_additions = [diagnostic] + additions
+            reviewed_additions = [diagnostic] + list(PRIVACY_CASES) + additions
             for item in reviewed_additions:
                 self.assertEqual(selected.count(item), 1, item)
             # Reviewed additions are required exactly once. All original entries

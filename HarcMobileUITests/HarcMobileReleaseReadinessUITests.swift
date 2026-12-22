@@ -509,55 +509,40 @@ final class HarcMobileReleaseReadinessUITests: XCTestCase {
         XCTAssertGreaterThan(empty.frame.width, 0)
     }
 
-    func testOfflineReviewSampleAndPrivacyAreReachableWithoutHost() {
-        let app = makeApp(rootID: TestRoot.offlineReview)
-        app.launch()
-
-        let hostPill = app.buttons["harc.mobile.host.health"]
-        XCTAssertTrue(hostPill.waitForExistence(timeout: 10))
-        hostPill.tap()
-        XCTAssertTrue(
-            app.descendants(matching: .any)[
-                "harc.mobile.setup-and-sync"
-            ].waitForExistence(timeout: 10)
+    private func openReviewSampleFromRecord(in app: XCUIApplication) throws {
+        XCTAssertTrue(app.staticTexts["Tap to record"].waitForExistence(timeout: 15))
+        openSetupAndSync(in: app)
+        let sample = try XCTUnwrap(
+            scrollToHittableButton("harc.mobile.reviewSample.open.toolbar", in: app)
         )
-        let advanced = app.buttons["Advanced"]
-        XCTAssertTrue(advanced.waitForExistence(timeout: 10))
-        advanced.tap()
-        let openSample = app.buttons["harc.mobile.reviewSample.open"]
-        XCTAssertTrue(openSample.waitForExistence(timeout: 10))
-        openSample.tap()
-
+        XCTAssertEqual(sample.label, "Try a sample")
+        sample.tap()
         XCTAssertTrue(
-            app.descendants(matching: .any)[
-                "harc.mobile.reviewSample.root"
-            ].waitForExistence(timeout: 10)
+            app.descendants(matching: .any)["harc.mobile.reviewSample.root"]
+                .waitForExistence(timeout: 10)
         )
-        XCTAssertTrue(app.staticTexts["Bundled, read-only sample"].exists)
-        let sampleAudio = app.buttons[
-            "harc.mobile.reviewSample.audio"
-        ]
-        XCTAssertTrue(
-            scrollUntilExists(sampleAudio, in: app),
-            "Review sample audio must remain reachable at large text sizes."
-        )
+    }
 
-        let closeSample = app.buttons["Close Review Sample"]
-        XCTAssertTrue(closeSample.waitForExistence(timeout: 10))
-        closeSample.tap()
-
-        let setupBack = app.navigationBars["Advanced"]
-            .buttons["Setup & Sync"]
-        XCTAssertTrue(setupBack.waitForExistence(timeout: 10))
-        setupBack.tap()
-        let privacy = app.buttons["Privacy & data"]
-        XCTAssertTrue(privacy.waitForExistence(timeout: 10))
+    private func openPrivacyFromReviewSample(in app: XCUIApplication) {
+        let privacy = app.buttons["Privacy & Data"]
+        for _ in 0..<8 where !privacy.isHittable { app.swipeDown() }
+        XCTAssertTrue(privacy.isHittable)
         privacy.tap()
         XCTAssertTrue(
             app.descendants(matching: .any)["harc.mobile.privacy"]
                 .waitForExistence(timeout: 10)
         )
-        XCTAssertTrue(app.staticTexts["Harc's privacy model"].exists)
+    }
+
+    func testOfflineReviewSampleAndPrivacyAreReachableWithoutHost() throws {
+        let app = makeApp(rootID: TestRoot.offlineReview)
+        app.launch()
+        try openReviewSampleFromRecord(in: app)
+        XCTAssertTrue(app.staticTexts["Bundled, read-only sample"].exists)
+        let audio = try XCTUnwrap(scrollToHittableButton("harc.mobile.reviewSample.audio", in: app))
+        XCTAssertEqual(audio.label, "Play synthetic sample")
+        openPrivacyFromReviewSample(in: app)
+        XCTAssertTrue(scrollUntilExists(app.staticTexts["Harc's privacy model"], in: app))
     }
 
     func testCriticalOfflineSurfacesPassAccessibilityAudit() throws {
@@ -573,35 +558,9 @@ final class HarcMobileReleaseReadinessUITests: XCTestCase {
         )
         try performAccessibilityAudit(in: app, surface: "Record")
 
-        let hostPill = app.buttons["harc.mobile.host.health"]
-        XCTAssertTrue(hostPill.waitForExistence(timeout: 10))
-        hostPill.tap()
-        let advanced = app.buttons["Advanced"]
-        XCTAssertTrue(advanced.waitForExistence(timeout: 10))
-        advanced.tap()
-        let openSample = app.buttons["harc.mobile.reviewSample.open"]
-        XCTAssertTrue(openSample.waitForExistence(timeout: 10))
-        openSample.tap()
-        XCTAssertTrue(
-            app.descendants(matching: .any)["harc.mobile.reviewSample.root"]
-                .waitForExistence(timeout: 10)
-        )
+        try openReviewSampleFromRecord(in: app)
         try performAccessibilityAudit(in: app, surface: "Review Sample")
-
-        let closeSample = app.buttons["Close Review Sample"]
-        XCTAssertTrue(closeSample.waitForExistence(timeout: 10))
-        closeSample.tap()
-        let setupBack = app.navigationBars["Advanced"]
-            .buttons["Setup & Sync"]
-        XCTAssertTrue(setupBack.waitForExistence(timeout: 10))
-        setupBack.tap()
-        let privacy = app.buttons["Privacy & data"]
-        XCTAssertTrue(privacy.waitForExistence(timeout: 10))
-        privacy.tap()
-        XCTAssertTrue(
-            app.descendants(matching: .any)["harc.mobile.privacy"]
-                .waitForExistence(timeout: 10)
-        )
+        openPrivacyFromReviewSample(in: app)
         try performAccessibilityAudit(in: app, surface: "Privacy & Data")
     }
 

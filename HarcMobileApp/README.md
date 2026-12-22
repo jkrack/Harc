@@ -63,11 +63,11 @@ permission through finalization. Row teardown and stale player callbacks must
 never deactivate a newer player or the recorder. Test with
 `HarcMobilePlaybackSessionTests`; the injected players/session hooks use no audio.
 
-For external review without access to a developer LAN, the Library exposes a
-bundled, read-only offline sample. Its synthetic audio is generated on device;
-it contains no user data, requests no permission, performs no network operation,
-and never enters the client cache or outbox. This is a reviewer path, not a
-substitute for physical Host/capture/transfer qualification.
+For offline review, open **Record → Settings** (gear) and choose **Try a sample**
+under **This iPhone**. The sample includes **Play synthetic sample** and
+**Privacy & Data**. It generates audio on device, contains no user data,
+requests no permission, performs no network operation and never enters the
+client cache or outbox. Physical Host, capture and transfer checks remain required.
 
 The implementation is not a release claim. Simulator compilation and the
 physical-device capture/background-transfer matrix in the normative spec must
