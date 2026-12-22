@@ -28,6 +28,15 @@ public final class HarcMobileCanonicalPCMConverter {
     private var totalOutputFrames: UInt64 = 0
     private var lastFramePlanes: [Data] = []
 
+    /// Frames belonging to previously supplied input that may emerge on a
+    /// later convert or finish. Use the same cumulative rounding as the drain.
+    public var bufferedCanonicalFrameCount: UInt64 {
+        let expected = UInt64(
+            (Double(totalInputFrames) * 16_000 / inputFormat.sampleRate).rounded(.down)
+        )
+        return expected > totalOutputFrames ? expected - totalOutputFrames : 0
+    }
+
     public init(inputFormat: AVAudioFormat) throws {
         guard inputFormat.sampleRate.isFinite,
               inputFormat.sampleRate > 0,
@@ -94,13 +103,8 @@ public final class HarcMobileCanonicalPCMConverter {
 
     /// Drains the sample-rate filter after the tap has been removed.
     public func finish() throws -> Data {
-        let expectedFrames = UInt64(
-            (Double(totalInputFrames) * 16_000 / inputFormat.sampleRate)
-                .rounded(.down)
-        )
-        guard expectedFrames > totalOutputFrames,
-              !lastFramePlanes.isEmpty else { return Data() }
-        let missingFrames = expectedFrames - totalOutputFrames
+        let missingFrames = bufferedCanonicalFrameCount
+        guard missingFrames > 0, !lastFramePlanes.isEmpty else { return Data() }
         let paddingFrameCount = AVAudioFrameCount(max(
             256,
             Int(ceil(

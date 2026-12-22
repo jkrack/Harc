@@ -353,9 +353,14 @@ final class HarcMobileCaptureCoordinator {
         recordingUUID: UUID,
         finalizationReason: HarcMobileCaptureFinalizationReason
     ) -> State {
-        finalizationReason == .storageExhausted
-            ? .storageExhausted(recordingUUID: recordingUUID)
-            : .saved(recordingUUID: recordingUUID)
+        switch finalizationReason {
+        case .storageExhausted:
+            .storageExhausted(recordingUUID: recordingUUID)
+        case .writerFailure:
+            .failed("Recording stopped early. Audio through the last save is in your Library.")
+        default:
+            .saved(recordingUUID: recordingUUID)
+        }
     }
 
     private func teardownEngine() {
