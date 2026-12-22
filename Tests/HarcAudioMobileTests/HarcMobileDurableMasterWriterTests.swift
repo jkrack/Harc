@@ -376,6 +376,84 @@ struct HarcMobileDurableMasterWriterTests {
         #expect(master.captureEndedMonotonicNanoseconds == 6_000_000_000)
     }
 
+    @Test("staged gaps reserve two entries for writer failure and recovery")
+    func metadataEntryLimit() throws {
+        let fixture = try Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let writer = try fixture.writer()
+        func stageGap() throws {
+            try writer.stageBufferOverrun(
+                afterBufferedFrames: 0, at: fixture.started, monotonic: 1_000_000_000
+            )
+        }
+        for _ in 0 ..< 4_094 { try stageGap() }
+        #expect(throws: HarcMobileCaptureStorageError.metadataCapacityExceeded) {
+            try stageGap()
+        }
+    }
+
+    @Test("a full checkpoint budget preserves a readable prefix and both repair markers",
+          arguments: [0, 1])
+    func metadataCapacity(extraEntries: Int) throws {
+        let fixture = try Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let writer = try fixture.writer()
+        let checkpoint = fixture.locations.checkpointURL(
+            recordingUUID: writer.originRecordingID.recordingUUID
+        )
+        let pcm = Data([1, 2])
+        try writer.appendCanonicalPCM(
+            pcm, endedAt: fixture.started, endedMonotonicNanoseconds: 1_000_000_000
+        )
+        try writer.checkpointNow()
+        let base = try Data(contentsOf: checkpoint).count
+        let gap = try CaptureDiscontinuity(
+            recordingID: writer.originRecordingID, monotonicTimeNanoseconds: 1_000_000_000,
+            wallTime: fixture.started, reason: .bufferOverrun,
+            affectedFrames: CanonicalFrameRange(startFrame: 1, endFrameExclusive: 1),
+            canonicalizationPolicy: .annotateGapWithoutInsertedSilence
+        )
+        // Size repeated entries in memory and batch them into two checkpoints.
+        // Test both the largest fitting active JSON and one entry beyond it.
+        let bytesPerGap = try JSONEncoder().encode(gap).count + 1
+        let lastFit = (1_048_576 - base + 1) / bytesPerGap
+        let safeCount = lastFit - 32
+        for _ in 0 ..< safeCount {
+            try writer.stageBufferOverrun(
+                afterBufferedFrames: 0, at: fixture.started, monotonic: 1_000_000_000
+            )
+        }
+        try writer.checkpointNow()
+        let prior = try Data(contentsOf: checkpoint)
+        #expect(prior.count == base + safeCount * bytesPerGap - 1)
+        for _ in safeCount ..< (lastFit + extraEntries) {
+            try writer.stageBufferOverrun(
+                afterBufferedFrames: 0, at: fixture.started, monotonic: 1_000_000_000
+            )
+        }
+        #expect(throws: HarcMobileCaptureStorageError.metadataCapacityExceeded) {
+            try writer.appendCanonicalPCM(
+                Data([3, 4]), endedAt: fixture.started, endedMonotonicNanoseconds: 1_000_000_000
+            )
+        }
+        #expect(writer.acceptedCanonicalFrameCount == 2)
+        #expect(writer.durableCanonicalFrameCount == 1)
+        let current = try Data(contentsOf: checkpoint)
+        #expect(current.elementsEqual(prior))
+        let recovered = try writer.recoverDurablePrefixAfterFailure(reason: .writerFailure)
+        let master = try #require(recovered)
+        try checkMaster(master, pcm: pcm)
+        #expect(master.discontinuities.count == safeCount + 2)
+        #expect(master.discontinuities.suffix(2).map(\.reason) == [.writerFailure, .recovery])
+        #expect(try Data(contentsOf: fixture.metadataURL(master)).count <= 1_048_576)
+        let report = try HarcMobileCaptureRecovery.recoverUnregisteredFinalizedMasters(
+            locations: fixture.locations, producingDeviceID: fixture.deviceID,
+            registeredOrigins: [], attributes: NoopStorageAttributes()
+        )
+        #expect(report.rejectedMetadataFiles.isEmpty)
+        #expect(report.masters.first?.totalCanonicalFrames == 1)
+    }
+
     @Test("quota partway through a slice preserves complete writes and repairs a torn tail")
     func partialAppendFailure() throws {
         let fixture = try Fixture()

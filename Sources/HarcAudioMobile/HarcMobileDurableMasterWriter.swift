@@ -69,6 +69,18 @@ public struct HarcMobileFinalizedMaster: Codable, Equatable, Sendable {
     }
 }
 
+private enum CaptureMetadataLimits {
+    static let bytes = 1_048_576
+    static let discontinuities = 4_096
+    static let liveDiscontinuities = discontinuities - 2
+
+    // The variable-length routes are already in the encoded checkpoint.
+    // Reserve 1 KiB each for two route-free V1 repair markers and 2 KiB
+    // for the fixed fields (including the escaped digest). Count the actual
+    // encoded URL separately. Existing readers retain their full limits.
+    static let repairOverhead = 4 * 1_024
+}
+
 private struct HarcMobileCaptureCheckpoint: Codable, Equatable, Sendable {
     static let version = 1
 
@@ -94,7 +106,6 @@ public final class HarcMobileDurableMasterWriter {
     public static let checkpointFrames: UInt64 = 5 * 16_000
     private static let nanosecondsPerFrame = 1_000_000_000 / UInt64(canonicalSampleRate)
     private static let wavHeaderBytes: UInt64 = 44
-    private static let maximumDiscontinuities = 4_096
 
     public let producingDeviceID: DeviceID
     public let originRecordingID: OriginRecordingID
@@ -106,6 +117,7 @@ public final class HarcMobileDurableMasterWriter {
     private let storageExhaustionAfterCanonicalBytesForTesting: UInt64?
     private let partialURL: URL
     private let checkpointURL: URL
+    private let checkpointByteLimit: Int
     private var descriptor: Int32
     private var hasher = SHA256()
     private var totalFrames: UInt64 = 0
@@ -158,6 +170,12 @@ public final class HarcMobileDurableMasterWriter {
         lastEndedMonotonicNanoseconds = captureStartedMonotonicNanoseconds
         partialURL = locations.partialMasterURL(recordingUUID: recordingUUID)
         checkpointURL = locations.checkpointURL(recordingUUID: recordingUUID)
+        let finalURL = locations.finalizedMasterURL(
+            recordingUUID: recordingUUID
+        ).standardizedFileURL
+        let urlBytes = try JSONEncoder().encode(finalURL).count
+        checkpointByteLimit = CaptureMetadataLimits.bytes
+            - CaptureMetadataLimits.repairOverhead - urlBytes
 
         try locations.prepare(attributes: attributes)
         descriptor = try HarcMobileCaptureFileSystem.createExclusiveFile(
@@ -254,9 +272,12 @@ public final class HarcMobileDurableMasterWriter {
     ) throws {
         guard !closed else { throw HarcMobileCaptureStorageError.writerClosed }
         let (boundary, overflow) = totalFrames.addingReportingOverflow(buffered)
+        guard discontinuities.count + pendingInputGaps.count
+                < CaptureMetadataLimits.liveDiscontinuities else {
+            throw HarcMobileCaptureStorageError.metadataCapacityExceeded
+        }
         guard !overflow,
-              boundary >= (pendingInputGaps.last?.affectedFrames.startFrame ?? totalFrames),
-              discontinuities.count + pendingInputGaps.count < Self.maximumDiscontinuities else {
+              boundary >= (pendingInputGaps.last?.affectedFrames.startFrame ?? totalFrames) else {
             throw HarcMobileCaptureStorageError.corruptCheckpoint("buffer overrun")
         }
         pendingInputGaps.append(try CaptureDiscontinuity(
@@ -292,9 +313,11 @@ public final class HarcMobileDurableMasterWriter {
     }
 
     private func includeDiscontinuity(_ discontinuity: CaptureDiscontinuity) throws {
+        guard discontinuities.count < CaptureMetadataLimits.liveDiscontinuities else {
+            throw HarcMobileCaptureStorageError.metadataCapacityExceeded
+        }
         guard discontinuity.recordingID == originRecordingID,
               discontinuity.affectedFrames.endFrameExclusive <= totalFrames,
-              discontinuities.count < Self.maximumDiscontinuities,
               discontinuities.last.map({
                   ($0.monotonicTimeNanoseconds, $0.wallTime)
                     <= (discontinuity.monotonicTimeNanoseconds, discontinuity.wallTime)
@@ -416,11 +439,12 @@ public final class HarcMobileDurableMasterWriter {
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(checkpoint)
+        guard data.count <= checkpointByteLimit else {
+            throw HarcMobileCaptureStorageError.metadataCapacityExceeded
+        }
         try checkpointFaultForTesting?(.beforePublication, totalFrames)
-        try HarcMobileCaptureFileSystem.atomicWrite(
-            encoder.encode(checkpoint),
-            to: checkpointURL
-        )
+        try HarcMobileCaptureFileSystem.atomicWrite(data, to: checkpointURL)
         try checkpointFaultForTesting?(.afterPublication, totalFrames)
         try attributes.applyAndVerify(.transferArtifact, to: checkpointURL)
         try HarcMobileCaptureFileSystem.synchronizeDirectory(locations.active)
@@ -442,10 +466,12 @@ public final class HarcMobileDurableMasterWriter {
             )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        try HarcMobileCaptureFileSystem.atomicWrite(
-            encoder.encode(result),
-            to: metadataURL
-        )
+        let data = try encoder.encode(result)
+        guard result.discontinuities.count <= CaptureMetadataLimits.discontinuities,
+              data.count <= CaptureMetadataLimits.bytes else {
+            throw HarcMobileCaptureStorageError.metadataCapacityExceeded
+        }
+        try HarcMobileCaptureFileSystem.atomicWrite(data, to: metadataURL)
         try attributes.applyAndVerify(.transferArtifact, to: metadataURL)
         try HarcMobileCaptureFileSystem.synchronizeDirectory(locations.finalized)
     }
@@ -588,11 +614,11 @@ public enum HarcMobileCaptureRecovery {
         defer { Darwin.close(descriptor) }
         var info = stat()
         guard fstat(descriptor, &info) == 0,
-              info.st_size > 0, info.st_size <= 1_048_576 else {
+              info.st_size > 0, info.st_size <= CaptureMetadataLimits.bytes else {
             throw HarcMobileCaptureStorageError.corruptCheckpoint(name)
         }
         let data = try FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
-            .read(upToCount: 1_048_577) ?? Data()
+            .read(upToCount: CaptureMetadataLimits.bytes + 1) ?? Data()
         guard data.count == Int(info.st_size) else {
             throw HarcMobileCaptureStorageError.corruptCheckpoint(name)
         }
@@ -603,7 +629,7 @@ public enum HarcMobileCaptureRecovery {
               decoded.producingDeviceID == producingDeviceID,
               decoded.masterFileURL.isFileURL,
               decoded.masterFileURL.lastPathComponent == currentURL.lastPathComponent,
-              decoded.discontinuities.count <= 4_096 else {
+              decoded.discontinuities.count <= CaptureMetadataLimits.discontinuities else {
             throw HarcMobileCaptureStorageError.corruptCheckpoint(name)
         }
         // Re-run construction invariants; synthesized Codable decoding does
@@ -664,7 +690,7 @@ public enum HarcMobileCaptureRecovery {
         precedingDiscontinuityReason: CaptureDiscontinuityReason? = nil
     ) throws -> HarcMobileFinalizedMaster? {
         let data = try Data(contentsOf: checkpointURL)
-        guard data.count <= 1_048_576 else {
+        guard data.count <= CaptureMetadataLimits.bytes else {
             throw HarcMobileCaptureStorageError.corruptCheckpoint(
                 checkpointURL.lastPathComponent
             )
@@ -676,7 +702,7 @@ public enum HarcMobileCaptureRecovery {
         guard checkpoint.version == HarcMobileCaptureCheckpoint.version,
               checkpoint.originRecordingID.deviceID
                 == checkpoint.producingDeviceID,
-              checkpoint.discontinuities.count <= 4_096 else {
+              checkpoint.discontinuities.count <= CaptureMetadataLimits.discontinuities else {
             throw HarcMobileCaptureStorageError.corruptCheckpoint(
                 checkpointURL.lastPathComponent
             )

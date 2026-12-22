@@ -165,6 +165,7 @@ public struct HarcMobileCaptureLocations: Equatable, Sendable {
 }
 
 public enum HarcMobileCaptureStorageError: Error, Equatable, Sendable {
+    case metadataCapacityExceeded
     case nonFileURL(String)
     case unsafeArtifact(String)
     case missingArtifact(String)

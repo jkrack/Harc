@@ -114,6 +114,10 @@ final class HarcMobileFinalizationRecoveryTests: XCTestCase {
                 XCTAssertEqual(registered.count, 1)
                 XCTAssertEqual(master.totalCanonicalFrames, 80_000)
                 XCTAssertEqual(master.finalizationReason, .writerFailure)
+                guard case .failed(let message) = owner.state else {
+                    return XCTFail("Recovered writer failure was presented as a complete save")
+                }
+                XCTAssertTrue(message.contains("last save"))
             } else {
                 XCTAssertTrue(registered.isEmpty)
                 guard case .failed = owner.state else { return XCTFail("No durable audio") }
