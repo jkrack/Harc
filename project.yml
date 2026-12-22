@@ -231,6 +231,7 @@ targets:
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         HarcBuildSHA: "$(HARC_BUILD_SHA)"
+        HarcSigningTeamIdentifier: "$(DEVELOPMENT_TEAM)"
         ITSAppUsesNonExemptEncryption: false
         NSMicrophoneUsageDescription: "Harc records microphone audio only when you explicitly start a recording."
         NSCameraUsageDescription: "Harc uses the camera to scan a short-lived pairing code shown by your Harc host."

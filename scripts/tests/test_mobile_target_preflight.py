@@ -11,6 +11,7 @@ APP = '''  HarcMobile:
     info:
       properties:
         HarcBuildSHA: "$(HARC_BUILD_SHA)"
+        HarcSigningTeamIdentifier: "$(DEVELOPMENT_TEAM)"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.harc.HarcMobile
@@ -76,7 +77,7 @@ class MobileTargetPreflightTests(unittest.TestCase):
     def test_widget_cannot_supply_missing_app_requirements(self):
         requirements = [line for line in APP.splitlines(keepends=True)
                         if any(key in line for key in (
-                            'deploymentTarget:', 'HarcBuildSHA:',
+                            'deploymentTarget:', 'HarcBuildSHA:', 'HarcSigningTeamIdentifier:',
                             'PRODUCT_BUNDLE_IDENTIFIER:', 'TARGETED_DEVICE_FAMILY:',
                             'SUPPORTS_MACCATALYST:', 'SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD:',
                             'HARC_BUILD_SHA:'))]
