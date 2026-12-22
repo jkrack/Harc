@@ -52,7 +52,15 @@ final class HarcMobileBackgroundSessionBridge {
     private let makeClient: MakeClient
     private var session: Session?
     private var opening: Task<Session, Error>?
-    private var pending: [() -> Void] = []
+
+    @MainActor
+    private final class Wake {
+        var handlers: [() -> Void]
+        init(_ handler: @escaping () -> Void) { handlers = [handler] }
+        func complete() { handlers.forEach { $0() } }
+    }
+
+    private var pending: Wake?
     private var lockedReconciliation: HarcMobileBackgroundReconciliation?
     private weak var coordinator: HarcMobileTransferCoordinator?
 
@@ -81,6 +89,7 @@ final class HarcMobileBackgroundSessionBridge {
             }
             let session = Session(store: store, client: client)
             self.session = session
+            if let pending { arm(pending, on: client) }
             return session
         }
         opening = task
@@ -94,7 +103,7 @@ final class HarcMobileBackgroundSessionBridge {
     func reconcileIfIdle() {
         // An already completed OS task may be absent from getAllTasks while
         // its signed response is still queued. Do not retire its mapping.
-        guard lockedReconciliation == nil, pending.isEmpty else { return }
+        guard lockedReconciliation == nil, pending == nil else { return }
         coordinator?.reconcileBackgroundUploads()
     }
 
@@ -103,34 +112,61 @@ final class HarcMobileBackgroundSessionBridge {
             completionHandler()
             return
         }
-        pending.append(completionHandler)
-        guard pending.count == 1 else { return }
-        Task {
-            do {
-                let session = try await prepare(open: restore)
-                try session.client.installBackgroundEventsCompletionHandler(
-                    sessionIdentifier: identifier
-                ) {
-                    // The transport gate delivers on main after finish-events
-                    // and every verification / transaction, in either order.
-                    MainActor.assumeIsolated { self.finishEvents(session.client) }
+        if let session {
+            // Invalidate any suspended inventory in this same UIKit turn.
+            arm(Wake(completionHandler), on: session.client)
+        } else if let pending {
+            pending.handlers.append(completionHandler)
+        } else {
+            let wake = Wake(completionHandler)
+            pending = wake
+            Task {
+                do {
+                    _ = try await prepare(open: restore)
+                } catch {
+                    // Before first unlock there is no session to drain.
+                    guard pending === wake, session == nil else { return }
+                    pending = nil
+                    wake.complete()
                 }
-            } catch {
-                // Before first unlock (or on open failure) there is no session
-                // to drain. Keep the outbox intact for a later wake or unlock.
-                let handlers = pending
-                pending.removeAll()
-                handlers.forEach { $0() }
             }
         }
     }
 
-    private func finishEvents(_ client: Client) {
-        let handlers = pending
-        pending.removeAll()
+    private func arm(_ wake: Wake, on client: Client) {
+        do {
+            try client.installBackgroundEventsCompletionHandler(
+                sessionIdentifier: HarcBackgroundURLSessionConfigurationV1.stableIdentifier
+            ) {
+                MainActor.assumeIsolated { self.finishEvents(wake, on: client) }
+            }
+            pending = wake
+        } catch HarcBackgroundURLSessionUploadError.duplicateBackgroundCompletionHandler {
+            // Only the gate knows whether the last finish has been consumed.
+            // Its lock still saw a live handler, so join that exact wake.
+            if let pending, pending !== wake {
+                pending.handlers.append(contentsOf: wake.handlers)
+            } else {
+                assertionFailure("Background session handler has no matching wake")
+                wake.complete()
+            }
+        } catch {
+            if pending === wake { pending = nil }
+            wake.complete()
+        }
+    }
+
+    private func finishEvents(_ wake: Wake, on client: Client) {
+        // A new handler may already be armed while this delivery waited on
+        // main. Its own finish will request the next inventory.
+        guard pending === wake else {
+            wake.complete()
+            return
+        }
+        pending = nil
         if coordinator != nil, lockedReconciliation == nil {
             reconcileIfIdle()
-            handlers.forEach { $0() }
+            wake.complete()
             return
         }
 
@@ -153,7 +189,7 @@ final class HarcMobileBackgroundSessionBridge {
         )
         Task {
             await pass.value
-            handlers.forEach { $0() }
+            wake.complete()
         }
     }
 }

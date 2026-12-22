@@ -16,6 +16,7 @@ public enum HarcBackgroundURLSessionUploadError:
     case bodyUnavailable
     case bodyIntegrityMismatch
     case sessionNotInstalled
+    case inventorySuperseded
     case taskIdentityMismatch
     case taskIdentityAllocationExhausted
     case missingTaskMapping
@@ -435,7 +436,8 @@ protocol HarcBackgroundUploadPersistenceV1: Sendable {
     ) throws
     func taskMappings() throws -> [StoredBackgroundTaskMapping]
     func reconcileTasks(
-        _ observed: Set<SystemBackgroundTaskIdentity>
+        _ observed: Set<SystemBackgroundTaskIdentity>,
+        validateBeforeCommit: @Sendable () throws -> Void
     ) throws -> BackgroundTaskReconciliation
     func activeHostTrust(
         for tuple: AdoptedTrustTuple
@@ -506,10 +508,11 @@ final class HarcTransferStoreBackgroundUploadPersistenceV1:
     }
 
     func reconcileTasks(
-        _ observed: Set<SystemBackgroundTaskIdentity>
+        _ observed: Set<SystemBackgroundTaskIdentity>,
+        validateBeforeCommit: @Sendable () throws -> Void
     ) throws -> BackgroundTaskReconciliation {
         try store.reconcileBackgroundTasks(
-            observedSystemTasks: observed
+            observedSystemTasks: observed, validateBeforeCommit: validateBeforeCommit
         )
     }
 
@@ -851,6 +854,7 @@ actor HarcBackgroundUploadCoordinatorV1 {
 
     private let persistence: any HarcBackgroundUploadPersistenceV1
     private let session: any HarcBackgroundUploadSessionV1
+    private let completionGate: HarcBackgroundEventCompletionGateV1
     private let acknowledgementValidator:
         any BatchAcknowledgementEvidenceValidating
     private let verifyBody: BodyVerifier
@@ -859,6 +863,7 @@ actor HarcBackgroundUploadCoordinatorV1 {
     init(
         persistence: any HarcBackgroundUploadPersistenceV1,
         session: any HarcBackgroundUploadSessionV1,
+        completionGate: HarcBackgroundEventCompletionGateV1 = .init(),
         acknowledgementValidator:
             any BatchAcknowledgementEvidenceValidating =
                 HarcBatchAcknowledgementCodecV1(),
@@ -868,6 +873,7 @@ actor HarcBackgroundUploadCoordinatorV1 {
     ) {
         self.persistence = persistence
         self.session = session
+        self.completionGate = completionGate
         self.acknowledgementValidator = acknowledgementValidator
         self.verifyBody = verifyBody
         self.now = now
@@ -896,7 +902,10 @@ actor HarcBackgroundUploadCoordinatorV1 {
 
     func reconcileAfterRelaunch() async throws
         -> HarcBackgroundUploadRelaunchResultV1 {
+        let generation = try completionGate.inventoryGeneration()
         let tasks = try await session.allTasks()
+        try completionGate.validateInventory(generation)
+        var invalid: [any HarcBackgroundUploadSystemTaskV1] = []
         let mappings = try persistence.taskMappings()
         let mappingsByIdentity = Dictionary(
             uniqueKeysWithValues: mappings.map { ($0.identity, $0) }
@@ -914,7 +923,7 @@ actor HarcBackgroundUploadCoordinatorV1 {
                     taskIdentifier: task.taskIdentifier
                 )
             } catch {
-                task.cancel()
+                invalid.append(task)
                 continue
             }
             guard task.state == .running || task.state == .suspended,
@@ -932,14 +941,18 @@ actor HarcBackgroundUploadCoordinatorV1 {
                         job: job
                     ),
                   job.capability.expiresAt > now() else {
-                task.cancel()
+                invalid.append(task)
                 continue
             }
             validObserved.insert(identity)
             validTasks[identity] = task
         }
 
-        let reconciliation = try persistence.reconcileTasks(validObserved)
+        // No task effects until the same generation wins the SQLite write.
+        let reconciliation = try persistence.reconcileTasks(validObserved) { [completionGate] in
+            try completionGate.validateInventory(generation)
+        }
+        for task in invalid { task.cancel() }
         for identity in reconciliation.orphanedSystemTasks {
             tasks.first(where: {
                 $0.taskIdentifier == identity.taskIdentifier
@@ -1055,7 +1068,7 @@ actor HarcBackgroundUploadCoordinatorV1 {
         if let error = error as? HarcBackgroundURLSessionUploadError {
             switch error {
             case .transportFailed, .capabilityExpired, .bodyUnavailable,
-                 .sessionNotInstalled, .taskIdentityAllocationExhausted:
+                 .sessionNotInstalled, .inventorySuperseded, .taskIdentityAllocationExhausted:
                 return .failedRecoverable
             case .serverRejected(let statusCode):
                 return [408, 425, 429, 500, 502, 503, 504, 507]
@@ -1186,6 +1199,25 @@ actor HarcBackgroundUploadCoordinatorV1 {
 
 final class HarcBackgroundEventCompletionGateV1: @unchecked Sendable {
     private let lock = NSLock()
+    private var generation: UInt64 = 0
+
+    // Registration and inventory admission share a linearization point.
+    // Never hold this lock across SQLite, file I/O or an actor suspension.
+    func inventoryGeneration() throws -> UInt64 {
+        try lock.withLock {
+            guard completionHandler == nil else {
+                throw HarcBackgroundURLSessionUploadError.inventorySuperseded
+            }
+            return generation
+        }
+    }
+
+    func validateInventory(_ expected: UInt64) throws {
+        guard try inventoryGeneration() == expected else {
+            throw HarcBackgroundURLSessionUploadError.inventorySuperseded
+        }
+    }
+
     private var pendingWork = 0
     private var systemFinishedEvents = false
     private var completionHandler: (@Sendable () -> Void)?
@@ -1200,6 +1232,7 @@ final class HarcBackgroundEventCompletionGateV1: @unchecked Sendable {
             throw HarcBackgroundURLSessionUploadError
                 .duplicateBackgroundCompletionHandler
         }
+        generation &+= 1
         self.completionHandler = completionHandler
         deliver = takeDeliverableLocked()
         lock.unlock()
@@ -1504,20 +1537,23 @@ public final class HarcBackgroundURLSessionUploadClientV1:
         )
     }
 
-    package static func make(
+    static func make(
         store: HarcTransferStore,
         configuration: URLSessionConfiguration,
         now: @escaping @Sendable () -> Date,
+        systemSession: (any HarcBackgroundUploadSessionV1)? = nil,
         completionReporter: @escaping CompletionReporter = { _ in },
         failureReporter: @escaping FailureReporter = { _ in }
     ) -> HarcBackgroundURLSessionUploadClientV1 {
         let persistence = HarcTransferStoreBackgroundUploadPersistenceV1(
             store: store
         )
+        let completionGate = HarcBackgroundEventCompletionGateV1()
         let sessionBox = HarcBackgroundUploadSessionBoxV1()
         let coordinator = HarcBackgroundUploadCoordinatorV1(
             persistence: persistence,
-            session: sessionBox,
+            session: systemSession ?? sessionBox,
+            completionGate: completionGate,
             now: now
         )
         let trustCoordinator = HarcTransportTrustCoordinator(
@@ -1527,7 +1563,6 @@ public final class HarcBackgroundURLSessionUploadClientV1:
         let pinnedTrust = HarcPinnedURLSessionTrustDelegate(
             trustCoordinator: trustCoordinator
         )
-        let completionGate = HarcBackgroundEventCompletionGateV1()
         let delegate = HarcBackgroundURLSessionDelegateV1(
             pinnedTrustDelegate: pinnedTrust,
             completionGate: completionGate

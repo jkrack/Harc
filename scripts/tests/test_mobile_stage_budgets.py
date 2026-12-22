@@ -278,6 +278,8 @@ print(Path('summary.json' if sys.argv[4] == 'summary' else 'tree.json').read_tex
             'testLockedRelaunchPersistsVerifiedACKBeforeEveryCompletion',
             'testLockedWakeFailsClosedThenRetriesAndRejectsTampering',
             'testSwipeQuitWaitsForManualLaunchAndKeepsOneRetry',
+            'testNewWakeInvalidatesLockedAndUnlockInventories',
+            'testQueuedMainDeliveryCannotConsumeTheNextWake',
         ))
         protected_cache_suite = 'HarcMobileAppTests/HarcMobileProtectedLibraryCacheTests'
         detail_suites.append(protected_cache_suite)

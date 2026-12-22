@@ -979,8 +979,10 @@ private final class BackgroundUploadPersistenceFake:
     }
 
     func reconcileTasks(
-        _ observed: Set<SystemBackgroundTaskIdentity>
+        _ observed: Set<SystemBackgroundTaskIdentity>,
+        validateBeforeCommit: @Sendable () throws -> Void
     ) throws -> BackgroundTaskReconciliation {
+        try validateBeforeCommit()
         lastObservedTasks = observed
         let persistedByIdentity = Dictionary(
             uniqueKeysWithValues: mappings.map { ($0.identity, $0) }
