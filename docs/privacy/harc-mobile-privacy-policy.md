@@ -1,12 +1,18 @@
 # Harc Mobile Privacy Policy
 
-Last updated December 19, 2026
+Last updated December 22, 2026
 
-Harc saves recordings on your iPhone first. You can record without an account,
-a Mac or an internet connection. If you pair a Mac, Harc syncs only with the
-Mac you approve (your **Host**). The optional Harc Remote service can help
-your devices connect. It keeps some connection details, but it cannot read
-your recordings or other Library content.
+**Recording works offline.** Harc saves recordings on your iPhone first.
+You don’t need an internet connection, a Mac or an account to record.
+
+**Pairing and sync.** Your iPhone first tries to connect directly to
+your Mac, for example over local Wi-Fi. Harc syncs only with the Mac you approve
+(your **Host**).
+
+**Harc Remote is optional.** If a direct connection fails, as it might
+when you’re away from home, Harc Remote can help your iPhone reach your
+Mac through Cloudflare’s relay. The relay keeps some connection details
+and cannot read your recordings or other Library content.
 
 ## What stays on your devices
 
@@ -32,10 +38,11 @@ the iPhone app can erase recordings that have not transferred.
 
 ## What Harc Remote can see
 
-Harc Remote is off by default on the Mac. When enabled, the Mac connects
-to Cloudflare and can register a route even if you pair over local Wi-Fi.
-Your iPhone tries a direct connection first. If that fails and it has a
-route, it can automatically try Cloudflare’s relay for pairing or sync.
+Harc Remote is off by default on the Mac. If you turn it on, your Mac
+connects to Cloudflare and can register a route during setup even if you
+pair over local Wi-Fi. If a direct connection fails, your iPhone can
+automatically try that route for pairing or sync. An iPhone with a saved
+route may still try the relay after you turn Harc Remote off on your Mac.
 
 Your Library content is encrypted end to end between your devices. Neither
 Cloudflare nor Harc’s developer gets the keys to read it. The relay forwards
@@ -47,23 +54,31 @@ does not put IP addresses in its route or session records. Cloudflare may
 keep separate network and security records under its
 [privacy policy](https://www.cloudflare.com/privacypolicy/).
 
-To connect the right devices, check access and prevent abuse, Harc stores
-these details on Cloudflare. Harc’s developer can access these records.
+## Why the relay keeps connection details
 
-- **Routes.** The Mac has a random ID for remote connections. Pairing uses
-  a one-time invitation. With Harc Remote on, the Mac creates a new random
-  route ID for each pairing you approve. The relay can link repeat requests
-  to the same approval and group routes under the same Mac.
-- **Access checks.** The relay receives access codes and stores one-way
-  checks of them (hashes). It records each route’s type, expiry, use status,
-  remaining connection allowance and when it was last updated. A
-  separate Host credential hash lets the Mac reconnect.
-- **Sessions.** The relay keeps session IDs, the Mac’s route ID, access code
-  hashes for both sides, which side has connected, and start and expiry
-  times. It checks when data last moved to close idle connections.
+Harc’s relay is configured to keep per-connection logging off. It doesn’t
+need a separate history of every connection to work. It does need the
+following records, which Harc stores on Cloudflare. Harc’s developer can
+access them.
 
-Harc does not use this information for advertising or tracking across apps
-or websites.
+- **Pairing and access.** A random ID directs requests to the right Mac.
+  Pairing uses a one-time invitation. With Harc Remote on, your Mac creates
+  a separate random route ID for each pairing you approve. The relay
+  receives access codes and stores one-way checks of them (hashes), plus
+  each route’s type, expiry and use status. The relay uses these records
+  to check permission. Your Mac can revoke an individual route. The relay
+  keeps a separate credential hash to recognize your Mac when it reconnects.
+- **Sessions.** To connect your iPhone and Mac, the relay keeps a
+  session ID, the Mac’s route ID, access code hashes for both sides,
+  which side has connected, and start and expiry times. It checks when
+  data last moved so it can close idle connections.
+- **Rate limits.** To prevent abuse, the relay limits how often a route
+  can be used. It stores how many connection attempts remain and when it
+  last updated that allowance.
+
+These records can link repeat requests to the same approval and group
+routes under the same Mac. Harc does not use this information for
+advertising or tracking across apps or websites.
 
 ## How long connection details last
 
@@ -73,11 +88,12 @@ route for **366 days** unless revoked sooner. The separate Host credential
 hash has no expiry. It lets the Mac reconnect even after a device route
 expires.
 
-**Sessions.** A session has a 24-hour time limit and a two-minute idle
-timeout. The relay normally releases the session’s reservation when the
-connection closes. If it misses that signal, the reservation lasts up to
-24 hours from the start of the session. The relay’s scheduled cleanup of
-individual session data can be delayed or retried.
+**Sessions.** A session lasts at most 24 hours and times out after two
+minutes of inactivity. The relay reserves a connection slot for your Mac
+and normally releases it when the connection closes. Even if the relay
+misses that signal, the reservation expires 24 hours after the session
+starts. The stored record can remain after the reservation expires.
+Scheduled cleanup of individual session data can be delayed or retried.
 
 **Cleanup.** Records can remain after access expires. A later route
 authorization for the same Mac clears expired routes. A later session
