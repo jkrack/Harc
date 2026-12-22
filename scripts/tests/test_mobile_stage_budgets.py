@@ -274,6 +274,13 @@ print(Path('summary.json' if sys.argv[4] == 'summary' else 'tree.json').read_tex
                             'testCanonicalPlaybackPreservesRPCStatusWithoutTransportCause')
         detail_cases.extend('HarcMobileAppTests/HarcMobileLibraryRefreshPresentationTests/' + name
                             for name in ('interruptedFullResyncAndRetry', 'repeatedFullResyncIsBounded'))
+        detail_cases.extend('HarcMobileAppTests/HarcMobileUploadPreparationTests/' + name for name in (
+            'testLockedRelaunchPersistsVerifiedACKBeforeEveryCompletion',
+            'testLockedWakeFailsClosedThenRetriesAndRejectsTampering',
+            'testSwipeQuitWaitsForManualLaunchAndKeepsOneRetry',
+            'testNewWakeInvalidatesLockedAndUnlockInventories',
+            'testQueuedMainDeliveryCannotConsumeTheNextWake',
+        ))
         protected_cache_suite = 'HarcMobileAppTests/HarcMobileProtectedLibraryCacheTests'
         detail_suites.append(protected_cache_suite)
         detail_cases.extend(protected_cache_suite + '/' + name for name in (

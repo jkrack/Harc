@@ -34,6 +34,29 @@ struct BackgroundACKAtomicityTests {
         }
     }
 
+    @Test("wake invalidation at inventory commit rolls back the absent task and batch")
+    func staleInventoryRollsBack() throws {
+        struct NewWake: Error {}
+        let fixture = try Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let store = try fixture.openStore()
+        try fixture.prepare(in: store)
+        let mappings = try store.taskMappings()
+        let batch = try store.backgroundBatch(id: fixture.batch.batchID)
+        do {
+            _ = try store.reconcileBackgroundTasks(observedSystemTasks: []) {
+                throw NewWake()
+            }
+            Issue.record("Expected superseded inventory")
+        } catch is NewWake {}
+        let reopened = try fixture.openStore()
+        #expect(try reopened.taskMappings() == mappings)
+        #expect(try reopened.backgroundBatch(id: fixture.batch.batchID) == batch)
+        try reopened.persistVerifiedBatchACK(fixture.acknowledgement)
+        #expect(try reopened.taskMappings().map(\.state) == [.completed])
+        try fixture.expectFilesUnchanged()
+    }
+
     @Test("late ACK writes roll back completely across reopen and remain retryable",
           arguments: FailurePoint.allCases)
     func lateACKFailureRollsBack(point: FailurePoint) throws {

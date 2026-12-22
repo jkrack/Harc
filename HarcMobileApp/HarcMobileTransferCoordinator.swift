@@ -423,6 +423,8 @@ final class HarcMobileTransferCoordinator {
                     retryPending()
                     return
                 }
+                // The wake owns the next pass after all its responses drain.
+                if error as? HarcBackgroundURLSessionUploadError == .inventorySuperseded { return }
                 refreshLocalRecordings()
                 state = .retryNeeded(
                     recordingUUID: UUID(),
