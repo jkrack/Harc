@@ -284,7 +284,14 @@ final class HarcMobileCapturePipeline: @unchecked Sendable {
     private func drain(_ input: HarcMobileCaptureInput) throws {
         while let lease = input.handoff.take() {
             defer { input.handoff.release(lease) }
-            let observedInputGap = inputGapBefore(lease, input: input)
+            if inputGapBefore(lease, input: input) {
+                // Capture the boundary before conversion consumes the new
+                // buffer, even if the filter emits no samples on this call.
+                try writer.stageBufferOverrun(
+                    afterBufferedFrames: input.converter.bufferedCanonicalFrameCount,
+                    at: Date(), monotonic: DispatchTime.now().uptimeNanoseconds
+                )
+            }
             levelMeter.observe(lease.buffer)
             let bytes = try input.converter.convert(lease.buffer)
             input.lastInputHostTime = lease.hostTime
@@ -298,13 +305,6 @@ final class HarcMobileCapturePipeline: @unchecked Sendable {
                 endedMonotonicNanoseconds: monotonic
             )
             levelMeter.observeDurableFrames(writer.durableCanonicalFrameCount)
-            if observedInputGap {
-                try recordDiscontinuity(
-                    .bufferOverrun,
-                    at: now,
-                    monotonic: monotonic
-                )
-            }
         }
     }
 

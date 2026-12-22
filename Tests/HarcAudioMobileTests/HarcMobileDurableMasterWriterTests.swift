@@ -343,6 +343,39 @@ struct HarcMobileDurableMasterWriterTests {
         #expect(try fixture.reopen().isEmpty)
     }
 
+    @Test("reopen includes only input gaps reached by the published prefix")
+    func bufferedGapsAtPublication() throws {
+        let fixture = try Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let writer = try fixture.writer()
+        let pcm = patternedPCM(frames: 80_511)
+        try writer.appendCanonicalPCM(
+            pcm.prefix(79_990 * 2), endedAt: fixture.started.addingTimeInterval(4.99),
+            endedMonotonicNanoseconds: 5_990_000_000
+        )
+        for heldFrames: UInt64 in [9, 11] {
+            try writer.stageBufferOverrun(
+                afterBufferedFrames: heldFrames, at: fixture.started.addingTimeInterval(5),
+                monotonic: 6_000_000_000
+            )
+        }
+        let fault = HarcMobileCaptureStorageError.posix(operation: "injected", code: EIO)
+        writer.checkpointFaultForTesting = { stage, _ in
+            if stage == .afterPublication { throw fault }
+        }
+        #expect(throws: fault) {
+            try writer.appendCanonicalPCM(
+                pcm.dropFirst(79_990 * 2), endedAt: fixture.started.addingTimeInterval(5.0319375),
+                endedMonotonicNanoseconds: 6_031_937_500
+            )
+        }
+        let master = try #require(fixture.reopen().first)
+        try checkMaster(master, pcm: pcm.prefix(160_000))
+        #expect(master.discontinuities.map(\.reason) == [.bufferOverrun, .recovery])
+        #expect(master.discontinuities.map(\.affectedFrames.startFrame) == [79_999, 80_000])
+        #expect(master.captureEndedMonotonicNanoseconds == 6_000_000_000)
+    }
+
     @Test("quota partway through a slice preserves complete writes and repairs a torn tail")
     func partialAppendFailure() throws {
         let fixture = try Fixture()

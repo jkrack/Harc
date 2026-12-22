@@ -1,4 +1,5 @@
 import AVFoundation
+import CryptoKit
 import Foundation
 import HarcAudioMobile
 import HarcDomain
@@ -6,6 +7,115 @@ import XCTest
 @testable import HarcMobile
 
 final class HarcMobileCapturePipelineTests: XCTestCase {
+    func testDroppedBufferBeforeCheckpointSurvivesQuotaRecovery() async throws {
+        try await checkGap(
+            rate: 16_000, counts: [16_000, 16_000, 16_000, 16_000, 15_999, 512],
+            gapBefore: 5, expectedBoundary: 79_999, quota: 160_000
+        )
+    }
+
+    func testDroppedBufferMarksFirstPostGapSampleOnNormalStop() async throws {
+        try await checkGap(
+            rate: 16_000, counts: [16_000, 16_000, 16_000, 16_000, 15_999, 512],
+            gapBefore: 5, expectedBoundary: 79_999
+        )
+    }
+
+    func testHostTimeGapOnEmptyConversionSurvivesBufferedOutput() async throws {
+        try await checkGap(
+            rate: 48_000, counts: [48, 3, 2_400], gapBefore: 1, expectedBoundary: 16
+        )
+    }
+
+    func testHostTimeGapOnEmptyConversionSurvivesFinalDrain() async throws {
+        try await checkGap(
+            rate: 48_000, counts: [48, 3], gapBefore: 1, expectedBoundary: 16
+        )
+    }
+
+    private func checkGap(
+        rate: Double, counts: [Int], gapBefore: Int, expectedBoundary: UInt64,
+        quota: UInt64? = nil
+    ) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let format = try XCTUnwrap(AVAudioFormat(
+            standardFormatWithSampleRate: rate, channels: 1
+        ))
+        // Reference conversion uses the same accepted input, with no dropped
+        // buffer and no checkpointing. Compare every sample, including the tail.
+        let reference = try HarcMobileCanonicalPCMConverter(inputFormat: format)
+        var buffers: [AVAudioPCMBuffer] = []
+        var pcm = Data()
+        for (index, count) in counts.enumerated() {
+            let buffer = try makeBuffer(
+                format: format, frameCount: AVAudioFrameCount(count),
+                value: index < gapBefore ? 0.25 : -0.5
+            )
+            let converted = try reference.convert(buffer)
+            if rate == 48_000 && index == gapBefore {
+                XCTAssertTrue(converted.isEmpty)
+            }
+            pcm.append(converted)
+            buffers.append(buffer)
+        }
+        pcm.append(try reference.finish())
+        XCTAssertEqual(pcm.count / 2, Int(Double(counts.reduce(0, +)) * 16_000 / rate))
+        let expected = pcm.prefix(Int(quota ?? UInt64(pcm.count)))
+        let completed = expectation(description: "capture completed")
+        let pipeline = try HarcMobileCapturePipeline(
+            locations: HarcMobileCaptureLocations(applicationSupportRoot: root),
+            producingDeviceID: DeviceID(Data(repeating: 0x57, count: 32)),
+            inputFormat: format, tapFrameCapacity: 16_000,
+            captureStartedAt: Date().addingTimeInterval(-6),
+            captureStartedMonotonicNanoseconds: 0,
+            storageAttributes: NoopStorageAttributes(),
+            storageExhaustionAfterCanonicalBytesForTesting: quota
+        ) { result in
+            defer { completed.fulfill() }
+            do {
+                let master = try result.get()
+                XCTAssertEqual(master.finalizationReason, quota == nil ? .userStopped : .storageExhausted)
+                XCTAssertEqual(master.totalCanonicalFrames, UInt64(expected.count / 2))
+                let actual = try Data(contentsOf: master.masterFileURL).dropFirst(44)
+                XCTAssertTrue(actual.elementsEqual(expected))
+                let hash = try CanonicalPCMHash(Data(SHA256.hash(data: expected)))
+                XCTAssertEqual(master.canonicalPCMSHA256, hash)
+                XCTAssertEqual(master.discontinuities.map(\.reason), quota == nil
+                    ? [.bufferOverrun] : [.bufferOverrun, .writerFailure, .recovery])
+                let gap = try XCTUnwrap(master.discontinuities.first)
+                XCTAssertEqual(gap.affectedFrames.startFrame, expectedBoundary)
+                XCTAssertEqual(gap.affectedFrames.endFrameExclusive, expectedBoundary)
+                XCTAssertEqual(gap.canonicalizationPolicy, .annotateGapWithoutInsertedSilence)
+            } catch {
+                XCTFail("Expected a master with a gap, got \(error)")
+            }
+        }
+        var frames = 0
+        for (index, buffer) in buffers.enumerated() {
+            if index == gapBefore {
+                if rate == 16_000 {
+                    // Too large for a handoff slot. Keep host times contiguous
+                    // so the following lease's actual drop count is the signal.
+                    pipeline.initialInput.offer(
+                        try makeBuffer(format: format, frameCount: 16_001, value: 0.75),
+                        hostTime: AVAudioTime.hostTime(forSeconds: Double(frames) / rate)
+                    )
+                } else {
+                    frames += 4_800
+                }
+            }
+            pipeline.initialInput.offer(
+                buffer, hostTime: AVAudioTime.hostTime(forSeconds: Double(frames) / rate)
+            )
+            frames += Int(buffer.frameLength)
+        }
+        pipeline.requestFinish(reason: .userStopped)
+        pipeline.start()
+        let outcome = await XCTWaiter.fulfillment(of: [completed], timeout: 5)
+        XCTAssertEqual(outcome, .completed)
+    }
+
     func testQuotaInsideConvertedBufferReportsOnlyDurablePrefix() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

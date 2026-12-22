@@ -118,6 +118,7 @@ public final class HarcMobileDurableMasterWriter {
     private var lastEndedAt: Date
     private var lastEndedMonotonicNanoseconds: UInt64
     private var discontinuities: [CaptureDiscontinuity] = []
+    private var pendingInputGaps: [CaptureDiscontinuity] = []
     private var closed = false
 
     enum CheckpointStage: CaseIterable {
@@ -232,7 +233,7 @@ public final class HarcMobileDurableMasterWriter {
                 lastEndedMonotonicNanoseconds = endedMonotonicNanoseconds - min(
                     tailNanos, endedMonotonicNanoseconds - lastEndedMonotonicNanoseconds
                 )
-                if totalFrames - durableFrames == Self.checkpointFrames {
+                if totalFrames - durableFrames == Self.checkpointFrames || inputGapReached {
                     try checkpoint(force: false)
                 }
             }
@@ -245,12 +246,52 @@ public final class HarcMobileDurableMasterWriter {
         }
     }
 
+    /// A gap can be known before its pre-gap PCM leaves the converter.
+    /// Keep the marker out of shorter prefixes and include it atomically in
+    /// the first checkpoint that reaches its boundary.
+    public func stageBufferOverrun(
+        afterBufferedFrames buffered: UInt64, at wallTime: Date, monotonic: UInt64
+    ) throws {
+        guard !closed else { throw HarcMobileCaptureStorageError.writerClosed }
+        let (boundary, overflow) = totalFrames.addingReportingOverflow(buffered)
+        guard !overflow,
+              boundary >= (pendingInputGaps.last?.affectedFrames.startFrame ?? totalFrames),
+              discontinuities.count + pendingInputGaps.count < Self.maximumDiscontinuities else {
+            throw HarcMobileCaptureStorageError.corruptCheckpoint("buffer overrun")
+        }
+        pendingInputGaps.append(try CaptureDiscontinuity(
+            recordingID: originRecordingID, monotonicTimeNanoseconds: monotonic,
+            wallTime: wallTime, reason: .bufferOverrun,
+            affectedFrames: CanonicalFrameRange(startFrame: boundary, endFrameExclusive: boundary),
+            canonicalizationPolicy: .annotateGapWithoutInsertedSilence
+        ))
+    }
+
+    private var inputGapReached: Bool {
+        guard let first = pendingInputGaps.first else { return false }
+        return first.affectedFrames.startFrame <= totalFrames
+    }
+
+    private func includeReachedInputGaps() throws {
+        while inputGapReached {
+            try includeDiscontinuity(pendingInputGaps[0])
+            pendingInputGaps.removeFirst()
+        }
+    }
+
     public func recordDiscontinuity(
         _ discontinuity: CaptureDiscontinuity
     ) throws {
-        guard !closed else {
-            throw HarcMobileCaptureStorageError.writerClosed
+        guard !closed else { throw HarcMobileCaptureStorageError.writerClosed }
+        try includeReachedInputGaps()
+        guard pendingInputGaps.isEmpty else {
+            throw HarcMobileCaptureStorageError.corruptCheckpoint("undrained input")
         }
+        try includeDiscontinuity(discontinuity)
+        try checkpoint(force: true)
+    }
+
+    private func includeDiscontinuity(_ discontinuity: CaptureDiscontinuity) throws {
         guard discontinuity.recordingID == originRecordingID,
               discontinuity.affectedFrames.endFrameExclusive <= totalFrames,
               discontinuities.count < Self.maximumDiscontinuities,
@@ -269,7 +310,6 @@ public final class HarcMobileDurableMasterWriter {
         lastEndedMonotonicNanoseconds = max(
             lastEndedMonotonicNanoseconds, discontinuity.monotonicTimeNanoseconds
         )
-        try checkpoint(force: true)
     }
 
     public func checkpointNow() throws {
@@ -305,6 +345,9 @@ public final class HarcMobileDurableMasterWriter {
         }
         guard totalFrames > 0 else {
             throw HarcMobileCaptureStorageError.invalidCanonicalBytes
+        }
+        guard (pendingInputGaps.last?.affectedFrames.startFrame ?? 0) <= totalFrames else {
+            throw HarcMobileCaptureStorageError.corruptCheckpoint("undrained input")
         }
         try checkpoint(force: true)
         let hash = try CanonicalPCMHash(Data(hasher.finalize()))
@@ -355,6 +398,7 @@ public final class HarcMobileDurableMasterWriter {
     private func checkpoint(force: Bool) throws {
         guard !closed else { throw HarcMobileCaptureStorageError.writerClosed }
         guard force || totalFrames > durableFrames else { return }
+        try includeReachedInputGaps()
         try checkpointFaultForTesting?(.beforeAudioSync, totalFrames)
         try HarcMobileCaptureFileSystem.synchronize(descriptor)
         let checkpoint = HarcMobileCaptureCheckpoint(
