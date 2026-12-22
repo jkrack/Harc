@@ -203,6 +203,193 @@ struct HarcMobileDurableMasterWriterTests {
         #expect(wav.dropFirst(44) == bytes)
     }
 
+    @Test("an exact or straddling append checkpoints both clocks at frame 80,000",
+          arguments: [1, 512])
+    func crossingCheckpoint(lastBufferFrames: Int) throws {
+        let fixture = try Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let writer = try fixture.writer()
+        let frames = 79_999 + lastBufferFrames
+        let pcm = patternedPCM(frames: frames)
+        try writer.appendCanonicalPCM(
+            pcm.prefix(79_999 * 2),
+            endedAt: fixture.started.addingTimeInterval(4.9999375),
+            endedMonotonicNanoseconds: 5_999_937_500
+        )
+        #expect(writer.durableCanonicalFrameCount == 0)
+        try writer.appendCanonicalPCM(
+            pcm.dropFirst(79_999 * 2),
+            endedAt: fixture.started.addingTimeInterval(Double(frames) / 16_000),
+            endedMonotonicNanoseconds: 1_000_000_000 + UInt64(frames) * 62_500
+        )
+        #expect(writer.acceptedCanonicalFrameCount == UInt64(frames))
+        #expect(writer.durableCanonicalFrameCount == 80_000)
+        try writer.simulateProcessTerminationForTesting()
+        let result = try #require(fixture.reopen().first)
+        try checkMaster(result, pcm: pcm.prefix(160_000))
+        #expect(result.captureEndedAt == fixture.started.addingTimeInterval(5))
+        #expect(result.captureEndedMonotonicNanoseconds == 6_000_000_000)
+        #expect(try fixture.reopen().isEmpty)
+    }
+
+    @Test("one append spans checkpoints and finalizes the exact remaining samples")
+    func multipleCheckpoints() throws {
+        let fixture = try Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let writer = try fixture.writer()
+        let pcm = patternedPCM(frames: 240_017)
+        let end = fixture.started.addingTimeInterval(15.0010625)
+        try writer.appendCanonicalPCM(
+            pcm, endedAt: end, endedMonotonicNanoseconds: 16_001_062_500
+        )
+        #expect(writer.durableCanonicalFrameCount == 240_000)
+        let result = try writer.finalize(reason: .userStopped)
+        try checkMaster(result, pcm: pcm)
+        #expect(result.captureEndedAt == end)
+        #expect(result.captureEndedMonotonicNanoseconds == 16_001_062_500)
+    }
+
+    @Test("queued PCM cannot backdate a recovered cut past the route checkpoint")
+    func queuedAudioAfterRouteChange() throws {
+        let fixture = try Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let writer = try fixture.writer()
+        let pcm = patternedPCM(frames: 80_513)
+        try writer.appendCanonicalPCM(
+            pcm.prefix(4), endedAt: fixture.started,
+            endedMonotonicNanoseconds: 1_000_000_000
+        )
+        let routeTime = fixture.started.addingTimeInterval(1)
+        try writer.recordDiscontinuity(CaptureDiscontinuity(
+            recordingID: writer.originRecordingID,
+            monotonicTimeNanoseconds: 2_000_000_000, wallTime: routeTime,
+            reason: .routeChanged,
+            affectedFrames: CanonicalFrameRange(startFrame: 2, endFrameExclusive: 2),
+            canonicalizationPolicy: .annotateGapWithoutInsertedSilence
+        ))
+        #expect(writer.durableCanonicalFrameCount == 2)
+        try writer.appendCanonicalPCM(
+            pcm.dropFirst(4), endedAt: routeTime.addingTimeInterval(0.001),
+            endedMonotonicNanoseconds: 2_001_000_000
+        )
+        try writer.simulateProcessTerminationForTesting()
+        let master = try #require(fixture.reopen().first)
+        try checkMaster(master, pcm: pcm.prefix(80_002 * 2))
+        #expect(master.discontinuities.map(\.reason) == [.routeChanged, .recovery])
+        #expect(master.captureEndedAt >= routeTime)
+        #expect(master.captureEndedMonotonicNanoseconds >= 2_000_000_000)
+    }
+
+    @Test("interrupted writes never outrun the last checkpoint by more than five seconds",
+          arguments: HarcMobileDurableMasterWriter.CheckpointStage.allCases,
+          [80_000, 160_000, 240_000] as [UInt64])
+    func interruptedCheckpoint(
+        stage: HarcMobileDurableMasterWriter.CheckpointStage, cut: UInt64
+    ) throws {
+        let fixture = try Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let writer = try fixture.writer()
+        let pcm = patternedPCM(frames: cut == 80_000 ? 80_511 : 240_017)
+        let initial = cut == 80_000 ? 79_999 : 0
+        if initial > 0 {
+            try writer.appendCanonicalPCM(
+                pcm.prefix(initial * 2),
+                endedAt: fixture.started.addingTimeInterval(4.9999375),
+                endedMonotonicNanoseconds: 5_999_937_500
+            )
+        }
+        let failure = HarcMobileCaptureStorageError.posix(operation: "injected", code: EIO)
+        writer.checkpointFaultForTesting = { point, frames in
+            if point == stage && frames == cut { throw failure }
+        }
+        #expect(throws: failure) {
+            try writer.appendCanonicalPCM(
+                pcm.dropFirst(initial * 2),
+                endedAt: fixture.started.addingTimeInterval(Double(pcm.count) / 32_000),
+                endedMonotonicNanoseconds: 1_000_000_000 + UInt64(pcm.count / 2) * 62_500
+            )
+        }
+        let partial = fixture.locations.partialMasterURL(
+            recordingUUID: writer.originRecordingID.recordingUUID
+        )
+        let written = try Data(contentsOf: partial).dropFirst(44)
+        #expect(written.elementsEqual(pcm.prefix(Int(cut * 2))))
+        #expect(writer.acceptedCanonicalFrameCount == cut)
+        #expect(writer.durableCanonicalFrameCount == cut - 80_000)
+        #expect(throws: HarcMobileCaptureStorageError.writerClosed) {
+            try writer.appendCanonicalPCM(
+                Data([1, 2]), endedAt: fixture.started.addingTimeInterval(16),
+                endedMonotonicNanoseconds: 17_000_000_000
+            )
+        }
+        #expect(throws: HarcMobileCaptureStorageError.writerClosed) {
+            try writer.checkpointNow()
+        }
+
+        // Atomic publication already synchronized the new file and directory.
+        // Recovery sees it even if the live attribute check never returned.
+        let expected = stage == .afterPublication ? cut : cut - 80_000
+        let recovered = try fixture.reopen()
+        if expected == 0 {
+            #expect(recovered.isEmpty)
+        } else {
+            let master = try #require(recovered.first)
+            try checkMaster(master, pcm: pcm.prefix(Int(expected * 2)))
+            let expectedEnd = fixture.started.addingTimeInterval(Double(expected) / 16_000)
+            #expect(master.captureEndedAt == expectedEnd)
+            #expect(master.captureEndedMonotonicNanoseconds == 1_000_000_000 + expected * 62_500)
+            #expect(master.discontinuities.last?.affectedFrames.startFrame == expected)
+        }
+        #expect(try fixture.reopen().isEmpty)
+    }
+
+    @Test("quota partway through a slice preserves complete writes and repairs a torn tail")
+    func partialAppendFailure() throws {
+        let fixture = try Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let writer = try fixture.writer(storageExhaustionAfterCanonicalBytesForTesting: 160_014)
+        let pcm = patternedPCM(frames: 80_511)
+        #expect(throws: HarcMobileCaptureStorageError.posix(
+            operation: "captureQualificationQuota", code: ENOSPC
+        )) {
+            try writer.appendCanonicalPCM(
+                pcm, endedAt: fixture.started.addingTimeInterval(5.0319375),
+                endedMonotonicNanoseconds: 6_031_937_500
+            )
+        }
+        #expect(writer.acceptedCanonicalFrameCount == 80_007)
+        #expect(writer.durableCanonicalFrameCount == 80_000)
+        let partial = fixture.locations.partialMasterURL(
+            recordingUUID: writer.originRecordingID.recordingUUID
+        )
+        let written = try Data(contentsOf: partial).dropFirst(44)
+        #expect(written.elementsEqual(pcm.prefix(160_014)))
+        // Model an interrupted system write leaving half of the next sample.
+        let file = try FileHandle(forWritingTo: partial)
+        try file.seekToEnd()
+        try file.write(contentsOf: Data([0xff]))
+        try file.close()
+        let recovered = try writer.recoverDurablePrefixAfterFailure(reason: .storageExhausted)
+        let master = try #require(recovered)
+        try checkMaster(master, pcm: pcm.prefix(160_000))
+        #expect(master.discontinuities.map(\.reason) == [.writerFailure, .recovery])
+        #expect(master.captureEndedMonotonicNanoseconds == 6_000_000_000)
+        #expect(try fixture.reopen().isEmpty)
+    }
+
+    private func patternedPCM(frames: Int) -> Data {
+        let samples = (0 ..< frames).map { UInt16(truncatingIfNeeded: $0).littleEndian }
+        return samples.withUnsafeBytes { Data($0) }
+    }
+
+    private func checkMaster(_ master: HarcMobileFinalizedMaster, pcm: Data) throws {
+        #expect(master.totalCanonicalFrames == UInt64(pcm.count / 2))
+        let wav = try Data(contentsOf: master.masterFileURL)
+        #expect(wav.count == 44 + pcm.count)
+        #expect(wav.dropFirst(44).elementsEqual(pcm))
+        #expect(try master.canonicalPCMSHA256 == CanonicalPCMHash(Data(SHA256.hash(data: pcm))))
+    }
+
     @Test("recovery truncates unsynchronized tail to the durable checkpoint")
     func recovery() throws {
         let fixture = try Fixture()
@@ -435,6 +622,12 @@ private struct Fixture {
             attributes: NoopStorageAttributes(),
             storageExhaustionAfterCanonicalBytesForTesting:
                 storageExhaustionAfterCanonicalBytesForTesting
+        )
+    }
+
+    func reopen() throws -> [HarcMobileFinalizedMaster] {
+        try HarcMobileCaptureRecovery.recoverDurablePrefixes(
+            locations: locations, attributes: NoopStorageAttributes()
         )
     }
 

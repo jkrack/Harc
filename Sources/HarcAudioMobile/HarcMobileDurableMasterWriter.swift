@@ -86,12 +86,13 @@ private struct HarcMobileCaptureCheckpoint: Codable, Equatable, Sendable {
 /// Serial durable writer for Harc's canonical mobile master.
 ///
 /// Callers own serialization. The active file is a validly shaped WAV with a
-/// placeholder header and append-only canonical PCM. At most five seconds may
-/// pass between durable checkpoints. Recovery truncates bytes beyond the last
-/// atomically persisted checkpoint before publishing a finalized master.
+/// placeholder header and append-only canonical PCM. At most five seconds of
+/// PCM may follow the durable checkpoint. Recovery truncates later bytes
+/// before publishing a finalized master.
 public final class HarcMobileDurableMasterWriter {
     public static let canonicalSampleRate: UInt32 = 16_000
     public static let checkpointFrames: UInt64 = 5 * 16_000
+    private static let nanosecondsPerFrame = 1_000_000_000 / UInt64(canonicalSampleRate)
     private static let wavHeaderBytes: UInt64 = 44
     private static let maximumDiscontinuities = 4_096
 
@@ -109,6 +110,8 @@ public final class HarcMobileDurableMasterWriter {
     private var hasher = SHA256()
     private var totalFrames: UInt64 = 0
     private var durableFrames: UInt64 = 0
+    /// Complete writes on the serial queue, including any uncheckpointed tail.
+    public var acceptedCanonicalFrameCount: UInt64 { totalFrames }
     /// Read only on the writer's serial queue. Advances only after the audio,
     /// checkpoint file, attributes and containing directory have synchronized.
     public var durableCanonicalFrameCount: UInt64 { durableFrames }
@@ -116,6 +119,11 @@ public final class HarcMobileDurableMasterWriter {
     private var lastEndedMonotonicNanoseconds: UInt64
     private var discontinuities: [CaptureDiscontinuity] = []
     private var closed = false
+
+    enum CheckpointStage: CaseIterable {
+        case beforeAudioSync, beforePublication, afterPublication
+    }
+    var checkpointFaultForTesting: ((CheckpointStage, UInt64) throws -> Void)?
 
     public init(
         locations: HarcMobileCaptureLocations,
@@ -172,6 +180,8 @@ public final class HarcMobileDurableMasterWriter {
         if !closed { Darwin.close(descriptor) }
     }
 
+    /// A failed write can already have published earlier slices of this
+    /// buffer. Recover its durable prefix instead of retrying the append.
     public func appendCanonicalPCM(
         _ bytes: Data,
         endedAt: Date,
@@ -186,26 +196,52 @@ public final class HarcMobileDurableMasterWriter {
               endedMonotonicNanoseconds >= lastEndedMonotonicNanoseconds else {
             throw HarcMobileCaptureStorageError.invalidCanonicalBytes
         }
-        if let quota = storageExhaustionAfterCanonicalBytesForTesting,
-           totalFrames * 2 >= quota {
-            throw HarcMobileCaptureStorageError.posix(
-                operation: "captureQualificationQuota",
-                code: ENOSPC
-            )
-        }
         let addedFrames = UInt64(bytes.count / 2)
         let newFrames = totalFrames.addingReportingOverflow(addedFrames)
         guard !newFrames.overflow,
-              newFrames.partialValue <= UInt64(UInt32.max / 2) else {
+              newFrames.partialValue <= UInt64((UInt32.max - 36) / 2) else {
             throw HarcMobileCaptureStorageError.invalidCanonicalBytes
         }
-        try HarcMobileCaptureFileSystem.writeAll(bytes, to: descriptor)
-        hasher.update(data: bytes)
-        totalFrames = newFrames.partialValue
-        lastEndedAt = endedAt
-        lastEndedMonotonicNanoseconds = endedMonotonicNanoseconds
-        if totalFrames - durableFrames >= Self.checkpointFrames {
-            try checkpoint(force: false)
+        do {
+            var remaining = bytes
+            while !remaining.isEmpty {
+                // Bound the write itself. Even a short write or a crash before
+                // publication cannot leave more than one interval at risk.
+                let room = Self.checkpointFrames - (totalFrames - durableFrames)
+                var count = min(room, UInt64(remaining.count / 2))
+                if let quota = storageExhaustionAfterCanonicalBytesForTesting {
+                    count = min(count, quota / 2 - totalFrames)
+                    guard count > 0 else {
+                        throw HarcMobileCaptureStorageError.posix(
+                            operation: "captureQualificationQuota", code: ENOSPC
+                        )
+                    }
+                }
+                let slice = remaining.prefix(Int(count * 2))
+                try HarcMobileCaptureFileSystem.writeAll(slice, to: descriptor)
+                hasher.update(data: slice)
+                totalFrames += count
+                remaining = remaining.dropFirst(slice.count)
+
+                // Anchor each cut to the supplied end, never to I/O time.
+                // Queued buffers can drain faster than their PCM duration.
+                let tailFrames = UInt64(remaining.count / 2)
+                let tailNanos = tailFrames * Self.nanosecondsPerFrame
+                let tailSeconds = Double(tailFrames) / Double(Self.canonicalSampleRate)
+                lastEndedAt = max(lastEndedAt, endedAt.addingTimeInterval(-tailSeconds))
+                lastEndedMonotonicNanoseconds = endedMonotonicNanoseconds - min(
+                    tailNanos, endedMonotonicNanoseconds - lastEndedMonotonicNanoseconds
+                )
+                if totalFrames - durableFrames == Self.checkpointFrames {
+                    try checkpoint(force: false)
+                }
+            }
+        } catch {
+            // The descriptor can contain a partial sample, or a whole slice
+            // whose checkpoint failed. Only prefix repair is safe from here.
+            Darwin.close(descriptor)
+            closed = true
+            throw error
         }
     }
 
@@ -227,6 +263,12 @@ public final class HarcMobileDurableMasterWriter {
             )
         }
         discontinuities.append(discontinuity)
+        // Neither a split nor a recovery marker can precede the route or
+        // interruption event already included in this checkpoint.
+        lastEndedAt = max(lastEndedAt, discontinuity.wallTime)
+        lastEndedMonotonicNanoseconds = max(
+            lastEndedMonotonicNanoseconds, discontinuity.monotonicTimeNanoseconds
+        )
         try checkpoint(force: true)
     }
 
@@ -311,7 +353,9 @@ public final class HarcMobileDurableMasterWriter {
     }
 
     private func checkpoint(force: Bool) throws {
+        guard !closed else { throw HarcMobileCaptureStorageError.writerClosed }
         guard force || totalFrames > durableFrames else { return }
+        try checkpointFaultForTesting?(.beforeAudioSync, totalFrames)
         try HarcMobileCaptureFileSystem.synchronize(descriptor)
         let checkpoint = HarcMobileCaptureCheckpoint(
             version: Self.checkpointVersion,
@@ -328,10 +372,12 @@ public final class HarcMobileDurableMasterWriter {
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
+        try checkpointFaultForTesting?(.beforePublication, totalFrames)
         try HarcMobileCaptureFileSystem.atomicWrite(
             encoder.encode(checkpoint),
             to: checkpointURL
         )
+        try checkpointFaultForTesting?(.afterPublication, totalFrames)
         try attributes.applyAndVerify(.transferArtifact, to: checkpointURL)
         try HarcMobileCaptureFileSystem.synchronizeDirectory(locations.active)
         durableFrames = totalFrames

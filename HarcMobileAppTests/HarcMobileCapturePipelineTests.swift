@@ -6,6 +6,54 @@ import XCTest
 @testable import HarcMobile
 
 final class HarcMobileCapturePipelineTests: XCTestCase {
+    func testQuotaInsideConvertedBufferReportsOnlyDurablePrefix() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let format = try XCTUnwrap(AVAudioFormat(
+            standardFormatWithSampleRate: 16_000, channels: 1
+        ))
+        let meter = HarcMobileAudioLevelMeter()
+        let completed = expectation(description: "writer recovered the first five seconds")
+        let pipeline = try HarcMobileCapturePipeline(
+            locations: HarcMobileCaptureLocations(applicationSupportRoot: root),
+            producingDeviceID: DeviceID(Data(repeating: 0x57, count: 32)),
+            inputFormat: format,
+            tapFrameCapacity: 16_000,
+            captureStartedAt: Date().addingTimeInterval(-6),
+            captureStartedMonotonicNanoseconds: 0,
+            levelMeter: meter,
+            storageAttributes: NoopStorageAttributes(),
+            storageExhaustionAfterCanonicalBytesForTesting: 160_000
+        ) { result in
+            defer { completed.fulfill() }
+            do {
+                let master = try result.get()
+                XCTAssertEqual(master.finalizationReason, .storageExhausted)
+                XCTAssertEqual(master.totalCanonicalFrames, 80_000)
+                XCTAssertEqual(master.discontinuities.map(\.reason), [.writerFailure, .recovery])
+                XCTAssertEqual(master.discontinuities.last?.affectedFrames.startFrame, 80_000)
+                XCTAssertEqual(meter.durableAudioSeconds, 5)
+            } catch {
+                XCTFail("Expected a recovered master, got \(error)")
+            }
+        }
+
+        // Queue six contiguous buffers before starting the consumer. Only the
+        // first frame of the last buffer fits in the qualification quota.
+        var frames = 0
+        for count in [16_000, 16_000, 16_000, 16_000, 15_999, 512] {
+            pipeline.initialInput.offer(
+                try makeBuffer(format: format, frameCount: AVAudioFrameCount(count), value: 0.25),
+                hostTime: AVAudioTime.hostTime(forSeconds: Double(frames) / 16_000)
+            )
+            frames += count
+        }
+        pipeline.requestFinish(reason: .userStopped)
+        pipeline.start()
+        let outcome = await XCTWaiter.fulfillment(of: [completed], timeout: 5)
+        XCTAssertEqual(outcome, .completed)
+    }
+
     @MainActor
     func testDequeuedReconfigurationCheckpointFailureReleasesEveryCaller()
         async throws

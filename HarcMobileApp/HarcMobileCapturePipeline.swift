@@ -94,7 +94,6 @@ final class HarcMobileCapturePipeline: @unchecked Sendable {
     )?
     private var terminalError: (any Error)?
     private var reconfigurationRequests: [ReconfigurationRequest] = []
-    private var canonicalFrames: UInt64 = 0
 
     private struct ReconfigurationRequest: @unchecked Sendable {
         let replacing: HarcMobileCaptureInput
@@ -244,11 +243,15 @@ final class HarcMobileCapturePipeline: @unchecked Sendable {
                 }
             }
         } catch {
+            // A single converted buffer may have committed a checkpoint
+            // before a later slice failed.
+            levelMeter.observeDurableFrames(writer.durableCanonicalFrameCount)
             markTerminatedAndFailPendingReconfigurations(with: error)
             let reason = Self.failureFinalizationReason(error)
             do {
                 if let recovered = try writer
                     .recoverDurablePrefixAfterFailure(reason: reason) {
+                    levelMeter.observeDurableFrames(recovered.totalCanonicalFrames)
                     completion(.success(recovered))
                 } else {
                     completion(.failure(error))
@@ -295,7 +298,6 @@ final class HarcMobileCapturePipeline: @unchecked Sendable {
                 endedMonotonicNanoseconds: monotonic
             )
             levelMeter.observeDurableFrames(writer.durableCanonicalFrameCount)
-            canonicalFrames += UInt64(bytes.count / 2)
             if observedInputGap {
                 try recordDiscontinuity(
                     .bufferOverrun,
@@ -317,7 +319,6 @@ final class HarcMobileCapturePipeline: @unchecked Sendable {
                 endedMonotonicNanoseconds: monotonic
             )
             levelMeter.observeDurableFrames(writer.durableCanonicalFrameCount)
-            canonicalFrames += UInt64(tail.count / 2)
         }
         if input.handoff.takePendingDroppedInputFrames() > 0 {
             try recordDiscontinuity(
@@ -334,7 +335,7 @@ final class HarcMobileCapturePipeline: @unchecked Sendable {
             HarcMobileTerminalCaptureDiscontinuity?
         )
     ) throws {
-        if canonicalFrames == 0 {
+        if writer.acceptedCanonicalFrameCount == 0 {
             _ = try writer.abandonIfEmpty()
             completion(.failure(HarcMobileCapturePipelineError.noAudioCaptured))
             return
@@ -348,7 +349,9 @@ final class HarcMobileCapturePipeline: @unchecked Sendable {
                 newRoute: discontinuity.newRoute
             )
         }
-        completion(.success(try writer.finalize(reason: request.0)))
+        let master = try writer.finalize(reason: request.0)
+        levelMeter.observeDurableFrames(master.totalCanonicalFrames)
+        completion(.success(master))
     }
 
     private func requestedFinish() -> (
@@ -397,6 +400,7 @@ final class HarcMobileCapturePipeline: @unchecked Sendable {
         oldRoute: CaptureRouteDescriptor? = nil,
         newRoute: CaptureRouteDescriptor? = nil
     ) throws {
+        let canonicalFrames = writer.acceptedCanonicalFrameCount
         try writer.recordDiscontinuity(CaptureDiscontinuity(
             recordingID: writer.originRecordingID,
             monotonicTimeNanoseconds: monotonic,
@@ -410,6 +414,7 @@ final class HarcMobileCapturePipeline: @unchecked Sendable {
             ),
             canonicalizationPolicy: .annotateGapWithoutInsertedSilence
         ))
+        levelMeter.observeDurableFrames(writer.durableCanonicalFrameCount)
     }
 
     private static func failureFinalizationReason(
