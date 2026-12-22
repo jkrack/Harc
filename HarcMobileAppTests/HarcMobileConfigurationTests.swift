@@ -46,6 +46,56 @@ final class HarcMobileConfigurationTests: XCTestCase {
         XCTAssertEqual(controller.previewLayer.frame, controller.view.bounds)
     }
 
+    // NSNumber bridges integer 0 and 1 to Bool. Require an actual plist boolean.
+    private func privacyBoolean(_ value: Any?) -> Bool? {
+        guard let number = value as? NSNumber,
+              CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+        return number.boolValue
+    }
+
+    private func matchesCollectedData(_ value: Any?, reference: Data) throws -> Bool {
+        guard let entries = value as? [[String: Any]] else { return false }
+        var seen = Set<String>()
+        for entry in entries {
+            guard entry.count == 4,
+                  let name = entry["NSPrivacyCollectedDataType"] as? String,
+                  name.wholeMatch(of: /NSPrivacyCollectedDataType[A-Za-z0-9]+/) != nil,
+                  seen.insert(name).inserted,
+                  privacyBoolean(entry["NSPrivacyCollectedDataTypeLinked"]) != nil,
+                  privacyBoolean(entry["NSPrivacyCollectedDataTypeTracking"]) == false,
+                  let purposes = entry["NSPrivacyCollectedDataTypePurposes"] as? [String],
+                  !purposes.isEmpty, Set(purposes).count == purposes.count,
+                  purposes.allSatisfy({
+                      $0.wholeMatch(of: /NSPrivacyCollectedDataTypePurpose[A-Za-z0-9]+/) != nil
+                  }) else { return false }
+        }
+        // Ignore dictionary order while retaining array order and JSON scalar types.
+        let expected = try JSONSerialization.jsonObject(with: reference)
+        return try JSONSerialization.data(withJSONObject: entries, options: .sortedKeys)
+            == JSONSerialization.data(withJSONObject: expected, options: .sortedKeys)
+    }
+
+    func testCollectedDataRequiresExactTypedNonTrackingDeclarations() throws {
+        let entry: [String: Any] = [
+            "NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypeFixture",
+            "NSPrivacyCollectedDataTypeLinked": true,
+            "NSPrivacyCollectedDataTypeTracking": false,
+            "NSPrivacyCollectedDataTypePurposes": ["NSPrivacyCollectedDataTypePurposeFixture"],
+        ]
+        let reference = try JSONSerialization.data(withJSONObject: [entry])
+        XCTAssertTrue(try matchesCollectedData([entry], reference: reference))
+        XCTAssertFalse(try matchesCollectedData([], reference: reference))
+        var changed = entry
+        changed["NSPrivacyCollectedDataTypeLinked"] = false
+        XCTAssertFalse(try matchesCollectedData([changed], reference: reference))
+        for invalid in [true, 0] as [Any] {
+            changed = entry
+            changed["NSPrivacyCollectedDataTypeTracking"] = invalid
+            let matching = try JSONSerialization.data(withJSONObject: [changed])
+            XCTAssertFalse(try matchesCollectedData([changed], reference: matching))
+        }
+    }
+
     func testPackagedPrivacyManifestMatchesMobileDataAndRequiredAPIUsage() throws {
         let url = try XCTUnwrap(
             Bundle.main.url(
@@ -62,10 +112,16 @@ final class HarcMobileConfigurationTests: XCTestCase {
             ) as? [String: Any]
         )
 
-        XCTAssertEqual(manifest["NSPrivacyTracking"] as? Bool, false)
-        XCTAssertTrue(try XCTUnwrap(
-            manifest["NSPrivacyCollectedDataTypes"] as? [[String: Any]]
-        ).isEmpty)
+        XCTAssertEqual(privacyBoolean(manifest["NSPrivacyTracking"]), false)
+        if let domains = manifest["NSPrivacyTrackingDomains"] {
+            XCTAssertEqual(domains as? [String], [])
+        }
+        let reference = try XCTUnwrap(Bundle(for: HarcMobileConfigurationTests.self).url(
+            forResource: "ExpectedCollectedDataTypes", withExtension: "json"
+        ))
+        XCTAssertTrue(try matchesCollectedData(
+            manifest["NSPrivacyCollectedDataTypes"], reference: Data(contentsOf: reference)
+        ))
         let accessedAPIs = try XCTUnwrap(
             manifest["NSPrivacyAccessedAPITypes"] as? [[String: Any]]
         )

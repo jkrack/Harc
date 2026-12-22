@@ -77,7 +77,10 @@ if __name__ == "__main__":
     parser.add_argument("platform", choices=["macos", "ios"])
     parser.add_argument("repo", type=Path, nargs="?", default=Path.cwd())
     parser.add_argument("--check-targets", action="store_true")
+    parser.add_argument("--with-distribution", action="store_true", help="include the iOS distribution channel")
     args = parser.parse_args()
+    if args.with_distribution and args.platform != "ios":
+        parser.error("--with-distribution requires ios")
     try:
         mac, ios = read_identities(args.repo)
         if args.check_targets:
@@ -85,4 +88,7 @@ if __name__ == "__main__":
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         parser.error(str(error))
     identity = mac if args.platform == "macos" else ios
-    print(identity["version"], identity["build"])
+    fields = [identity["version"], identity["build"]]
+    if args.with_distribution:
+        fields.append(identity["distribution"])
+    print(*fields)

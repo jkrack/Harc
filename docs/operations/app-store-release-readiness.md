@@ -138,11 +138,20 @@ The account audit uses Cloudflare's account Logpush job-list API and deliberatel
 prints counts only; it fails if any `workers_trace_events` job exists so the
 destination's retention must be inspected rather than guessed.
 
-The packaged privacy manifest declares no tracking and no collected data. It
-declares `NSPrivacyAccessedAPICategoryFileTimestamp` with reason `C617.1`
-because Harc uses file timestamps to validate protected recording and transfer
-artifacts inside its container. This required-reason declaration is not a
-data-collection declaration.
+The checked-in manifest has tracking disabled and an empty collected-data
+array. The [test reference](../../HarcMobileAppTests/ExpectedCollectedDataTypes.json)
+pins that array for source, archive, export and packaged app checks. It records
+what the app declares today. It cannot settle the relay assessment.
+
+If the Account Holder's exact-build review changes the declarations, update
+the manifest and reference together in the same review. Use the raw identifiers
+and four fields in [Apple TN3184](https://developer.apple.com/documentation/technotes/tn3184-adding-data-collection-details-to-your-privacy-manifest).
+Keep array order consistent. Preflight checks structure and exact values.
+Reviewers still need to verify the identifiers and their meaning against
+Apple's current guidance. Tracking remains prohibited. The required reasons
+cover file timestamps (`C617.1`) for validating protected recording and transfer
+files in the app container and UserDefaults (`CA92.1`) for app-local Host
+presentation and relay preferences. Preflight checks these separately.
 
 ## Export compliance
 
@@ -181,6 +190,13 @@ privacy and relay URLs, release-facing project settings, final 1024px AppIcon
 dimensions/alpha, product-page copy limits, and the public support URL. Open
 items fail the command. During preparation, `--report-only` prints the same
 findings without a nonzero exit.
+
+For `HARC_MOBILE_DISTRIBUTION: "store"`, preflight also prints a **HOLD**
+on submission pending review of retained relay metadata. The hold remains
+visible even when all local checks pass or `--report-only` is used. It leaves
+archive creation, inspection and diagnostics available. Changing the reference
+cannot clear the hold. Revisit the notice when the Account Holder resolves the
+[open privacy checks](../app-store/harcmobile-app-privacy-assessment.md).
 
 Recheck the published support and policy URLs over HTTPS before submission.
 

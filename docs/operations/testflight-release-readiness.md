@@ -68,11 +68,10 @@ Before submission:
 - re-evaluate the answer if any developer-accessible service or third-party SDK
   is added.
 
-The packaged privacy manifest declares no tracking and no collected data. It
-also declares `NSPrivacyAccessedAPICategoryFileTimestamp` with reason `C617.1`
-because Harc uses `stat`/`fstat`/`lstat` to validate the identity, size, and
-durability of protected recording and transfer files inside its app container.
-That required-reason declaration is not a data-collection declaration.
+The current manifest disables tracking and lists no collected data. Private
+TestFlight and preparation runs check the same [manifest reference and required
+reasons](app-store-release-readiness.md#app-privacy-and-public-policy) as Store
+candidates. Passing those checks leaves the Store submission hold in place.
 
 ## Export compliance
 
