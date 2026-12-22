@@ -1415,6 +1415,10 @@ final class HarcBackgroundURLSessionDelegateV1: NSObject,
             transportFailure: failure
         )
 
+        receiveCompletion(event)
+    }
+
+    func receiveCompletion(_ event: HarcBackgroundUploadCompletionEventV1) {
         completionGate.workBegan()
         Task { [didComplete, completionGate] in
             await didComplete(event)
@@ -1472,7 +1476,7 @@ public final class HarcBackgroundURLSessionUploadClientV1:
     ) async -> Void
 
     private let coordinator: HarcBackgroundUploadCoordinatorV1
-    private let delegate: HarcBackgroundURLSessionDelegateV1
+    let delegate: HarcBackgroundURLSessionDelegateV1
     private let foundationSession: URLSession
 
     private init(
