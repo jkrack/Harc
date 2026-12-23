@@ -280,6 +280,7 @@ struct BootstrapClientFixture: Sendable {
 actor BootstrapClientFakeRPC: HarcBootstrapRPCTransport {
     let fixture: BootstrapClientFixture
     let hostInfoTransportOverride: Data?
+    let pairingGrantOverride: Data?
     let beginSessionGrantOverride: Data?
     let sessionCredentialOverride: Data?
     let blockedRPC: BootstrapClientBlockedRPC?
@@ -305,6 +306,7 @@ actor BootstrapClientFakeRPC: HarcBootstrapRPCTransport {
     init(
         fixture: BootstrapClientFixture,
         hostInfoTransportOverride: Data? = nil,
+        pairingGrantOverride: Data? = nil,
         beginSessionGrantOverride: Data? = nil,
         sessionCredentialOverride: Data? = nil,
         blockedRPC: BootstrapClientBlockedRPC? = nil,
@@ -312,6 +314,7 @@ actor BootstrapClientFakeRPC: HarcBootstrapRPCTransport {
     ) {
         self.fixture = fixture
         self.hostInfoTransportOverride = hostInfoTransportOverride
+        self.pairingGrantOverride = pairingGrantOverride
         self.beginSessionGrantOverride = beginSessionGrantOverride
         self.sessionCredentialOverride = sessionCredentialOverride
         self.blockedRPC = blockedRPC
@@ -465,7 +468,7 @@ actor BootstrapClientFakeRPC: HarcBootstrapRPCTransport {
         message.protocol = HarcProtocolVersion.v1.protobufV1()
         message.state = .pairingClaimStateApproved
         var exact = Harc_V1_ExactSignedObjectV1()
-        exact.framedBytes = fixture.exactGrant
+        exact.framedBytes = pairingGrantOverride ?? fixture.exactGrant
         message.exactSignedDeviceGrant = exact
         if let remoteRelayRoute {
             message.remoteRelayRoute = try remoteRelayRoute.pairingWireV1()

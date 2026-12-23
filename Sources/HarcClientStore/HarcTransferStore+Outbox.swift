@@ -274,6 +274,7 @@ public enum BackgroundTaskMappingState: String, CaseIterable, Sendable {
     case persistedBeforeResume
     case observedBySystem
     case missingFromSystem
+    case retryDeferred
     case failedRecoverable
     case securityBlocked
     case completed
@@ -297,6 +298,9 @@ public struct StoredBackgroundTaskMapping: Equatable, Sendable {
     public let state: BackgroundTaskMappingState
     public let updatedAt: Date
 }
+
+/// Recoverable when a reschedule loses its grant or expires during task creation.
+package struct BackgroundCapabilityRefreshRequired: Error { package init() {} }
 
 public struct BackgroundTaskReconciliation: Equatable, Sendable {
     public let batchesToReschedule: [AudioBatchID]
@@ -1375,6 +1379,7 @@ extension HarcTransferStore {
                           rawValue: row["state"]
                       ),
                       existingState == .readyToSchedule
+                        || existingState == .expired
                         || existingState == .needsReschedule
                         || existingState == .failedRecoverable else {
                     throw ClientStoreError.exactObjectEquivocation
@@ -1612,6 +1617,7 @@ extension HarcTransferStore {
                 }
                 return
             }
+            guard batch.state != .expired else { throw BackgroundCapabilityRefreshRequired() }
             guard batch.state != .completed, batch.state != .securityBlocked,
                   batch.durableACK == nil else {
                 throw ClientStoreError.exactObjectEquivocation
@@ -1623,9 +1629,10 @@ extension HarcTransferStore {
             guard activeCount == 0 else { throw ClientStoreError.exactObjectEquivocation }
             if let replacing {
                 guard batch.state == .needsReschedule, batch.capability == replacing.expected,
-                      !replacing.bindings.isEmpty, batch.capability.expiresAt > now() else {
+                      !replacing.bindings.isEmpty else {
                     throw ClientStoreError.exactObjectEquivocation
                 }
+                guard batch.capability.expiresAt > now() else { throw BackgroundCapabilityRefreshRequired() }
                 try db.execute(sql: """
                     UPDATE upload_batches SET capability_bindings = ? WHERE batch_id = ?
                     """, arguments: [replacing.bindings, batchID.description])
@@ -1662,6 +1669,7 @@ extension HarcTransferStore {
         _ identity: SystemBackgroundTaskIdentity,
         batchID: AudioBatchID,
         disposition: BackgroundTaskFailureDisposition,
+        deferRetry: Bool = false,
         failedAt: Date? = nil
     ) throws {
         try database.write { db in
@@ -1721,6 +1729,13 @@ extension HarcTransferStore {
             let targetState = securityBlocked
                 ? BackgroundTaskFailureDisposition.securityBlocked.rawValue
                 : BackgroundTaskFailureDisposition.failedRecoverable.rawValue
+            // A server refusal is not a moved Host. Also cool down a
+            // replacement that immediately fails on the rediscovered route.
+            let recentReplacement = try Bool.fetchOne(db, sql: """
+                SELECT EXISTS(SELECT 1 FROM background_task_mappings
+                              WHERE batch_id = ? AND state = 'retired' AND updated_at_ms > ?)
+                """, arguments: [batchID.description, timestampMS - Self.retryDelayMS]) == true
+            let delay = !securityBlocked && (deferRetry || recentReplacement)
             try db.execute(
                 sql: """
                     UPDATE background_task_mappings
@@ -1728,7 +1743,7 @@ extension HarcTransferStore {
                     WHERE session_identifier = ? AND task_identifier = ?
                     """,
                 arguments: [
-                    targetState,
+                    delay ? BackgroundTaskMappingState.retryDeferred.rawValue : targetState,
                     timestampMS,
                     identity.sessionIdentifier,
                     identity.taskIdentifier,
@@ -1755,6 +1770,27 @@ extension HarcTransferStore {
 
     public func taskMappings() throws -> [StoredBackgroundTaskMapping] {
         try database.read { db in try taskMappings(in: db) }
+    }
+
+    private static let retryDelayMS: Int64 = 60_000
+
+    /// A completion-triggered foreground pass must respect the same cooldown
+    /// as a locked wake, including when a relay route is configured.
+    public func deferredBackgroundUploadIDs() throws -> Set<UploadID> {
+        try database.read { db in
+            let cutoff = try ClientStoreCoding.milliseconds(now()) - Self.retryDelayMS
+            let ids = try String.fetchAll(db, sql: """
+                SELECT DISTINCT b.upload_id FROM background_task_mappings m
+                JOIN upload_batches b ON b.batch_id = m.batch_id
+                WHERE m.state = 'retryDeferred' AND m.updated_at_ms > ?
+                """, arguments: [cutoff])
+            return try Set(ids.map {
+                guard let uuid = UUID(uuidString: $0) else {
+                    throw ClientStoreError.corruptStoredValue(field: "backgroundBatch.uploadID")
+                }
+                return UploadID(uuid)
+            })
+        }
     }
 
     /// Scheduling hint only. A mapping grants neither authorization nor
@@ -1848,11 +1884,14 @@ extension HarcTransferStore {
     /// Retires nonauthorizing work before transport reads jobs or callbacks.
     /// Database corruption/I/O errors still surface; only known authorization
     /// and upload-lifecycle failures are isolated from unrelated tasks.
-    package func backgroundTaskMappingsForTransport() throws -> [StoredBackgroundTaskMapping] {
+    package func backgroundTaskMappingsForTransport(
+        checkBudget: @Sendable () throws -> Void = {}
+    ) throws -> [StoredBackgroundTaskMapping] {
         try database.write { db in
             try retireStaleBackgroundMappings(
-                timestampMS: ClientStoreCoding.milliseconds(now()), in: db
+                timestampMS: ClientStoreCoding.milliseconds(now()), in: db, checkBudget: checkBudget
             )
+            try checkBudget()
             return try taskMappings(in: db)
         }
     }
@@ -1862,7 +1901,7 @@ extension HarcTransferStore {
     ) throws {
         try db.execute(sql: """
             UPDATE background_task_mappings SET state = 'retired', updated_at_ms = ?
-            WHERE batch_id = ? AND state IN ('missingFromSystem', 'failedRecoverable')
+            WHERE batch_id = ? AND state IN ('missingFromSystem', 'failedRecoverable', 'retryDeferred')
             """, arguments: [timestampMS, batchID.description])
     }
 
@@ -1886,12 +1925,12 @@ extension HarcTransferStore {
     }
 
     private func retireStaleBackgroundMappings(
-        timestampMS: Int64, in db: Database
+        timestampMS: Int64, in db: Database, checkBudget: @Sendable () throws -> Void = {}
     ) throws {
         // Upgrade historical rows created before task retirement existed.
         try db.execute(sql: """
             UPDATE background_task_mappings AS old SET state = 'retired', updated_at_ms = ?
-            WHERE old.state IN ('missingFromSystem', 'failedRecoverable')
+            WHERE old.state IN ('missingFromSystem', 'failedRecoverable', 'retryDeferred')
               AND EXISTS (
                   SELECT 1 FROM background_task_mappings AS current
                   WHERE current.batch_id = old.batch_id
@@ -1900,6 +1939,7 @@ extension HarcTransferStore {
             """, arguments: [timestampMS])
         for mapping in try taskMappings(in: db)
         where mapping.state != .completed && mapping.state != .retired {
+            try checkBudget()
             guard let batch = try backgroundBatch(id: mapping.batchID, in: db) else {
                 throw ClientStoreError.missingRow(entity: "background batch")
             }
@@ -1932,15 +1972,17 @@ extension HarcTransferStore {
     package func reconcileBackgroundTasks(
         observedSystemTasks: Set<SystemBackgroundTaskIdentity>,
         reconciledAt: Date? = nil,
+        checkBudget: @Sendable () throws -> Void = {},
         validateBeforeCommit: @Sendable () throws -> Void
     ) throws -> BackgroundTaskReconciliation {
         try database.write { db in
             let timestampMS = try ClientStoreCoding.milliseconds(
                 reconciledAt ?? now()
             )
-            try retireStaleBackgroundMappings(timestampMS: timestampMS, in: db)
+            try retireStaleBackgroundMappings(timestampMS: timestampMS, in: db, checkBudget: checkBudget)
             let persisted = try taskMappings(in: db)
             for mapping in persisted {
+                try checkBudget()
                 guard mapping.state == .failedRecoverable
                         || mapping.state == .securityBlocked,
                       let batch = try backgroundBatch(
@@ -1962,6 +2004,11 @@ extension HarcTransferStore {
             var matched: [SystemBackgroundTaskIdentity] = []
 
             for mapping in persisted {
+                try checkBudget()
+                if mapping.state == .retryDeferred,
+                   try ClientStoreCoding.milliseconds(mapping.updatedAt) > timestampMS - Self.retryDelayMS {
+                    continue
+                }
                 let mayRun = mapping.state != .completed
                     && mapping.state != .securityBlocked
                     && mapping.state != .retired
@@ -1985,8 +2032,8 @@ extension HarcTransferStore {
                     try db.execute(
                         sql: """
                             UPDATE background_task_mappings
-                            SET state = CASE WHEN state = 'failedRecoverable'
-                                THEN state ELSE 'missingFromSystem' END, updated_at_ms = ?
+                            SET state = CASE WHEN state IN ('failedRecoverable', 'retryDeferred')
+                                THEN 'failedRecoverable' ELSE 'missingFromSystem' END, updated_at_ms = ?
                             WHERE session_identifier = ? AND task_identifier = ?
                             """,
                         arguments: [
@@ -2000,6 +2047,7 @@ extension HarcTransferStore {
 
             var batchesToReschedule: [AudioBatchID] = []
             for batchID in missingBatchCandidates.subtracting(observedBatchIDs).sorted() {
+                try checkBudget()
                 try db.execute(
                     sql: """
                         UPDATE upload_batches

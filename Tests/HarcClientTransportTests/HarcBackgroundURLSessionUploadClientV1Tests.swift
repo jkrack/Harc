@@ -96,6 +96,53 @@ struct HarcBackgroundURLSessionUploadClientV1Tests {
         #expect(context.persistence.mappings.map(\.state) == [.failedRecoverable])
     }
 
+    @Test("Expiry during authenticated discovery leaves later live work schedulable")
+    func expiryDuringDiscovery() async throws {
+        let host = try BootstrapClientFixture()
+        let expiring = try BackgroundUploadFixture(seed: 41, host: host)
+        let valid = try BackgroundUploadFixture(seed: 42, host: host, now: expiring.now.addingTimeInterval(60))
+        let events = BackgroundUploadEventLog()
+        let persistence = BackgroundUploadPersistenceFake(hostTrust: host.hostTrust, events: events)
+        persistence.seed(job: expiring.job, mappingIdentity: expiring.identity(41), state: .failedRecoverable)
+        persistence.seed(job: valid.job, mappingIdentity: valid.identity(42), state: .failedRecoverable)
+        let session = BackgroundUploadSessionFake(nextTaskIdentifier: 43, events: events)
+        let info = try await host.client(rpc: BootstrapClientFakeRPC(fixture: host))
+            .getHostInfo(expectation: .init(hostTrust: host.hostTrust))
+        let route = try #require(HarcBackgroundUploadRouteV1(target: "renamed.local", controlPort: 81, uploadPort: 443))
+        let recovery = HarcBackgroundRouteRecoveryV1 { _, found in
+            events.append("discovery")
+            found(.init(route: route, info: info))
+        }
+        let coordinator = HarcBackgroundUploadCoordinatorV1(
+            persistence: persistence, session: session, recovery: recovery,
+            verifyBody: { job in #expect(job.descriptor == valid.descriptor) },
+            now: { events.snapshot().contains("discovery") ? expiring.capability.expiresAt : expiring.now })
+        let result = try await coordinator.reconcileAfterRelaunch()
+        #expect(result.storeReconciliation.batchesToReschedule == [expiring.descriptor.batchID, valid.descriptor.batchID])
+        #expect(result.batchesRequiringCapabilityRefresh == [expiring.descriptor.batchID])
+        #expect(result.newlyScheduledTasks == [valid.identity(43)])
+        #expect(session.createdTasks.first?.bodyFileURL == valid.bodyFileURL)
+        #expect(persistence.mappings.first?.state == .failedRecoverable)
+        #expect(events.snapshot().filter { $0 == "discovery" }.count == 1)
+    }
+
+    @Test("A wake bounds verification work and leaves other bodies for the next inventory")
+    func boundedReplacementCount() async throws {
+        let fixtures = try (1...6).map { try BackgroundUploadFixture(seed: UInt32($0)) }
+        let events = BackgroundUploadEventLog()
+        let persistence = BackgroundUploadPersistenceFake(hostTrust: fixtures[0].hostTrust, events: events)
+        for (index, item) in fixtures.enumerated() {
+            persistence.seed(job: item.job, mappingIdentity: item.identity(index))
+        }
+        let session = BackgroundUploadSessionFake(nextTaskIdentifier: 100, events: events)
+        let coordinator = HarcBackgroundUploadCoordinatorV1(persistence: persistence, session: session,
+            verifyBody: { _ in events.append("scan") }, now: { fixtures[0].now })
+        let result = try await coordinator.reconcileAfterRelaunch()
+        #expect(result.storeReconciliation.batchesToReschedule.count == 6)
+        #expect(result.newlyScheduledTasks.count == 4)
+        #expect(events.snapshot().filter { $0 == "scan" }.count == 4)
+    }
+
     @Test("recreated sessions skip historical task numbers without replacing mappings")
     func skipsReusedTaskNumbers() async throws {
         let fixture = try BackgroundUploadFixture(seed: 1)
@@ -685,12 +732,13 @@ private struct BackgroundUploadFixture: @unchecked Sendable {
 
     init(
         seed: UInt32,
+        host: BootstrapClientFixture? = nil,
         now: Date = Date(timeIntervalSince1970: 2_100_000_000)
     ) throws {
         self.now = now
-        hostKey = SoftwareP256SigningKey()
+        hostKey = host?.authorityKey ?? SoftwareP256SigningKey()
         let deviceID = try DeviceID(Self.digest(UInt8(seed & 0xff)))
-        let libraryID = LibraryID(Self.uuid(seed * 100 + 1))
+        let libraryID = host?.hostTrust.libraryID ?? LibraryID(Self.uuid(seed * 100 + 1))
         hostTrust = try RecordingHostTrustBinding(
             libraryID: libraryID,
             hostAuthorityID: hostKey.publicKey.hostAuthorityID,
@@ -743,7 +791,7 @@ private struct BackgroundUploadFixture: @unchecked Sendable {
             exactBodyByteLength: descriptor.exactBodyByteLength,
             exactBodySHA256: descriptor.exactBodySHA256,
             byteCeiling: descriptor.exactBodyByteLength,
-            minimumTransportSetEpoch: 7,
+            minimumTransportSetEpoch: host?.transport.transportSet.setEpoch ?? 7,
             trustTuple: AdoptedTrustTuple(
                 libraryID: hostTrust.libraryID,
                 hostAuthorityID: hostTrust.hostAuthorityID
@@ -1062,7 +1110,7 @@ private final class BackgroundUploadPersistenceFake:
         }
     }
 
-    func taskMappings() throws -> [StoredBackgroundTaskMapping] {
+    func taskMappings(checkBudget: @Sendable () throws -> Void) throws -> [StoredBackgroundTaskMapping] {
         mappings
     }
 
@@ -1087,6 +1135,11 @@ private final class BackgroundUploadPersistenceFake:
             }
             .map(\.batchID)
             .sorted()
+        mappings = mappings.map { mapping in
+            guard mapping.state.isActive, !observed.contains(mapping.identity) else { return mapping }
+            return StoredBackgroundTaskMapping(identity: mapping.identity, batchID: mapping.batchID,
+                state: .missingFromSystem, updatedAt: mapping.updatedAt)
+        }
         let orphaned = observed
             .filter { persistedByIdentity[$0] == nil }
             .sorted { $0.taskIdentifier < $1.taskIdentifier }
@@ -1123,7 +1176,8 @@ private final class BackgroundUploadPersistenceFake:
     func persistTaskFailure(
         _ identity: SystemBackgroundTaskIdentity,
         batchID: AudioBatchID,
-        disposition: BackgroundTaskFailureDisposition
+        disposition: BackgroundTaskFailureDisposition,
+        deferRetry: Bool = false
     ) throws {
         persistedFailureDispositions.append(disposition)
         mappings = mappings.map { mapping in

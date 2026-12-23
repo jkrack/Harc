@@ -184,7 +184,15 @@ print(Path('summary.json' if sys.argv[4] == 'summary' else 'tree.json').read_tex
 
     def test_moved_host_and_completion_order_each_require_execution(self):
         suite = 'HarcMobileAppTests/HarcMobileUploadPreparationTests'
-        for method in ('testLockedMovedHostRecovery', 'testAttachedWakeWaitsForReconciliation'):
+        for method in (
+            'testLockedMovedHostRecovery',
+            'testAttachedWakeWaitsForReconciliation',
+            'testForegroundScheduleInvalidatesPausedInventoryAndKeepsACK',
+            'testLockedGrantChangeDuringDiscoveryRejectsOldRetryAndLateFailure',
+            'testLockedStoragePressureDefersSameRouteAcrossReopen',
+            'testLockedInventoryDeadlinePreservesNextWakeAndACK',
+            'testRepeatedRequestsCannotExtendFirstWakeOrDropThirdPass',
+        ):
             case = suite + '/' + method
             with self.subTest(case=case):
                 result, _, builds, gate, _ = self.invoke(omitted_test=case)
@@ -293,6 +301,11 @@ print(Path('summary.json' if sys.argv[4] == 'summary' else 'tree.json').read_tex
             'testQueuedMainDeliveryCannotConsumeTheNextWake',
             'testLockedMovedHostRecovery',
             'testAttachedWakeWaitsForReconciliation',
+            'testForegroundScheduleInvalidatesPausedInventoryAndKeepsACK',
+            'testLockedGrantChangeDuringDiscoveryRejectsOldRetryAndLateFailure',
+            'testLockedStoragePressureDefersSameRouteAcrossReopen',
+            'testLockedInventoryDeadlinePreservesNextWakeAndACK',
+            'testRepeatedRequestsCannotExtendFirstWakeOrDropThirdPass',
         ))
         protected_cache_suite = 'HarcMobileAppTests/HarcMobileProtectedLibraryCacheTests'
         detail_suites.append(protected_cache_suite)

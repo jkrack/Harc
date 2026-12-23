@@ -128,32 +128,46 @@ extension HarcMobileLocalRecording {
 /// the final pass can admit foreground retries.
 @MainActor
 final class HarcMobileBackgroundReconciliation {
-    private var running: Task<Void, Never>?
-    private var needsPass = false
+    private final class Pass {
+        var task: Task<Void, Never>?
+        var followup: Task<Void, Never>?
+        var started = false
+    }
+    private var tail: Pass?
 
     @discardableResult
     func request(
         reconcile: @escaping @MainActor () async throws -> Void,
         completed: @escaping @MainActor (Result<Void, any Error>) -> Void
     ) -> Task<Void, Never> {
-        needsPass = true
-        if let running { return running }
+        // A queued read covers all events before it starts. A running read
+        // gets one successor. Later events can never extend an earlier
+        // caller's wait beyond that successor.
+        if let tail, !tail.started, let queued = tail.task { return queued }
+        let predecessor = tail?.task
+        let pass = Pass()
         let task = Task {
-            var final: Result<Void, any Error>
-            repeat {
-                needsPass = false
-                do {
-                    try await reconcile()
-                    final = .success(())
-                } catch {
-                    final = .failure(error)
-                }
-            } while needsPass
-            running = nil
-            completed(final)
+            await predecessor?.value
+            pass.started = true
+            let result: Result<Void, any Error>
+            do {
+                try await reconcile()
+                result = .success(())
+            } catch {
+                result = .failure(error)
+            }
+            guard tail === pass else { return }
+            tail = nil
+            completed(result)
         }
-        running = task
-        return task
+        pass.task = task
+        tail?.followup = task
+        tail = pass
+        if predecessor != nil { return task }
+        return Task {
+            await task.value
+            await pass.followup?.value
+        }
     }
 }
 
@@ -273,12 +287,14 @@ final class HarcMobileTransferCoordinator {
         guard retry else { return Inventory(changedRows: changedRows, candidates: [], paired: false) }
         let paired = try store.activeAdoption() != nil
         let background = try store.activeBackgroundUploadIDs()
+        let deferred = try store.deferredBackgroundUploadIDs()
         let hasRelay = (try? HarcMobileHostRouteStore.load(from: routeURL).relay) != nil
         // This pass schedules candidates only. Re-read current authority,
         // persisted intent and integrity immediately before each attempt.
         let candidates = try snapshot.compactMap { item -> HarcMobileFinalizedMaster? in
             guard item.stateMachine.state != .committed, item.stateMachine.state != .securityBlocked,
                   item.integrityBlock == nil, item.finalizedCapture.masterFileState == .present,
+                  item.uploadID.map(deferred.contains) != true,
                   !shouldDeferToBackgroundUpload(uploadID: item.uploadID,
                       backgroundManagedUploadIDs: background, hasRelayRoute: hasRelay) else { return nil }
             return try master(from: item.finalizedCapture)
@@ -412,10 +428,6 @@ final class HarcMobileTransferCoordinator {
                     + "rescheduled=\(result.newlyScheduledTasks.count) "
                     + "refresh=\(result.batchesRequiringCapabilityRefresh.count)"
                 )
-                for summary in await backgroundUploadClient
-                    .debugTaskSummary() {
-                    print("[Harc host-transfer] \(summary)")
-                }
 #endif
             },
             completed: { [weak self] result in

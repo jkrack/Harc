@@ -72,6 +72,40 @@ struct BackgroundUploadIsolationTests {
         #expect(try fixture.store.cleanupIntent(for: batch.originRecordingID) == nil)
     }
 
+    @Test("Same-Host grant advancement wins at mapping commit and isolates late old failures")
+    func grantAdvanceAtMappingCommit() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let store = fixture.store
+        let batch = try fixture.stage(seed: 1)
+        let live = try fixture.stage(seed: 2)
+        let old = try SystemBackgroundTaskIdentity(taskIdentifier: 861)
+        let pending = try SystemBackgroundTaskIdentity(taskIdentifier: 862)
+        let current = try SystemBackgroundTaskIdentity(taskIdentifier: 863)
+        try store.persistTaskMappingBeforeResume(old, batchID: batch.batchID)
+        try store.persistTaskMappingBeforeResume(pending, batchID: live.batchID)
+        let inventory = try store.reconcileBackgroundTasks(observedSystemTasks: [pending])
+        #expect(inventory.batchesToReschedule == [batch.batchID])
+        let adoption = try #require(try store.activeAdoption())
+        let next = ClientStoreFixtures.grantEvidence(tuple: adoption.tuple, keyByte: 1,
+            grantID: adoption.grant.grantID, registryEpoch: 2, status: .active, exactSignedBytes: Data([7, 8]))
+        _ = try store.persistNextVerifiedGrant(next)
+        #expect(throws: BackgroundCapabilityRefreshRequired.self) {
+            try store.persistTaskMappingBeforeResume(current, batchID: batch.batchID,
+                replacing: (fixture.capability(seed: 1), Data([9])), validateBeforeCommit: {})
+        }
+        #expect(try store.taskMappings().map(\.state) == [.retired, .retired])
+        #expect(try store.backgroundBatch(id: batch.batchID)?.state == .expired)
+        let replacement = try fixture.capability(seed: 2)
+        try store.persistBackgroundBatchForScheduling(live, bodyFileURL: fixture.bodyURL(live), capability: replacement)
+        try store.persistTaskMappingBeforeResume(current, batchID: live.batchID)
+        _ = try store.persistNextVerifiedGrant(next)
+        try store.persistBackgroundTaskFailure(pending, batchID: live.batchID, disposition: .securityBlocked)
+        #expect(try store.taskMappings().map(\.state) == [.retired, .retired, .persistedBeforeResume])
+        #expect(try store.backgroundBatch(id: live.batchID)?.capability == replacement)
+        #expect(try store.recordingOutbox(for: live.originRecordingID)?.stateMachine.state == .activeUpload)
+    }
+
     @Test("forgotten Host work cannot abort reconciliation for the newly adopted Host")
     func forgottenHostDoesNotAbortCurrentHostReconciliation() throws {
         let fixture = try Fixture()
