@@ -30,6 +30,7 @@ struct HarcMobileLocalRecording: Identifiable, Equatable {
     let startedAt: Date
     let duration: TimeInterval
     let masterFileURL: URL
+    var canRetryDeniedUpload = false
     let transferState: TransferState
     let discontinuities: [CaptureDiscontinuity]
     let finalizationReason: CaptureFinalizationReason
@@ -57,10 +58,10 @@ struct HarcMobileLocalRecording: Identifiable, Equatable {
     /// Reads device-owned masters independently of Host adoption, route, or cache.
     /// Transfer state is a badge, never a prerequisite for local playback.
     static func load(from store: HarcTransferStore) throws -> [Self] {
-        try project(store.recordingOutboxes())
+        try project(store.recordingOutboxes(), store: store)
     }
 
-    static func project(_ outboxes: [StoredRecordingOutbox]) -> [Self] {
+    static func project(_ outboxes: [StoredRecordingOutbox], store: HarcTransferStore? = nil) -> [Self] {
         outboxes.compactMap { outbox in
                 guard outbox.finalizedCapture.masterFileState == .present,
                       FileManager.default.fileExists(
@@ -82,7 +83,7 @@ struct HarcMobileLocalRecording: Identifiable, Equatable {
                     default:
                         .transferring
                     }
-                return HarcMobileLocalRecording(
+                var local = HarcMobileLocalRecording(
                     id: capture.originRecordingID.recordingUUID,
                     originID: capture.originRecordingID,
                     startedAt: capture.captureStartedAt,
@@ -95,6 +96,10 @@ struct HarcMobileLocalRecording: Identifiable, Equatable {
                     discontinuities: capture.discontinuities,
                     finalizationReason: capture.finalizationReason
                 )
+                if outbox.stateMachine.securityBlockReason == .authorizationDenied {
+                    local.canRetryDeniedUpload = (try? store?.canRetryDeniedBackgroundUpload(for: local.originID)) == true
+                }
+                return local
             }
             .sorted { $0.startedAt > $1.startedAt }
     }
@@ -128,32 +133,46 @@ extension HarcMobileLocalRecording {
 /// the final pass can admit foreground retries.
 @MainActor
 final class HarcMobileBackgroundReconciliation {
-    private var running: Task<Void, Never>?
-    private var needsPass = false
+    private final class Pass {
+        var task: Task<Void, Never>?
+        var followup: Task<Void, Never>?
+        var started = false
+    }
+    private var tail: Pass?
 
     @discardableResult
     func request(
         reconcile: @escaping @MainActor () async throws -> Void,
         completed: @escaping @MainActor (Result<Void, any Error>) -> Void
     ) -> Task<Void, Never> {
-        needsPass = true
-        if let running { return running }
+        // A queued read covers all events before it starts. A running read
+        // gets one successor. Later events can never extend an earlier
+        // caller's wait beyond that successor.
+        if let tail, !tail.started, let queued = tail.task { return queued }
+        let predecessor = tail?.task
+        let pass = Pass()
         let task = Task {
-            var final: Result<Void, any Error>
-            repeat {
-                needsPass = false
-                do {
-                    try await reconcile()
-                    final = .success(())
-                } catch {
-                    final = .failure(error)
-                }
-            } while needsPass
-            running = nil
-            completed(final)
+            await predecessor?.value
+            pass.started = true
+            let result: Result<Void, any Error>
+            do {
+                try await reconcile()
+                result = .success(())
+            } catch {
+                result = .failure(error)
+            }
+            guard tail === pass else { return }
+            tail = nil
+            completed(result)
         }
-        running = task
-        return task
+        pass.task = task
+        tail?.followup = task
+        tail = pass
+        if predecessor != nil { return task }
+        return Task {
+            await task.value
+            await pass.followup?.value
+        }
     }
 }
 
@@ -268,17 +287,19 @@ final class HarcMobileTransferCoordinator {
         store: HarcTransferStore, routeURL: URL, retry: Bool, previous: [HarcMobileLocalRecording]
     ) throws -> Inventory {
         let snapshot = try store.recordingOutboxes()
-        let rows = HarcMobileLocalRecording.project(snapshot)
+        let rows = HarcMobileLocalRecording.project(snapshot, store: store)
         let changedRows = rows == previous ? nil : rows
         guard retry else { return Inventory(changedRows: changedRows, candidates: [], paired: false) }
         let paired = try store.activeAdoption() != nil
         let background = try store.activeBackgroundUploadIDs()
+        let deferred = try store.deferredBackgroundUploadIDs()
         let hasRelay = (try? HarcMobileHostRouteStore.load(from: routeURL).relay) != nil
         // This pass schedules candidates only. Re-read current authority,
         // persisted intent and integrity immediately before each attempt.
         let candidates = try snapshot.compactMap { item -> HarcMobileFinalizedMaster? in
             guard item.stateMachine.state != .committed, item.stateMachine.state != .securityBlocked,
                   item.integrityBlock == nil, item.finalizedCapture.masterFileState == .present,
+                  item.uploadID.map(deferred.contains) != true,
                   !shouldDeferToBackgroundUpload(uploadID: item.uploadID,
                       backgroundManagedUploadIDs: background, hasRelayRoute: hasRelay) else { return nil }
             return try master(from: item.finalizedCapture)
@@ -310,16 +331,17 @@ final class HarcMobileTransferCoordinator {
             recordingUUID: recordingUUID
         )
         do {
-            let resumedBackground = try store
-                .resumeSecurityBlockedBackgroundUpload(for: origin)
-            if !resumedBackground,
-               let outbox = try store.recordingOutbox(for: origin),
-               outbox.stateMachine.state == .securityBlocked {
-                _ = try store.updateRecordingOutbox(for: origin) { machine in
-                    try machine.resumeAfterUserSecurityAction()
+            if let outbox = try store.recordingOutbox(for: origin), outbox.stateMachine.state == .securityBlocked {
+                let master = try Self.master(from: outbox.finalizedCapture)
+                guard try store.resumeSecurityBlockedBackgroundUpload(for: origin, requiringFreshGrant: true),
+                      let resumed = try store.recordingOutbox(for: origin) else {
+                    refreshLocalRecordings()
+                    return
                 }
+                enqueue(master, row: HarcMobileLocalRecording.project([resumed], store: store).first)
+            } else {
+                retryPending()
             }
-            retryPending()
         } catch {
             state = .securityBlocked(
                 recordingUUID: recordingUUID,
@@ -381,7 +403,7 @@ final class HarcMobileTransferCoordinator {
             let snapshot = self?.snapshotID
             do {
                 let row = try await storage.perform {
-                    try store.recordingOutbox(for: origin).flatMap { HarcMobileLocalRecording.project([$0]).first }
+                    try store.recordingOutbox(for: origin).flatMap { HarcMobileLocalRecording.project([$0], store: store).first }
                 }
                 guard let self, rowLoads[origin] == request else { return }
                 if snapshot != snapshotID {
@@ -398,7 +420,8 @@ final class HarcMobileTransferCoordinator {
         }
     }
 
-    func reconcileBackgroundUploads() {
+    @discardableResult
+    func reconcileBackgroundUploads() -> Task<Void, Never> {
         backgroundReconciliation.request(
             reconcile: { [backgroundUploadClient] in
                 let result = try await backgroundUploadClient
@@ -411,10 +434,6 @@ final class HarcMobileTransferCoordinator {
                     + "rescheduled=\(result.newlyScheduledTasks.count) "
                     + "refresh=\(result.batchesRequiringCapabilityRefresh.count)"
                 )
-                for summary in await backgroundUploadClient
-                    .debugTaskSummary() {
-                    print("[Harc host-transfer] \(summary)")
-                }
 #endif
             },
             completed: { [weak self] result in

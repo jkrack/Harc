@@ -143,7 +143,7 @@ struct MigrationAndProtectionTests {
             let migrationCount = try db.read { db in
                 try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM grdb_migrations")
             }
-            #expect(migrationCount == (url == locations.transferDatabase ? 4 : 2))
+            #expect(migrationCount == (url == locations.transferDatabase ? 5 : 2))
         }
     }
 

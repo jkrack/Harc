@@ -164,9 +164,14 @@ final class HarcMobileBackgroundSessionBridge {
             return
         }
         pending = nil
-        if coordinator != nil, lockedReconciliation == nil {
-            reconcileIfIdle()
-            wake.complete()
+        if let coordinator, lockedReconciliation == nil {
+            // UIKit owns the execution window through the resulting outbox
+            // writes. Join the existing coalesced pass, excluding foreground work.
+            let pass = coordinator.reconcileBackgroundUploads()
+            Task {
+                await pass.value
+                wake.complete()
+            }
             return
         }
 
