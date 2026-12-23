@@ -21,9 +21,9 @@ final class HarcMobileRecordingDetailUITests: XCTestCase {
         reveal(play, in: app)
         assertSkipButtonTargets(in: app)
         play.tap()
-        expectLabel("Pause", on: play)
+        expectPlaybackButton("Pause", in: app)
         play.tap()
-        expectLabel("Play", on: play)
+        expectPlaybackButton("Play", in: app)
         let position = app.sliders["Playback position"]
         XCTAssertTrue(position.waitForExistence(timeout: 10))
         XCTAssertTrue(position.isEnabled)
@@ -40,12 +40,7 @@ final class HarcMobileRecordingDetailUITests: XCTestCase {
         XCTAssertEqual(position.value as? String, beforeSkip)
         XCTAssertEqual(play.label, "Play")
         play.tap()
-        // The hosted recording showed Pause and advancing audio while the
-        // generic predicate wait timed out. Keep the same accessibility
-        // assertion, but use XCTest's dedicated property wait on a fresh query.
-        let resumeButton = app.buttons.matching(identifier: "harc.mobile.detail.play").firstMatch
-        XCTAssertTrue(resumeButton.wait(for: \.label, toEqual: "Pause", timeout: 10),
-                      "Play after a backward skip must expose the Pause accessibility label")
+        expectPlaybackButton("Pause", in: app)
 
         let sections = app.segmentedControls["harc.mobile.detail.sections"]
         reveal(sections, in: app)
@@ -175,9 +170,9 @@ final class HarcMobileRecordingDetailUITests: XCTestCase {
         let play = app.buttons["harc.mobile.detail.play"]
         reveal(play, in: app, allowHittableFastPath: true)
         play.tap()
-        expectLabel("Pause", on: play)
+        expectPlaybackButton("Pause", in: app)
         play.tap()
-        expectLabel("Play", on: play)
+        expectPlaybackButton("Play", in: app)
         let position = app.sliders["Playback position"]
         XCTAssertTrue(position.waitForExistence(timeout: 10))
         XCTAssertTrue(position.isEnabled)
@@ -217,12 +212,12 @@ final class HarcMobileRecordingDetailUITests: XCTestCase {
         XCTAssertTrue(app.frame.contains(play.frame))
         assertSkipButtonTargets(in: app)
         play.tap()
-        expectLabel("Pause", on: play)
+        expectPlaybackButton("Pause", in: app)
         XCTAssertTrue(app.frame.contains(play.frame))
         XCTAssertLessThan(play.frame.height, 180, "Accessible playback uses a clear icon, not a fragmented word")
         keepScreenshot(app, named: "Local-recording-largest-text-playing")
         play.tap()
-        expectLabel("Play", on: play)
+        expectPlaybackButton("Play", in: app)
         let sections = app.buttons["harc.mobile.detail.sections"]
         for name in ["Transcript", "Notes"] {
             reveal(sections, in: app)
@@ -398,9 +393,28 @@ final class HarcMobileRecordingDetailUITests: XCTestCase {
         XCTAssertLessThanOrEqual(element.frame.maxY, bottom)
     }
 
-    private func expectLabel(_ label: String, on element: XCUIElement) {
-        expectation(for: NSPredicate(format: "label == %@", label), evaluatedWith: element)
-        waitForExpectations(timeout: 10)
+    private func expectPlaybackButton(
+        _ label: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        // Keep the element out of the expectation's object. On a loading-state
+        // mismatch XCTest spent the remaining wait capturing its debug description.
+        // Read the label and enabled state together from each fresh snapshot.
+        var samples = 0
+        var lastState = "unavailable"
+        let ready = NSPredicate { _, _ in
+            samples += 1
+            let button = app.buttons["harc.mobile.detail.play"]
+            guard let snapshot = try? button.snapshot() else {
+                lastState = "unavailable"
+                return false
+            }
+            lastState = "\(snapshot.label), enabled=\(snapshot.isEnabled)"
+            return snapshot.label == label && snapshot.isEnabled
+        }
+        let expectation = XCTNSPredicateExpectation(predicate: ready, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 10), .completed,
+                       "Expected enabled \(label). Last state \(lastState) after \(samples) checks.",
+                       file: file, line: line)
     }
 
     private func keepScreenshot(_ app: XCUIApplication, named name: String, verifying marker: XCUIElement? = nil) {
