@@ -13,12 +13,11 @@ fi
 ROOT="${HARC_LOCAL_IOS_ROOT:-/Volumes/MacMiniSDD/HarcBuilds/local-ios}"
 [[ "$ROOT" == /* ]] || { echo "error: HARC_LOCAL_IOS_ROOT must be absolute" >&2; exit 1; }
 mkdir -p "$ROOT"
-for location in "$PWD" "$ROOT"; do
-  df -Pk "$location" | awk 'NR == 2 { exit ($4 < 8388608) }' || {
-    echo "error: at least 8 GiB free is required on $location before building" >&2
-    exit 1
-  }
-done
+# Build output, packages and evidence all live under $ROOT, not the checkout.
+df -Pk "$ROOT" | awk 'NR == 2 { exit ($4 < 8388608) }' || {
+  echo "error: at least 8 GiB free is required on $ROOT before building" >&2
+  exit 1
+}
 
 # Separate worktrees retain their own incremental build state.
 WORKTREE_KEY="$(printf '%s' "$PWD" | shasum -a 256 | cut -c1-16)"
