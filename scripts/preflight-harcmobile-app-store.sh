@@ -153,6 +153,49 @@ profile_value() {
     || true
 }
 
+# Compare exact string bytes. Shell substitution would trim trailing newlines,
+# and an untyped raw extraction can print a dictionary's keys as its value.
+plist_string_matches() (
+  set -o pipefail
+  plutil -extract "$2" raw -expect string -n -o - "$1" 2>/dev/null \
+    | cmp -s - <(printf '%s' "$3")
+)
+
+# All four sources must independently match the pinned release team. Export
+# can re-sign the app, so read each artifact's own signature and profile.
+require_mobile_signing_identity() {
+  local app="$1" stage="$2" signing_info="$3"
+  local profile="$app/embedded.mobileprovision"
+  if plist_string_matches "$app/Info.plist" HarcBuildSHA "$EXPECTED_SOURCE_COMMIT"; then
+    pass "$stage source commit"
+  else
+    fail "$stage source commit is missing, malformed or unexpected"
+  fi
+  if [[ ! "$EXPECTED_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]]; then
+    fail "$stage expected signing team must be a ten-character Apple team ID"
+    return
+  fi
+  if plist_string_matches "$app/Info.plist" HarcSigningTeamIdentifier "$EXPECTED_TEAM_ID"; then
+    pass "$stage sealed signing team"
+  else
+    fail "$stage sealed signing team is missing, malformed or unexpected"
+  fi
+  require_equal "$(sed -n 's/^TeamIdentifier=//p' <<<"$signing_info")" \
+    "$EXPECTED_TEAM_ID" "$stage signature team"
+  if (set -o pipefail; codesign -d --entitlements :- "$app" 2>/dev/null \
+      | plist_string_matches - 'com\.apple\.developer\.team-identifier' "$EXPECTED_TEAM_ID"); then
+    pass "$stage team identifier entitlement"
+  else
+    fail "$stage team identifier entitlement is missing, malformed or unexpected"
+  fi
+  if (set -o pipefail; security cms -D -i "$profile" 2>/dev/null \
+      | plist_string_matches - TeamIdentifier.0 "$EXPECTED_TEAM_ID"); then
+    pass "$stage provisioning profile team"
+  else
+    fail "$stage provisioning profile team is missing, malformed or unexpected"
+  fi
+}
+
 require_future_profile_date() {
   local actual="$1"
   local label="$2"
@@ -325,6 +368,12 @@ for PRODUCT in HarcMobileApp HarcMobileWidgets HarcMobileSpikes; do
   done
 done
 
+if plist_string_matches "$REPO_ROOT/HarcMobileApp/Info.plist" HarcSigningTeamIdentifier '$(DEVELOPMENT_TEAM)'; then
+  pass "HarcMobileApp HarcSigningTeamIdentifier build setting"
+else
+  fail "HarcMobileApp HarcSigningTeamIdentifier must use the DEVELOPMENT_TEAM build setting"
+fi
+
 require_widget_identity() {
   local info="$1/PlugIns/HarcMobileWidgets.appex/Info.plist"
   if [[ ! -f "$info" ]]; then
@@ -393,6 +442,7 @@ if [[ "$MOBILE_TARGET" == *'deploymentTarget: "26.0"'* ]] && \
   [[ "$MOBILE_TARGET" == *'SUPPORTS_MACCATALYST: NO'* ]] && \
   [[ "$MOBILE_TARGET" == *'SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO'* ]] && \
   [[ "$MOBILE_TARGET" == *'HarcBuildSHA: "$(HARC_BUILD_SHA)"'* ]] && \
+  [[ "$MOBILE_TARGET" == *'HarcSigningTeamIdentifier: "$(DEVELOPMENT_TEAM)"'* ]] && \
   [[ "$MOBILE_TARGET" == *'HARC_BUILD_SHA: unrecorded'* ]] && \
   [[ "$MOBILE_TARGET" != *'SKIP_INSTALL: YES'* ]]; then
   pass "iOS 26, iPhone-only, installable, source-identified Release settings"
@@ -594,10 +644,6 @@ if [[ -n "$ARCHIVE" ]]; then
         "$(plutil -extract CFBundleVersion raw -o - "$APP_INFO" 2>/dev/null || true)" \
         "$EXPECTED_BUILD" \
         "archived build number"
-      require_equal \
-        "$(plutil -extract HarcBuildSHA raw -o - "$APP_INFO" 2>/dev/null || true)" \
-        "$EXPECTED_SOURCE_COMMIT" \
-        "archived source commit"
       require_widget_identity "$APP"
       evidence "expected source commit: $EXPECTED_SOURCE_COMMIT"
       require_equal \
@@ -654,12 +700,13 @@ if [[ -n "$ARCHIVE" ]]; then
       else
         fail "archived app signature does not verify"
       fi
-      SIGNING_AUTHORITY="$(
-        codesign -dvvv "$APP" 2>&1 \
-          | awk -F= '/^Authority=/ { print substr($0, index($0, "=") + 1); exit }'
-      )"
+      if ! ARCHIVE_SIGNING_INFO="$(codesign -dvvv "$APP" 2>&1)"; then
+        fail "archived app signature details unavailable"
+      fi
+      require_mobile_signing_identity "$APP" "archived" "$ARCHIVE_SIGNING_INFO"
+      SIGNING_AUTHORITY="$(awk -F= '/^Authority=/ { print substr($0, index($0, "=") + 1); exit }' <<<"$ARCHIVE_SIGNING_INFO")"
       require_nonempty "$SIGNING_AUTHORITY" "archived app signing authority"
-      ARCHIVE_CDHASH="$(codesign -dvvv "$APP" 2>&1 | awk -F= '/^CDHash=/ { print $2; exit }')"
+      ARCHIVE_CDHASH="$(awk -F= '/^CDHash=/ { print $2; exit }' <<<"$ARCHIVE_SIGNING_INFO")"
       require_nonempty "$ARCHIVE_CDHASH" "archived app signature CDHash"
       if [[ -n "$ARCHIVE_CDHASH" ]]; then
         evidence "archived app signature CDHash: $ARCHIVE_CDHASH"
@@ -672,10 +719,6 @@ if [[ -n "$ARCHIVE" ]]; then
         "$(codesign_entitlement "$APP" "application-identifier")" \
         "$EXPECTED_TEAM_ID.com.harc.HarcMobile" \
         "archived application identifier entitlement"
-      require_equal \
-        "$(codesign_entitlement "$APP" "com.apple.developer.team-identifier")" \
-        "$EXPECTED_TEAM_ID" \
-        "archived team identifier entitlement"
 
       PROFILE="$APP/embedded.mobileprovision"
       if [[ -f "$PROFILE" ]]; then
@@ -684,10 +727,6 @@ if [[ -n "$ARCHIVE" ]]; then
           "$(profile_value "$PROFILE" "Entitlements.application-identifier")" \
           "$EXPECTED_TEAM_ID.com.harc.HarcMobile" \
           "archived profile application identifier"
-        require_equal \
-          "$(profile_value "$PROFILE" "TeamIdentifier.0")" \
-          "$EXPECTED_TEAM_ID" \
-          "archived provisioning profile team"
         require_nonempty \
           "$(profile_value "$PROFILE" "UUID")" \
           "archived provisioning profile UUID"
@@ -730,10 +769,6 @@ if [[ -n "$DISTRIBUTION_APP" ]]; then
         "$(plutil -extract CFBundleVersion raw -o - "$DISTRIBUTION_INFO" 2>/dev/null || true)" \
         "$EXPECTED_BUILD" \
         "distribution build number"
-      require_equal \
-        "$(plutil -extract HarcBuildSHA raw -o - "$DISTRIBUTION_INFO" 2>/dev/null || true)" \
-        "$EXPECTED_SOURCE_COMMIT" \
-        "distribution source commit"
       require_widget_identity "$DISTRIBUTION_APP"
       require_equal \
         "$(plutil -extract MinimumOSVersion raw -o - "$DISTRIBUTION_INFO" 2>/dev/null || true)" \
@@ -794,15 +829,16 @@ if [[ -n "$DISTRIBUTION_APP" ]]; then
       else
         fail "distribution app signature does not verify"
       fi
-      DISTRIBUTION_AUTHORITY="$(
-        codesign -dvvv "$DISTRIBUTION_APP" 2>&1 \
-          | awk -F= '/^Authority=/ { print substr($0, index($0, "=") + 1); exit }'
-      )"
+      if ! DISTRIBUTION_SIGNING_INFO="$(codesign -dvvv "$DISTRIBUTION_APP" 2>&1)"; then
+        fail "distribution app signature details unavailable"
+      fi
+      require_mobile_signing_identity "$DISTRIBUTION_APP" "distribution" "$DISTRIBUTION_SIGNING_INFO"
+      DISTRIBUTION_AUTHORITY="$(awk -F= '/^Authority=/ { print substr($0, index($0, "=") + 1); exit }' <<<"$DISTRIBUTION_SIGNING_INFO")"
       require_contains \
         "$DISTRIBUTION_AUTHORITY" \
         "Apple Distribution" \
         "distribution app certificate"
-      DISTRIBUTION_CDHASH="$(codesign -dvvv "$DISTRIBUTION_APP" 2>&1 | awk -F= '/^CDHash=/ { print $2; exit }')"
+      DISTRIBUTION_CDHASH="$(awk -F= '/^CDHash=/ { print $2; exit }' <<<"$DISTRIBUTION_SIGNING_INFO")"
       require_nonempty "$DISTRIBUTION_CDHASH" "distribution app signature CDHash"
       if [[ -n "$DISTRIBUTION_CDHASH" ]]; then
         evidence "distribution app signature CDHash: $DISTRIBUTION_CDHASH"
@@ -822,10 +858,6 @@ if [[ -n "$DISTRIBUTION_APP" ]]; then
         "$(codesign_entitlement "$DISTRIBUTION_APP" "application-identifier")" \
         "$EXPECTED_TEAM_ID.com.harc.HarcMobile" \
         "distribution application identifier entitlement"
-      require_equal \
-        "$(codesign_entitlement "$DISTRIBUTION_APP" "com.apple.developer.team-identifier")" \
-        "$EXPECTED_TEAM_ID" \
-        "distribution team identifier entitlement"
 
       DISTRIBUTION_PROFILE="$DISTRIBUTION_APP/embedded.mobileprovision"
       if [[ -f "$DISTRIBUTION_PROFILE" ]]; then
@@ -834,10 +866,6 @@ if [[ -n "$DISTRIBUTION_APP" ]]; then
           "$(profile_value "$DISTRIBUTION_PROFILE" "Entitlements.application-identifier")" \
           "$EXPECTED_TEAM_ID.com.harc.HarcMobile" \
           "distribution profile application identifier"
-        require_equal \
-          "$(profile_value "$DISTRIBUTION_PROFILE" "TeamIdentifier.0")" \
-          "$EXPECTED_TEAM_ID" \
-          "distribution provisioning profile team"
         require_equal \
           "$(profile_value "$DISTRIBUTION_PROFILE" "Entitlements.get-task-allow")" \
           "false" \
