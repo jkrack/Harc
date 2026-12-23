@@ -7,6 +7,7 @@ import HarcDomain
 import HarcIdentity
 import HarcProtocol
 import HarcTransfer
+import Security
 import XCTest
 @testable import HarcMobile
 
@@ -409,4 +410,446 @@ private actor DroppedBeginRPC: HarcRecordingTransferRPCTransport {
     func abandonUpload(_: Harc_V1_AbandonUploadRequestV1, authorization _: HarcRecordingTransferAuthorization) async throws -> Harc_V1_AbandonUploadResponseV1 { throw Fault.unexpectedCall }
     func getRecordingStatus(_: Harc_V1_GetRecordingStatusRequestV1, authorization _: HarcRecordingTransferAuthorization) async throws -> Harc_V1_GetRecordingStatusResponseV1 { throw Fault.unexpectedCall }
     func mintBackgroundUploadAuthorization(_: Harc_V1_MintBackgroundCapabilityRequestV1, authorization _: HarcRecordingTransferAuthorization) async throws -> Harc_V1_MintBackgroundCapabilityResponseV1 { throw Fault.unexpectedCall }
+}
+
+// System termination (T2) delivers a UIKit wake. A swipe-quit (T3) has no
+// such callback and depends on manual launch. No live session or Host here.
+extension HarcMobileUploadPreparationTests {
+    private func stagedWake() async throws -> LockedWake {
+        let fixture = try await makeFixture()
+        let plan = try fixture.plan()
+        let now = Date(timeIntervalSince1970: Double(fixture.bootstrap.now) / 1000)
+        let store = fixture.store
+        _ = try store.updateRecordingOutbox(for: fixture.origin) {
+            try $0.queue()
+            try $0.beginAuthorization()
+            try $0.beginActiveUpload()
+        }
+        var attempt = try UploadAttempt(
+            uploadID: plan.uploadID, ownerDeviceID: fixture.origin.deviceID,
+            originRecordingID: fixture.origin, frozenProfile: plan.frozenProfile, beganAt: now
+        )
+        try attempt.declare(plan.chunks.map(\.descriptor), generation: .initial, at: now)
+        try store.persistUploadAttempt(attempt, for: plan.trustTuple)
+        for chunk in plan.chunks {
+            var machine = ChunkOutboxStateMachine()
+            try machine.beginEncoding()
+            try machine.markReady()
+            try machine.schedule()
+            try store.persistEncodedChunk(uploadID: plan.uploadID, descriptor: chunk.descriptor,
+                encodedFileURL: chunk.encodedFileURL, stateMachine: machine)
+        }
+        let preparer = try HarcMobileBackgroundBatchPreparer(
+            locations: HarcMobileCaptureLocations(applicationSupportRoot: fixture.root)
+        )
+        let batches = try await preparer.prepareBatches(plan: plan, generation: .initial, chunks: plan.chunks)
+        let batch = try XCTUnwrap(batches.first)
+        let descriptor = batch.descriptor
+        let path = "/v1/uploads/\(plan.uploadID)/batches/\(descriptor.batchID)"
+        let credential = Data(repeating: 0xa5, count: 48)
+        let binding = try HarcBackgroundUploadEndpointBindingV1(
+            absoluteUploadURL: XCTUnwrap(URL(string: "https://fixture.invalid" + path)),
+            httpMethod: "PUT", httpPath: path, uploadID: plan.uploadID, generation: .initial,
+            batchID: descriptor.batchID, exactBodyByteLength: descriptor.exactBodyByteLength,
+            exactBodySHA256: descriptor.exactBodySHA256, byteCeiling: descriptor.exactBodyByteLength,
+            minimumTransportSetEpoch: 1, trustTuple: plan.trustTuple,
+            credentialSHA256: Data(SHA256.hash(data: credential)), expiresAt: now.addingTimeInterval(60)
+        )
+        let capability = try OpaqueBackgroundCapability(
+            credential: credential, capabilityBindings: binding.exactBytes(), expiresAt: binding.expiresAt
+        )
+        try store.persistBackgroundBatch(descriptor, bodyFileURL: batch.bodyFileURL, capability: capability)
+        try store.persistTaskMappingBeforeResume(SystemBackgroundTaskIdentity(taskIdentifier: 7),
+            batchID: descriptor.batchID)
+        _ = try store.requestCleanup(for: fixture.origin, requestedAt: now)
+        let job = try HarcBackgroundUploadJobV1(descriptor: descriptor, bodyFileURL: batch.bodyFileURL,
+            capability: capability, endpointBinding: binding)
+        let ack = try HarcBatchAcknowledgementCodecV1().issueBatchAcknowledgement(
+            claims: BatchAcknowledgementClaims(hostTrust: fixture.bootstrap.hostTrust,
+                batch: descriptor, acknowledgementID: UUID(), durableAt: now),
+            hostAuthoritySigner: fixture.bootstrap.authorityKey
+        )
+        // Return only persisted identities and simulated OS data. The original
+        // store, app session and pairing client do not survive the relaunch.
+        return try LockedWake(root: fixture.root, master: fixture.masterURL, masterBytes: fixture.bytes,
+            key: fixture.bootstrap.deviceKey, job: job, body: Data(contentsOf: batch.bodyFileURL),
+            signedACK: ack.exactAcknowledgementObject.exactBytes, now: now.addingTimeInterval(120))
+    }
+
+    private struct LockedWake {
+        let root, master: URL
+        let masterBytes: Data
+        let key: SoftwareP256SigningKey
+        let job: HarcBackgroundUploadJobV1
+        let body, signedACK: Data
+        let now: Date
+
+        func event(tamper: Bool = false) throws -> HarcBackgroundUploadCompletionEventV1 {
+            var bytes = signedACK
+            if tamper { bytes[bytes.count - 1] ^= 1 }
+            let response = try XCTUnwrap(HTTPURLResponse(
+                url: job.endpointBinding.absoluteUploadURL, statusCode: 200, httpVersion: "HTTP/1.1",
+                headerFields: [
+                    "Content-Type": HarcBackgroundUploadHTTPRequestV1.acknowledgementContentType,
+                    "Content-Length": String(bytes.count), "Cache-Control": "no-store",
+                ]))
+            return try HarcBackgroundUploadCompletionEventV1(
+                taskIdentifier: 7,
+                taskDescription: HarcBackgroundUploadHTTPRequestV1.taskDescription(batchID: job.descriptor.batchID),
+                originalRequest: HarcBackgroundUploadHTTPRequestV1.makeRequest(for: job),
+                response: HarcBackgroundUploadHTTPResponseV1(response), responseBody: bytes,
+                responseOverflowed: false, transportFailure: nil
+            )
+        }
+
+        func checkDisk(expected: BackgroundBatchState) throws {
+            let store = try HarcTransferStore(rootDirectory: root, installationDeviceID: key.publicKey.deviceID,
+                now: { [now] in now })
+            let origin = job.descriptor.originRecordingID
+            let batch = try XCTUnwrap(store.backgroundBatch(id: job.descriptor.batchID))
+            XCTAssertEqual(batch.state, expected)
+            let accepted = expected == .completed
+            XCTAssertEqual(batch.durableACK?.exactBytes, accepted ? signedACK : nil)
+            let chunks = try store.chunks(uploadID: job.descriptor.uploadID)
+            XCTAssertEqual(chunks.count, 1)
+            XCTAssertEqual(chunks.first?.durableACK?.exactBytes, accepted ? signedACK : nil)
+            XCTAssertEqual(chunks.first?.stateMachine.state == .durableAtHost, accepted)
+            let taskState: BackgroundTaskMappingState
+            switch expected {
+            case .completed: taskState = .completed
+            case .scheduled: taskState = .persistedBeforeResume
+            case .needsReschedule: taskState = .missingFromSystem
+            case .securityBlocked: taskState = .securityBlocked
+            default: return XCTFail("Unexpected batch expectation")
+            }
+            XCTAssertEqual(try store.taskMappings().map(\.state), [taskState])
+            let outboxes = try store.recordingOutboxes()
+            XCTAssertEqual(outboxes.map { $0.finalizedCapture.masterFileURL.standardizedFileURL },
+                [master.standardizedFileURL])
+            XCTAssertEqual(outboxes.first?.finalizedCapture.masterFileState, .present)
+            XCTAssertNil(try store.verifiedRecordingReceipt(for: origin))
+            XCTAssertEqual(try store.cleanupIntent(for: origin)?.isEligible, false)
+            XCTAssertEqual(try Data(contentsOf: master), masterBytes)
+            XCTAssertEqual(try Data(contentsOf: job.bodyFileURL), body)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("LibraryCache").path))
+        }
+    }
+
+    func testLockedRelaunchPersistsVerifiedACKBeforeEveryCompletion() async throws {
+        let wake = try await stagedWake()
+        let keys = InMemorySoftwareInstallationKeyStore(initialKey: wake.key)
+        let locked = HarcMobileProtectedLibraryCache(protectedDataAvailable: false, isForeground: false,
+            notifications: NotificationCenter())
+        XCTAssertThrowsError(try locked.makeCache(rootDirectory: wake.root))
+        let configuration = HarcBackgroundURLSessionConfigurationV1.makeProduction()
+        let id = SystemBackgroundTaskIdentity.stableSessionIdentifier
+        XCTAssertEqual(configuration.identifier, id)
+        XCTAssertTrue(configuration.sessionSendsLaunchEvents)
+        let event = try wake.event()
+        let reported = expectation(description: "verified ACK reporter entered")
+        let drained = expectation(description: "both UIKit handlers returned")
+        drained.expectedFulfillmentCount = 2
+        let barrier = AsyncStream<Void>.makeStream()
+        defer { barrier.continuation.finish() }
+        var clients = 0
+        var calls = [Int]()
+        let bridge = HarcMobileBackgroundSessionBridge(restore: {
+            try await HarcMobileAppModel.existingTransferStore(root: wake.root, keys: keys, now: { wake.now })
+        }, makeClient: { store, finished in
+            clients += 1
+            // Expired at relaunch so even a failed test cannot schedule a PUT.
+            let client = HarcBackgroundURLSessionUploadClientV1.make(
+                store: store, configuration: .ephemeral, now: { wake.now },
+                completionReporter: { _ in
+                    reported.fulfill()
+                    for await _ in barrier.stream {}
+                    await finished()
+                }, failureReporter: { _ in XCTFail("Valid signed response rejected") }
+            )
+            // Finish-events beats handler installation and durable work.
+            client.delegate.receiveCompletion(event)
+            client.delegate.receiveCompletion(event)
+            client.delegate.urlSessionDidFinishEvents(forBackgroundURLSession: .shared)
+            return client
+        })
+        for index in 1...2 {
+            bridge.install(identifier: id) {
+                XCTAssertTrue(Thread.isMainThread)
+                do { try wake.checkDisk(expected: .completed) }
+                catch { XCTFail("Could not reopen ACK at completion: \(error)") }
+                calls.append(index)
+                drained.fulfill()
+            }
+        }
+        let entered = await XCTWaiter.fulfillment(of: [reported], timeout: 5)
+        XCTAssertEqual(entered, .completed)
+        XCTAssertTrue(calls.isEmpty)
+        barrier.continuation.finish()
+        let result = await XCTWaiter.fulfillment(of: [drained], timeout: 5)
+        XCTAssertEqual(result, .completed)
+        XCTAssertEqual(calls, [1, 2])
+        XCTAssertFalse(locked.isCacheAccessAvailable)
+        // Only now simulate repeated unlock / app setup.
+        for _ in 0..<3 {
+            _ = try await bridge.prepareForApp { throw Fault.unexpectedCall }
+        }
+        XCTAssertEqual(clients, 1)
+        XCTAssertEqual(calls, [1, 2])
+        try wake.checkDisk(expected: .completed)
+    }
+
+    private struct BeforeFirstUnlock: InstallationSigningKeyStore {
+        func load() async throws -> InstallationSigningKey? {
+            throw InstallationKeychainError.unexpectedStatus(errSecInteractionNotAllowed)
+        }
+
+        func createPreferredIfAbsent() async throws -> InstallationSigningKeyInsertResult {
+            XCTFail("A background wake must never provision an identity")
+            throw Fault.unexpectedCall
+        }
+    }
+
+    func testLockedWakeFailsClosedThenRetriesAndRejectsTampering() async throws {
+        let wake = try await stagedWake()
+        let id = SystemBackgroundTaskIdentity.stableSessionIdentifier
+        let missing = InMemorySoftwareInstallationKeyStore()
+        let keys = InMemorySoftwareInstallationKeyStore(initialKey: wake.key)
+        var availableKeys: any InstallationSigningKeyStore = BeforeFirstUnlock()
+        var attached: HarcBackgroundURLSessionUploadClientV1?
+        let ready = expectation(description: "restored after first unlock")
+        let bridge = HarcMobileBackgroundSessionBridge(restore: {
+            try await HarcMobileAppModel.existingTransferStore(root: wake.root,
+                keys: availableKeys, now: { wake.now })
+        }, makeClient: { store, _ in
+            let client = HarcBackgroundURLSessionUploadClientV1.make(
+                store: store, configuration: .ephemeral, now: { wake.now })
+            attached = client
+            ready.fulfill()
+            return client
+        })
+        var calls = [Int]()
+        bridge.install(identifier: "unrelated") { calls.append(0) }
+        let unavailable = expectation(description: "unavailable identity drained")
+        bridge.install(identifier: id) { calls.append(1); unavailable.fulfill() }
+        let denied = await XCTWaiter.fulfillment(of: [unavailable], timeout: 5)
+        XCTAssertEqual(denied, .completed)
+        XCTAssertEqual(calls, [0, 1])
+        XCTAssertNil(attached)
+        try wake.checkDisk(expected: .scheduled)
+
+        availableKeys = missing
+        let missingKey = expectation(description: "missing key is not replaced")
+        bridge.install(identifier: id) { calls.append(2); missingKey.fulfill() }
+        let failed = await XCTWaiter.fulfillment(of: [missingKey], timeout: 5)
+        XCTAssertEqual(failed, .completed)
+        XCTAssertNil(attached)
+        let absent = await missing.load()
+        XCTAssertNil(absent)
+        try wake.checkDisk(expected: .scheduled)
+
+        availableKeys = keys
+        let rejected = expectation(description: "rejection durable before completion")
+        bridge.install(identifier: id) {
+            do { try wake.checkDisk(expected: .securityBlocked) }
+            catch { XCTFail("Could not reopen rejected batch: \(error)") }
+            calls.append(3)
+            rejected.fulfill()
+        }
+        let opened = await XCTWaiter.fulfillment(of: [ready], timeout: 5)
+        XCTAssertEqual(opened, .completed)
+        let client = try XCTUnwrap(attached)
+        let reused = try await bridge.prepareForApp { throw Fault.unexpectedCall }
+        XCTAssertTrue(client === reused.client)
+        XCTAssertEqual(calls, [0, 1, 2])
+        client.delegate.receiveCompletion(try wake.event(tamper: true))
+        client.delegate.urlSessionDidFinishEvents(forBackgroundURLSession: .shared)
+        let result = await XCTWaiter.fulfillment(of: [rejected], timeout: 5)
+        XCTAssertEqual(result, .completed)
+        XCTAssertEqual(calls, [0, 1, 2, 3])
+        try wake.checkDisk(expected: .securityBlocked)
+    }
+
+    func testSwipeQuitWaitsForManualLaunchAndKeepsOneRetry() async throws {
+        let wake = try await stagedWake()
+        let bridge = HarcMobileBackgroundSessionBridge(restore: {
+            throw Fault.unexpectedCall
+        }, makeClient: { store, _ in
+            HarcBackgroundURLSessionUploadClientV1.make(
+                store: store, configuration: .ephemeral, now: { wake.now })
+        })
+        // No UIKit wake. The absent system task first becomes eligible at
+        // manual launch. An expired capability requires authenticated refresh.
+        try wake.checkDisk(expected: .scheduled)
+        let session = try await bridge.prepareForApp {
+            try await HarcMobileAppModel.existingTransferStore(root: wake.root,
+                keys: InMemorySoftwareInstallationKeyStore(initialKey: wake.key), now: { wake.now })
+        }
+        for _ in 0..<2 {
+            let result = try await session.client.reconcileAfterRelaunch()
+            XCTAssertEqual(result.batchesRequiringCapabilityRefresh, [wake.job.descriptor.batchID])
+            XCTAssertTrue(result.newlyScheduledTasks.isEmpty)
+            try wake.checkDisk(expected: .needsReschedule)
+        }
+    }
+}
+
+extension HarcMobileUploadPreparationTests {
+    private actor StalledInventory: HarcBackgroundUploadSessionV1 {
+        let entered: XCTestExpectation
+        let release = AsyncStream<Void>.makeStream()
+        private(set) var passes = 0
+
+        init(entered: XCTestExpectation) { self.entered = entered }
+
+        func allTasks() async throws -> [any HarcBackgroundUploadSystemTaskV1] {
+            passes += 1
+            if passes == 1 {
+                entered.fulfill()
+                for await _ in release.stream {}
+            }
+            return []
+        }
+
+        nonisolated func makeUploadTask(request: URLRequest, bodyFileURL: URL) throws
+            -> any HarcBackgroundUploadSystemTaskV1 {
+            XCTFail("A pending response must not be replaced")
+            throw Fault.unexpectedCall
+        }
+    }
+
+    func testNewWakeInvalidatesLockedAndUnlockInventories() async throws {
+        for locked in [true, false] {
+            for tamper in [false, true] {
+                try await overlapInventory(locked: locked, tamper: tamper)
+            }
+        }
+    }
+
+    private func overlapInventory(locked: Bool, tamper: Bool) async throws {
+        let wake = try await stagedWake()
+        let id = SystemBackgroundTaskIdentity.stableSessionIdentifier
+        let entered = expectation(description: "A paused at getAllTasks")
+        let inventory = StalledInventory(entered: entered)
+        defer { inventory.release.continuation.finish() }
+        let open: HarcMobileBackgroundSessionBridge.OpenStore = {
+            try await HarcMobileAppModel.existingTransferStore(root: wake.root,
+                keys: InMemorySoftwareInstallationKeyStore(initialKey: wake.key), now: { wake.now })
+        }
+        var client: HarcBackgroundURLSessionUploadClientV1?
+        let bridge = HarcMobileBackgroundSessionBridge(restore: open, makeClient: { store, finished in
+            let restored = HarcBackgroundURLSessionUploadClientV1.make(
+                store: store, configuration: .ephemeral,
+                now: { wake.job.capability.expiresAt.addingTimeInterval(-1) },
+                systemSession: inventory,
+                completionReporter: { _ in await finished() },
+                failureReporter: { _ in await finished() }
+            )
+            client = restored
+            if locked { restored.delegate.urlSessionDidFinishEvents(forBackgroundURLSession: .shared) }
+            return restored
+        })
+        let returned = expectation(description: "A discarded the stale inventory")
+        if locked {
+            bridge.install(identifier: id) { returned.fulfill() }
+        } else {
+            let session = try await bridge.prepareForApp(open: open)
+            Task {
+                defer { returned.fulfill() }
+                do {
+                    _ = try await session.client.reconcileAfterRelaunch()
+                    XCTFail("Unlock inventory committed across B")
+                } catch {
+                    XCTAssertEqual(error as? HarcBackgroundURLSessionUploadError, .inventorySuperseded)
+                }
+            }
+        }
+        let paused = await XCTWaiter.fulfillment(of: [entered], timeout: 5)
+        guard paused == .completed else { return XCTFail("No first inventory") }
+        let restored = try XCTUnwrap(client)
+        let completed = expectation(description: "B completed after durable result")
+        var calls = 0
+        bridge.install(identifier: id) {
+            calls += 1
+            do { try wake.checkDisk(expected: tamper ? .securityBlocked : .completed) }
+            catch { XCTFail("Could not reopen B result: \(error)") }
+            completed.fulfill()
+        }
+        inventory.release.continuation.finish()
+        let discarded = await XCTWaiter.fulfillment(of: [returned], timeout: 5)
+        XCTAssertEqual(discarded, .completed)
+        try wake.checkDisk(expected: .scheduled)
+        XCTAssertEqual(calls, 0)
+        restored.delegate.receiveCompletion(try wake.event(tamper: tamper))
+        restored.delegate.urlSessionDidFinishEvents(forBackgroundURLSession: .shared)
+        let drained = await XCTWaiter.fulfillment(of: [completed], timeout: 5)
+        XCTAssertEqual(drained, .completed)
+        let passes = await inventory.passes
+        XCTAssertEqual(passes, 2)
+        XCTAssertEqual(calls, 1)
+    }
+
+    func testQueuedMainDeliveryCannotConsumeTheNextWake() async throws {
+        let wake = try await stagedWake()
+        let id = SystemBackgroundTaskIdentity.stableSessionIdentifier
+        let a = expectation(description: "A returned separately")
+        let b = expectation(description: "B and duplicate B returned")
+        b.expectedFulfillmentCount = 2
+        let reporting = expectation(description: "B held in reporter")
+        let barrier = AsyncStream<Void>.makeStream()
+        defer { barrier.continuation.finish() }
+        let bridge = HarcMobileBackgroundSessionBridge(restore: { throw Fault.unexpectedCall },
+            makeClient: { store, finished in
+                HarcBackgroundURLSessionUploadClientV1.make(
+                    store: store, configuration: .ephemeral, now: { wake.now },
+                    completionReporter: { _ in
+                        reporting.fulfill()
+                        for await _ in barrier.stream {}
+                        await finished()
+                    }
+                )
+            })
+        let session = try await bridge.prepareForApp {
+            try await HarcMobileAppModel.existingTransferStore(root: wake.root,
+                keys: InMemorySoftwareInstallationKeyStore(initialKey: wake.key), now: { wake.now })
+        }
+        let delegate = session.client.delegate
+        var calls = [Int]()
+        // No suspension between consuming A's signal and registering B.
+        bridge.install(identifier: id) { calls.append(1); a.fulfill() }
+        delegate.urlSessionDidFinishEvents(forBackgroundURLSession: .shared)
+        for index in 2...3 {
+            bridge.install(identifier: id) {
+                do { try wake.checkDisk(expected: .completed) }
+                catch { XCTFail("Missing B result: \(error)") }
+                calls.append(index)
+                b.fulfill()
+            }
+        }
+        delegate.receiveCompletion(try wake.event())
+        let held = await XCTWaiter.fulfillment(of: [a, reporting], timeout: 5)
+        XCTAssertEqual(held, .completed)
+        XCTAssertEqual(calls, [1])
+        delegate.urlSessionDidFinishEvents(forBackgroundURLSession: .shared)
+        XCTAssertEqual(calls, [1])
+        barrier.continuation.finish()
+        let result = await XCTWaiter.fulfillment(of: [b], timeout: 5)
+        XCTAssertEqual(result, .completed)
+        XCTAssertEqual(calls, [1, 2, 3])
+
+        // B's finish cannot remain latched for a third wake. A registered
+        // handler must still exclude inventory until its own fresh signal.
+        let c = expectation(description: "C required a fresh finish")
+        bridge.install(identifier: id) { calls.append(4); c.fulfill() }
+        do {
+            _ = try await session.client.reconcileAfterRelaunch()
+            XCTFail("Wake C consumed a stale finish")
+        } catch {
+            XCTAssertEqual(error as? HarcBackgroundURLSessionUploadError, .inventorySuperseded)
+        }
+        XCTAssertEqual(calls, [1, 2, 3])
+        delegate.urlSessionDidFinishEvents(forBackgroundURLSession: .shared)
+        let final = await XCTWaiter.fulfillment(of: [c], timeout: 5)
+        XCTAssertEqual(final, .completed)
+        XCTAssertEqual(calls, [1, 2, 3, 4])
+    }
 }

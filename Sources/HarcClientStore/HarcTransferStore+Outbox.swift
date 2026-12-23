@@ -1900,6 +1900,17 @@ extension HarcTransferStore {
         observedSystemTasks: Set<SystemBackgroundTaskIdentity>,
         reconciledAt: Date? = nil
     ) throws -> BackgroundTaskReconciliation {
+        try reconcileBackgroundTasks(
+            observedSystemTasks: observedSystemTasks, reconciledAt: reconciledAt,
+            validateBeforeCommit: {}
+        )
+    }
+
+    package func reconcileBackgroundTasks(
+        observedSystemTasks: Set<SystemBackgroundTaskIdentity>,
+        reconciledAt: Date? = nil,
+        validateBeforeCommit: @Sendable () throws -> Void
+    ) throws -> BackgroundTaskReconciliation {
         try database.write { db in
             let timestampMS = try ClientStoreCoding.milliseconds(
                 reconciledAt ?? now()
@@ -1982,6 +1993,9 @@ extension HarcTransferStore {
             let orphaned = observedSystemTasks.filter {
                 persistedByIdentity[$0] == nil || persistedByIdentity[$0]?.state == .retired
             }
+            // A UIKit wake during inventory invalidates even a missing-task
+            // transition. Throw here to roll back every mapping and batch.
+            try validateBeforeCommit()
             return BackgroundTaskReconciliation(
                 batchesToReschedule: batchesToReschedule,
                 orphanedSystemTasks: orphaned.sorted { lhs, rhs in
