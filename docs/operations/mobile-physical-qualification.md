@@ -53,8 +53,26 @@ gate.
 - One physical iPhone and its exact hardware/OS identity.
 - One clean source commit used for the app, Host, and focused regression.
 - A signed HarcMobile build with the exact 40-character source commit and
-  10-character Apple team ID embedded in its sealed Info.plist.
+  10-character Apple team ID embedded in its sealed Info.plist (open
+  discrepancy below).
 - A reachable adopted Host built from the recorded source.
+
+**Signed identity is a separate gate.** The example below builds
+`HarcMobileSpikes`. Its sealed Info.plist contains both `HarcBuildSHA` and
+`HarcSigningTeamIdentifier`, which the codec runner reads. Only Spikes
+declares the team key in `project.yml`. Its report cannot identify the
+HarcMobile app used for the real transfer.
+
+The recommended resolution for HarcMobile is to verify the exact tested
+app's signature and retain its sealed
+`HarcBuildSHA`, bundle ID, version and build together with the signed
+`com.apple.developer.team-identifier` and `application-identifier` entitlements.
+Match these to the expected commit, team and app, as the Store preflight does
+for its artifacts. A requested `DEVELOPMENT_TEAM`, a wrapper receipt or a
+different archive cannot prove who signed the tested app. Missing or mismatched
+proof blocks qualification. HarcMobile currently cannot meet the requirement
+for both values in the plist itself. Keep that discrepancy open pending
+approval of the signed-entitlement evidence path or a separate project change.
 
 Generate the project, record the clean commit, and use tool-selected local build
 concurrency (or an explicit `-jobs` override when needed). Supply
@@ -131,15 +149,33 @@ by default because CoreDevice can time out while enabling automation before a
 Harc test method executes. Every attempt is retained. `xcresulttool` represents
 that runner bootstrap error as one failed pseudo-test, so the wrapper recognizes
 it only when every reported failure is the HarcMobile UI runner's exact
-automation-mode timeout. A zero-test or runner-only result never passes; only
-an attempt with executed Harc tests, zero failures, and a successful
-`xcodebuild` status is selected. Signing, compilation, real test, and other
-deterministic failures stop immediately.
+automation-mode timeout. A zero-test or runner-only result never passes. Only
+an attempt with executed tests, zero failures, and a successful
+`xcodebuild` status can be selected. Signing, compilation, real test, and
+other deterministic failures stop immediately.
+
+For a clean physical run the wrapper also exports the same attempt's
+`test-tree-attempt-N.json` and records the selector check in
+`physical-ui-attempt-N.json`. In `HarcMobileUITests`, all five device-only
+`HarcMobileReleaseReadinessUITests` cases must individually pass in that
+attempt. They cover microphone start/stop, new-recording handoff, background
+Live Activity Stop, storage exhaustion (C7) and force-quit recovery (C5).
+The only permitted skip is
+`HarcMobileAppStoreScreenshotUITests/testCaptureTruthfulReleaseSurfaces`,
+whose setup requires the release simulator. The wrapper still requests the
+whole bundle. It checks unique case results against the summary counts and
+rejects incomplete physical coverage without retrying.
 
 The receipt preserves the raw `xcode_status` separately from
 `qualification_status`, which is the wrapper's exit status. A zero process
 status without a selected passing attempt is a qualification failure, including
 missing, malformed, zero-test, or all-skipped summaries.
+Check `physical_ui_qualified=true` before counting a physical UI pass.
+Simulator and `--allow-dirty-diagnostic` runs always record
+`evidence_mode=diagnostic` and `physical_ui_qualified=false`, even when
+the tree is clean and the command exits zero. A physical UI pass alone
+does not establish signed identity, codec integrity or §25.2 completion.
+
 Physical runs require the explicit
 Apple team ID used to sign the candidate. The wrapper embeds the recorded
 source commit in the Debug app. Use `--attempts 1` to diagnose the first-launch

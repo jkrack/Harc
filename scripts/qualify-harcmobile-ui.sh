@@ -103,6 +103,10 @@ if [[ -n "$DIAGNOSTIC_TEST_CASE" ]]; then
   fi
 fi
 TEST_SELECTION="HarcMobileUITests${DIAGNOSTIC_TEST_CASE:+/$DIAGNOSTIC_TEST_CASE}"
+EVIDENCE_MODE=diagnostic
+if [[ "$PLATFORM" == physical && "$ALLOW_DIRTY" -eq 0 ]]; then
+  EVIDENCE_MODE=physical-ui
+fi
 if [[ "$PLATFORM" == "physical" && ! "$DEVELOPMENT_TEAM" =~ ^[A-Z0-9]{10}$ ]]; then
   echo "error: physical qualification requires --development-team with a 10-character Apple team ID" >&2
   exit 64
@@ -195,6 +199,7 @@ git diff --binary HEAD > "$OUTPUT_DIR/source.patch"
   echo "head=$SOURCE_HEAD"
   echo "source_manifest_sha256=$SOURCE_FINGERPRINT"
   echo "tree_clean=$([[ -z "$SOURCE_STATUS" ]] && echo true || echo false)"
+  echo "evidence_mode=$EVIDENCE_MODE"
   echo "diagnostic_dirty_tree=$([[ "$ALLOW_DIRTY" -eq 1 ]] && echo true || echo false)"
   echo "diagnostic_bundle_suffix=$DIAGNOSTIC_BUNDLE_SUFFIX"
   echo "test_selection=$TEST_SELECTION"
@@ -204,6 +209,7 @@ STARTED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 XCODE_STATUS=1
 SELECTED_ATTEMPT=0
 RESULT_BUNDLE=""
+PHYSICAL_UI_QUALIFIED=false
 
 # CoreDevice can fail before launching a single UI test while enabling physical
 # automation. xcresulttool reports that runner-initialization failure as one
@@ -253,12 +259,14 @@ for ATTEMPT in $(seq 1 "$ATTEMPTS"); do
   XCODE_STATUS="$ATTEMPT_STATUS"
   set -e
 
+  SUMMARY_STATUS=1
   if [[ -d "$ATTEMPT_BUNDLE" ]]; then
+    SUMMARY_STATUS=0
     xcrun xcresulttool get test-results summary \
       --path "$ATTEMPT_BUNDLE" \
       --compact > "$ATTEMPT_SUMMARY" \
       2> "$OUTPUT_DIR/test-summary-attempt-${ATTEMPT}-error.txt" \
-      || true
+      || SUMMARY_STATUS=$?
   fi
   COUNTS="$(/usr/bin/python3 -c '
 import json, pathlib, sys
@@ -275,20 +283,45 @@ try:
     if (summary.get("result") != "Passed" or type(summary.get("expectedFailures")) is not int
             or summary["expectedFailures"] != 0 or summary.get("testFailures") != []):
         raise ValueError("Result is not a passing test attempt")
-    print(total, passed, failed)
+    print(total, passed, failed, skipped)
 except Exception:
-    print("0 0 0")
+    print("0 0 0 0")
 ' "$ATTEMPT_SUMMARY")"
-  read -r TOTAL_TESTS PASSED_TESTS FAILED_TESTS <<< "$COUNTS"
+  read -r TOTAL_TESTS PASSED_TESTS FAILED_TESTS SKIPPED_TESTS <<< "$COUNTS"
+  ATTEMPT_RECORD="$OUTPUT_DIR/attempt-${ATTEMPT}.txt"
   {
     echo "attempt=$ATTEMPT"
     echo "xcode_status=$ATTEMPT_STATUS"
+    echo "summary_export_status=$SUMMARY_STATUS"
     echo "total_tests=$TOTAL_TESTS"
     echo "passed_tests=$PASSED_TESTS"
     echo "failed_tests=$FAILED_TESTS"
-  } > "$OUTPUT_DIR/attempt-${ATTEMPT}.txt"
+    echo "skipped_tests=$SKIPPED_TESTS"
+  } > "$ATTEMPT_RECORD"
+  if [[ "$SUMMARY_STATUS" -ne 0 ]]; then
+    break
+  fi
 
   if [[ "$ATTEMPT_STATUS" -eq 0 && "$TOTAL_TESTS" -gt 0 && "$PASSED_TESTS" -gt 0 && "$FAILED_TESTS" -eq 0 ]]; then
+    # Only count case-level evidence from this exact successful attempt.
+    # Missing coverage is deterministic and never eligible for startup retry.
+    if [[ "$EVIDENCE_MODE" == physical-ui ]]; then
+      ATTEMPT_TREE="$OUTPUT_DIR/test-tree-attempt-${ATTEMPT}.json"
+      if ! xcrun xcresulttool get test-results tests --path "$ATTEMPT_BUNDLE" --compact \
+          > "$ATTEMPT_TREE" 2> "$OUTPUT_DIR/test-tree-attempt-${ATTEMPT}-error.txt"; then
+        echo "physical_ui_check=tree_export_failed" >> "$ATTEMPT_RECORD"
+        echo "error: could not export physical UI test tree" >&2
+        break
+      fi
+      if ! /usr/bin/python3 "$REPO_ROOT/scripts/check-harcmobile-physical-ui.py" \
+          "$ATTEMPT_TREE" "$PASSED_TESTS" "$SKIPPED_TESTS" \
+          > "$OUTPUT_DIR/physical-ui-attempt-${ATTEMPT}.json"; then
+        echo "physical_ui_check=failed" >> "$ATTEMPT_RECORD"
+        break
+      fi
+      echo "physical_ui_check=passed" >> "$ATTEMPT_RECORD"
+      PHYSICAL_UI_QUALIFIED=true
+    fi
     XCODE_STATUS=0
     SELECTED_ATTEMPT="$ATTEMPT"
     RESULT_BUNDLE="$ATTEMPT_BUNDLE"
@@ -360,6 +393,8 @@ fi
   echo "started_at=$STARTED_AT"
   echo "ended_at=$ENDED_AT"
   echo "platform=$PLATFORM"
+  echo "evidence_mode=$EVIDENCE_MODE"
+  echo "physical_ui_qualified=$PHYSICAL_UI_QUALIFIED"
   echo "destination_id=$DESTINATION_ID"
   echo "development_team=$DEVELOPMENT_TEAM"
   echo "maximum_attempts=$ATTEMPTS"
@@ -379,5 +414,6 @@ echo ""
 echo "Evidence: $OUTPUT_DIR"
 echo "Source manifest SHA-256: $SOURCE_FINGERPRINT"
 echo "xcodebuild status: $XCODE_STATUS"
-echo "Qualification status: $QUALIFICATION_STATUS"
+echo "Wrapper status: $QUALIFICATION_STATUS ($EVIDENCE_MODE)"
+echo "Physical UI qualified: $PHYSICAL_UI_QUALIFIED"
 exit "$QUALIFICATION_STATUS"
