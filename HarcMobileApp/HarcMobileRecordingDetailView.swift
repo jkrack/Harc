@@ -428,7 +428,11 @@ struct HarcMobileRecordingDetailView: View {
   }
 
   @ViewBuilder private var transferStatus: some View {
-    if let local = resolved.local, currentSummary?.canonicalAudio.availability != .available {
+    if let local = resolved.local, local.canRetryDeniedUpload {
+      Text("Your Mac renewed access. This recording is still on your iPhone.").font(.footnote)
+      Button("Retry sending this recording") { model.transferCoordinator?.retry(recordingUUID: local.id) }
+        .disabled(model.transferCoordinator?.isCodecQualifiedForTransfers != true)
+    } else if let local = resolved.local, currentSummary?.canonicalAudio.availability != .available {
       switch local.transferState {
       case .localOnly:
         if model.pairingCoordinator?.pairedHostDisplayName != nil {

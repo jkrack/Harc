@@ -153,7 +153,7 @@ struct HarcMobileSetupAndSyncView: View {
             titleVisibility: .visible
         ) {
             Button("Forget \(adoptedMacName)", role: .destructive) {
-                forgetNotice = model.pairingCoordinator?.forgetActiveHost()
+                Task { forgetNotice = await model.pairingCoordinator?.forgetActiveHost() }
             }
             Button("Cancel", role: .cancel) {}
         } message: {

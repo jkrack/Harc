@@ -412,6 +412,32 @@ enum ClientStoreMigrators {
                 )
                 """)
         }
+        migrator.registerMigration("v5_background_upload_authority") { db in
+            // Legacy capabilities had no pairing generation. Only a unique
+            // uninterrupted adoption and grant can identify their issuer.
+            try db.execute(sql: """
+                ALTER TABLE upload_batches ADD COLUMN adoption_id TEXT REFERENCES adoption_history(adoption_id);
+                ALTER TABLE upload_batches ADD COLUMN grant_epoch INTEGER;
+                ALTER TABLE upload_batches ADD COLUMN rejected_grant_epoch INTEGER;
+                UPDATE upload_batches AS b
+                SET (adoption_id, grant_epoch) = (
+                    SELECT a.adoption_id, a.grant_epoch FROM upload_attempts u
+                    JOIN adoption_history a USING (library_id, host_authority_id)
+                    WHERE u.upload_id = b.upload_id AND a.ended_at_ms IS NULL
+                      AND NOT EXISTS (SELECT 1 FROM adoption_history h
+                        WHERE h.library_id = a.library_id AND h.host_authority_id = a.host_authority_id
+                          AND h.adoption_id != a.adoption_id)
+                      AND NOT EXISTS (SELECT 1 FROM grant_slots g
+                        WHERE g.library_id = a.library_id AND g.host_authority_id = a.host_authority_id
+                          AND g.grant_epoch != a.grant_epoch)
+                );
+                UPDATE upload_batches SET state = 'expired'
+                WHERE adoption_id IS NULL AND state NOT IN ('completed','securityBlocked') AND durable_ack_sha256 IS NULL;
+                UPDATE background_task_mappings SET state = 'retired'
+                WHERE state NOT IN ('completed','securityBlocked')
+                  AND batch_id IN (SELECT batch_id FROM upload_batches WHERE state = 'expired');
+                """)
+        }
         return migrator
     }
 

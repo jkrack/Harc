@@ -249,6 +249,8 @@ public struct StoredBackgroundBatch: Equatable, Sendable {
     public let state: BackgroundBatchState
     public let durableACK: OpaqueExactObjectSlot?
     public let updatedAt: Date
+    package let adoptionID: UUID?
+    package let grantEpoch: UInt64?
 }
 
 public struct SystemBackgroundTaskIdentity: Equatable, Hashable, Sendable {
@@ -274,6 +276,7 @@ public enum BackgroundTaskMappingState: String, CaseIterable, Sendable {
     case persistedBeforeResume
     case observedBySystem
     case missingFromSystem
+    case retryDeferred
     case failedRecoverable
     case securityBlocked
     case completed
@@ -287,6 +290,7 @@ public enum BackgroundTaskMappingState: String, CaseIterable, Sendable {
 }
 
 public enum BackgroundTaskFailureDisposition: String, Equatable, Sendable {
+    case authorizationDenied
     case failedRecoverable
     case securityBlocked
 }
@@ -297,6 +301,9 @@ public struct StoredBackgroundTaskMapping: Equatable, Sendable {
     public let state: BackgroundTaskMappingState
     public let updatedAt: Date
 }
+
+/// Recoverable when a reschedule loses its grant or expires during task creation.
+package struct BackgroundCapabilityRefreshRequired: Error { package init() {} }
 
 public struct BackgroundTaskReconciliation: Equatable, Sendable {
     public let batchesToReschedule: [AudioBatchID]
@@ -1313,6 +1320,7 @@ extension HarcTransferStore {
         _ descriptor: ImmutableAudioBatchDescriptor,
         bodyFileURL: URL,
         capability: OpaqueBackgroundCapability,
+        issuingAdoption: ActiveAdoptionSnapshot? = nil,
         updatedAt: Date? = nil
     ) throws {
         try persistBackgroundBatch(
@@ -1320,6 +1328,7 @@ extension HarcTransferStore {
             bodyFileURL: bodyFileURL,
             capability: capability,
             state: .readyToSchedule,
+            issuingAdoption: issuingAdoption,
             updatedAt: updatedAt,
             allowRecoverableCapabilityReplacement: true
         )
@@ -1330,12 +1339,20 @@ extension HarcTransferStore {
         bodyFileURL: URL,
         capability: OpaqueBackgroundCapability,
         state: BackgroundBatchState,
+        issuingAdoption: ActiveAdoptionSnapshot? = nil,
         updatedAt: Date?,
         allowRecoverableCapabilityReplacement: Bool
     ) throws {
         let fileURL = try localFileURL(bodyFileURL)
         try database.write { db in
             try requireCurrentUploadWithoutIntegrityBlock(descriptor.uploadID, in: db)
+            guard let active = try activeAdoption(in: db) else { throw ClientStoreError.noActiveAdoption }
+            if let issuingAdoption {
+                guard active.adoptionID == issuingAdoption.adoptionID,
+                      active.grant == issuingAdoption.grant else { throw BackgroundCapabilityRefreshRequired() }
+            }
+            let adoptionID = active.adoptionID.uuidString.lowercased()
+            let grantEpoch = try ClientStoreCoding.sqliteInteger(active.grant.registryEpoch, field: "grantEpoch")
             guard let attempt = try uploadAttempt(descriptor.uploadID, in: db) else {
                 throw ClientStoreError.missingRow(entity: "upload attempt")
             }
@@ -1375,6 +1392,7 @@ extension HarcTransferStore {
                           rawValue: row["state"]
                       ),
                       existingState == .readyToSchedule
+                        || existingState == .expired
                         || existingState == .needsReschedule
                         || existingState == .failedRecoverable else {
                     throw ClientStoreError.exactObjectEquivocation
@@ -1401,6 +1419,7 @@ extension HarcTransferStore {
                         SET opaque_capability_credential = ?,
                             capability_bindings = ?,
                             capability_expires_at_ms = ?,
+                            adoption_id = ?, grant_epoch = ?, rejected_grant_epoch = NULL,
                             state = 'readyToSchedule',
                             updated_at_ms = ?
                         WHERE batch_id = ?
@@ -1408,7 +1427,7 @@ extension HarcTransferStore {
                     arguments: [
                         capability.credential,
                         capability.capabilityBindings,
-                        capabilityExpiryMS,
+                        capabilityExpiryMS, adoptionID, grantEpoch,
                         timestampMS,
                         descriptor.batchID.description,
                     ]
@@ -1422,8 +1441,8 @@ extension HarcTransferStore {
                         body_path, body_sha256, body_byte_count,
                         opaque_capability_credential, capability_bindings,
                         capability_expires_at_ms, file_state, state,
-                        durable_ack_sha256, updated_at_ms
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'present', ?, NULL, ?)
+                        durable_ack_sha256, updated_at_ms, adoption_id, grant_epoch
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'present', ?, NULL, ?, ?, ?)
                     """,
                 arguments: [
                     descriptor.batchID.description,
@@ -1437,7 +1456,7 @@ extension HarcTransferStore {
                     capability.capabilityBindings,
                     try ClientStoreCoding.milliseconds(capability.expiresAt),
                     state.rawValue,
-                    timestampMS,
+                    timestampMS, adoptionID, grantEpoch,
                 ]
             )
         }
@@ -1452,12 +1471,14 @@ extension HarcTransferStore {
     /// cleanup eligibility.
     public func persistVerifiedBatchACK(
         _ evidence: ValidatedBatchAcknowledgementEvidence,
+        from task: SystemBackgroundTaskIdentity? = nil,
         persistedAt: Date? = nil
     ) throws {
         try persistVerifiedBatchACK(
             evidence.exactAcknowledgementObject,
             batchID: evidence.batchID,
             durableChunks: evidence.durableChunks,
+            from: task,
             persistedAt: persistedAt
         )
     }
@@ -1469,6 +1490,7 @@ extension HarcTransferStore {
         _ ack: OpaqueExactObjectSlot,
         batchID: AudioBatchID,
         durableChunks: [DurableChunkStatus],
+        from task: SystemBackgroundTaskIdentity? = nil,
         persistedAt: Date? = nil
     ) throws {
         guard ack.kind == .audioBatchAckV1 else {
@@ -1482,6 +1504,22 @@ extension HarcTransferStore {
                 batch.descriptor.uploadID,
                 in: db
             )
+            if let task {
+                // Recheck after signature validation in this very transaction.
+                // A missing task is eligible only until replacement/retirement.
+                guard try backgroundBatchIsCurrentlyAuthorized(batch, in: db),
+                      try Bool.fetchOne(db, sql: """
+                        SELECT EXISTS(SELECT 1 FROM background_task_mappings m
+                        JOIN upload_batches b USING (batch_id)
+                        WHERE m.session_identifier = ? AND m.task_identifier = ? AND m.batch_id = ?
+                          AND ((m.state IN ('persistedBeforeResume','observedBySystem') AND b.state IN ('scheduled','sending'))
+                            OR (m.state = 'missingFromSystem' AND b.state = 'needsReschedule'))
+                          AND NOT EXISTS (SELECT 1 FROM background_task_mappings other
+                            WHERE other.batch_id = m.batch_id AND other.state NOT IN ('completed','retired')
+                              AND other.task_identifier != m.task_identifier))
+                        """, arguments: [task.sessionIdentifier, task.taskIdentifier, batchID.description]) == true
+                else { throw ClientStoreError.exactObjectEquivocation }
+            }
             let descriptorsByIndex = Dictionary(
                 uniqueKeysWithValues: batch.descriptor.chunks.map { ($0.chunkIndex, $0) }
             )
@@ -1574,6 +1612,19 @@ extension HarcTransferStore {
         batchID: AudioBatchID,
         updatedAt: Date? = nil
     ) throws {
+        try persistTaskMappingBeforeResume(identity, batchID: batchID, updatedAt: updatedAt,
+                                           replacing: nil, validateBeforeCommit: {})
+    }
+
+    /// An interrupted route change must retain either the failed mapping or
+    /// the new endpoint and mapping together. Never replace a newer credential.
+    package func persistTaskMappingBeforeResume(
+        _ identity: SystemBackgroundTaskIdentity,
+        batchID: AudioBatchID,
+        updatedAt: Date? = nil,
+        replacing: (expected: OpaqueBackgroundCapability, bindings: Data)?,
+        validateBeforeCommit: @Sendable () throws -> Void
+    ) throws {
         try database.write { db in
             guard let batch = try backgroundBatch(id: batchID, in: db) else {
                 throw ClientStoreError.missingRow(entity: "background batch")
@@ -1599,6 +1650,9 @@ extension HarcTransferStore {
                 }
                 return
             }
+            guard batch.state != .expired, let active = try activeAdoption(in: db),
+                  batch.adoptionID == active.adoptionID, batch.grantEpoch == active.grant.registryEpoch
+            else { throw BackgroundCapabilityRefreshRequired() }
             guard batch.state != .completed, batch.state != .securityBlocked,
                   batch.durableACK == nil else {
                 throw ClientStoreError.exactObjectEquivocation
@@ -1608,6 +1662,16 @@ extension HarcTransferStore {
                 WHERE batch_id = ? AND state IN ('persistedBeforeResume', 'observedBySystem')
                 """, arguments: [batchID.description]) ?? 0
             guard activeCount == 0 else { throw ClientStoreError.exactObjectEquivocation }
+            if let replacing {
+                guard batch.state == .needsReschedule, batch.capability == replacing.expected,
+                      !replacing.bindings.isEmpty else {
+                    throw ClientStoreError.exactObjectEquivocation
+                }
+                guard batch.capability.expiresAt > now() else { throw BackgroundCapabilityRefreshRequired() }
+                try db.execute(sql: """
+                    UPDATE upload_batches SET capability_bindings = ? WHERE batch_id = ?
+                    """, arguments: [replacing.bindings, batchID.description])
+            }
             try retireInactiveBackgroundMappings(
                 batchID: batchID, timestampMS: timestampMS, in: db
             )
@@ -1628,6 +1692,7 @@ extension HarcTransferStore {
                 sql: "UPDATE upload_batches SET state = 'scheduled', updated_at_ms = ? WHERE batch_id = ?",
                 arguments: [timestampMS, batchID.description]
             )
+            try validateBeforeCommit()
         }
     }
 
@@ -1639,6 +1704,7 @@ extension HarcTransferStore {
         _ identity: SystemBackgroundTaskIdentity,
         batchID: AudioBatchID,
         disposition: BackgroundTaskFailureDisposition,
+        deferRetry: Bool = false,
         failedAt: Date? = nil
     ) throws {
         try database.write { db in
@@ -1692,12 +1758,19 @@ extension HarcTransferStore {
             }
 
             let securityBlocked =
-                disposition == .securityBlocked
+                disposition != .failedRecoverable
                 || mappingState == .securityBlocked
                 || batch.state == .securityBlocked
             let targetState = securityBlocked
                 ? BackgroundTaskFailureDisposition.securityBlocked.rawValue
                 : BackgroundTaskFailureDisposition.failedRecoverable.rawValue
+            // A server refusal is not a moved Host. Also cool down a
+            // replacement that immediately fails on the rediscovered route.
+            let recentReplacement = try Bool.fetchOne(db, sql: """
+                SELECT EXISTS(SELECT 1 FROM background_task_mappings
+                              WHERE batch_id = ? AND state = 'retired' AND updated_at_ms > ?)
+                """, arguments: [batchID.description, timestampMS - Self.retryDelayMS]) == true
+            let delay = !securityBlocked && (deferRetry || recentReplacement)
             try db.execute(
                 sql: """
                     UPDATE background_task_mappings
@@ -1705,7 +1778,7 @@ extension HarcTransferStore {
                     WHERE session_identifier = ? AND task_identifier = ?
                     """,
                 arguments: [
-                    targetState,
+                    delay ? BackgroundTaskMappingState.retryDeferred.rawValue : targetState,
                     timestampMS,
                     identity.sessionIdentifier,
                     identity.taskIdentifier,
@@ -1714,16 +1787,16 @@ extension HarcTransferStore {
             try db.execute(
                 sql: """
                     UPDATE upload_batches
-                    SET state = ?, updated_at_ms = ?
+                    SET state = ?, updated_at_ms = ?,
+                        rejected_grant_epoch = CASE WHEN ? AND state != 'securityBlocked'
+                            THEN grant_epoch ELSE rejected_grant_epoch END
                     WHERE batch_id = ? AND state != 'completed'
                     """,
-                arguments: [targetState, timestampMS, batchID.description]
+                arguments: [targetState, timestampMS, disposition == .authorizationDenied, batchID.description]
             )
             try persistBackgroundFailureOnRecording(
                 batch.descriptor.originRecordingID,
-                disposition: securityBlocked
-                    ? .securityBlocked
-                    : .failedRecoverable,
+                disposition: securityBlocked && disposition != .authorizationDenied ? .securityBlocked : disposition,
                 updatedAtMS: timestampMS,
                 in: db
             )
@@ -1732,6 +1805,27 @@ extension HarcTransferStore {
 
     public func taskMappings() throws -> [StoredBackgroundTaskMapping] {
         try database.read { db in try taskMappings(in: db) }
+    }
+
+    private static let retryDelayMS: Int64 = 60_000
+
+    /// A completion-triggered foreground pass must respect the same cooldown
+    /// as a locked wake, including when a relay route is configured.
+    public func deferredBackgroundUploadIDs() throws -> Set<UploadID> {
+        try database.read { db in
+            let cutoff = try ClientStoreCoding.milliseconds(now()) - Self.retryDelayMS
+            let ids = try String.fetchAll(db, sql: """
+                SELECT DISTINCT b.upload_id FROM background_task_mappings m
+                JOIN upload_batches b ON b.batch_id = m.batch_id
+                WHERE m.state = 'retryDeferred' AND m.updated_at_ms > ?
+                """, arguments: [cutoff])
+            return try Set(ids.map {
+                guard let uuid = UUID(uuidString: $0) else {
+                    throw ClientStoreError.corruptStoredValue(field: "backgroundBatch.uploadID")
+                }
+                return UploadID(uuid)
+            })
+        }
     }
 
     /// Scheduling hint only. A mapping grants neither authorization nor
@@ -1763,12 +1857,34 @@ extension HarcTransferStore {
         }
     }
 
+    // A 401 is ambiguous. Only offer the recording-specific action after
+    // verified grant advancement. Repeat the check in the user's transaction.
+    public func canRetryDeniedBackgroundUpload(for origin: OriginRecordingID) throws -> Bool {
+        try database.read { db in
+            guard let outbox = try recordingOutbox(origin, in: db), let uploadID = outbox.uploadID,
+                  outbox.stateMachine.securityBlockReason == .authorizationDenied else { return false }
+            return try hasFreshGrantForDeniedUpload(uploadID, in: db)
+        }
+    }
+
+    private func hasFreshGrantForDeniedUpload(_ uploadID: UploadID, in db: Database) throws -> Bool {
+        try requireCurrentUploadWithoutIntegrityBlock(uploadID, in: db)
+        guard let active = try activeAdoption(in: db) else { return false }
+        // Do not lift a mixed signature, integrity or other security failure.
+        return try Bool.fetchOne(db, sql: """
+            SELECT COUNT(*) > 0 AND COUNT(*) = SUM(CASE
+                WHEN rejected_grant_epoch = grant_epoch AND grant_epoch < ? THEN 1 ELSE 0 END)
+            FROM upload_batches WHERE upload_id = ? AND state = 'securityBlocked'
+            """, arguments: [active.grant.registryEpoch, uploadID.description]) == true
+    }
+
     /// Explicit user-reviewed recovery for a background response previously
     /// classified as a security failure. Automatic reconciliation never calls
     /// this API and therefore cannot weaken a durable security block.
     @discardableResult
     public func resumeSecurityBlockedBackgroundUpload(
         for origin: OriginRecordingID,
+        requiringFreshGrant: Bool = false,
         resumedAt: Date? = nil
     ) throws -> Bool {
         try database.write { db in
@@ -1786,6 +1902,11 @@ extension HarcTransferStore {
             }
             guard outbox.stateMachine.state == .securityBlocked,
                   let uploadID = outbox.uploadID else { return false }
+            try requireCurrentUploadWithoutIntegrityBlock(uploadID, in: db)
+            let denied = outbox.stateMachine.securityBlockReason == .authorizationDenied
+            if denied {
+                guard try hasFreshGrantForDeniedUpload(uploadID, in: db) else { return false }
+            } else if requiringFreshGrant { return false }
 
             let timestampMS = try ClientStoreCoding.milliseconds(
                 resumedAt ?? now()
@@ -1801,35 +1922,70 @@ extension HarcTransferStore {
             try db.execute(
                 sql: """
                     UPDATE upload_batches
-                    SET state = 'failedRecoverable', updated_at_ms = ?
+                    SET state = ?, updated_at_ms = ?
                     WHERE upload_id = ? AND state = 'securityBlocked'
                     """,
-                arguments: [timestampMS, uploadID.description]
+                arguments: [denied ? "expired" : "failedRecoverable", timestampMS, uploadID.description]
             )
             try db.execute(
                 sql: """
                     UPDATE background_task_mappings
-                    SET state = 'failedRecoverable', updated_at_ms = ?
+                    SET state = ?, updated_at_ms = ?
                     WHERE state = 'securityBlocked'
                       AND batch_id IN (
                           SELECT batch_id FROM upload_batches
                           WHERE upload_id = ?
                       )
                     """,
-                arguments: [timestampMS, uploadID.description]
+                arguments: [denied ? "retired" : "failedRecoverable", timestampMS, uploadID.description]
             )
             return true
+        }
+    }
+
+    /// A session identifier, hostname or currently selected Host alone
+    /// cannot establish which pairing authorized a system task.
+    package func authorizedBackgroundTask(
+        _ identity: SystemBackgroundTaskIdentity
+    ) throws -> (StoredBackgroundBatch, ActiveAdoptionSnapshot) {
+        try database.read { db in
+            guard let row = try Row.fetchOne(db, sql: """
+                SELECT b.batch_id, b.upload_id, b.generation, b.body_sha256, b.body_byte_count
+                FROM background_task_mappings m JOIN upload_batches b USING (batch_id)
+                WHERE m.session_identifier = ? AND m.task_identifier = ?
+                  AND m.state IN ('persistedBeforeResume','observedBySystem')
+                  AND b.state IN ('scheduled','sending') AND b.durable_ack_sha256 IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM background_task_mappings other
+                    WHERE other.batch_id = m.batch_id AND other.state NOT IN ('completed','retired')
+                      AND other.task_identifier != m.task_identifier)
+                """, arguments: [identity.sessionIdentifier, identity.taskIdentifier]),
+                  let id = UUID(uuidString: row["batch_id"]),
+                  let batch = try backgroundBatch(id: AudioBatchID(id), in: db),
+                  batch.descriptor.batchID == AudioBatchID(id),
+                  batch.descriptor.uploadID.description == (row["upload_id"] as String),
+                  batch.descriptor.generation.rawValue == (row["generation"] as UInt64),
+                  batch.descriptor.exactBodySHA256.rawBytes == (row["body_sha256"] as Data),
+                  batch.descriptor.exactBodyByteLength == (row["body_byte_count"] as UInt64),
+                  batch.descriptor.ownerDeviceID == installationDeviceID,
+                  batch.bodyFileState == .present,
+                  try backgroundBatchIsCurrentlyAuthorized(batch, in: db),
+                  let active = try activeAdoption(in: db)
+            else { throw ClientStoreError.exactObjectEquivocation }
+            return (batch, active)
         }
     }
 
     /// Retires nonauthorizing work before transport reads jobs or callbacks.
     /// Database corruption/I/O errors still surface; only known authorization
     /// and upload-lifecycle failures are isolated from unrelated tasks.
-    package func backgroundTaskMappingsForTransport() throws -> [StoredBackgroundTaskMapping] {
+    package func backgroundTaskMappingsForTransport(
+        checkBudget: @Sendable () throws -> Void = {}
+    ) throws -> [StoredBackgroundTaskMapping] {
         try database.write { db in
             try retireStaleBackgroundMappings(
-                timestampMS: ClientStoreCoding.milliseconds(now()), in: db
+                timestampMS: ClientStoreCoding.milliseconds(now()), in: db, checkBudget: checkBudget
             )
+            try checkBudget()
             return try taskMappings(in: db)
         }
     }
@@ -1839,7 +1995,7 @@ extension HarcTransferStore {
     ) throws {
         try db.execute(sql: """
             UPDATE background_task_mappings SET state = 'retired', updated_at_ms = ?
-            WHERE batch_id = ? AND state IN ('missingFromSystem', 'failedRecoverable')
+            WHERE batch_id = ? AND state IN ('missingFromSystem', 'failedRecoverable', 'retryDeferred')
             """, arguments: [timestampMS, batchID.description])
     }
 
@@ -1848,7 +2004,8 @@ extension HarcTransferStore {
     ) throws -> Bool {
         do {
             try requireCurrentUploadWithoutIntegrityBlock(batch.descriptor.uploadID, in: db)
-            return true
+            guard let active = try activeAdoption(in: db) else { return false }
+            return batch.adoptionID == active.adoptionID && batch.grantEpoch == active.grant.registryEpoch
         } catch let error as ClientStoreError {
             switch error {
             case .noActiveAdoption, .inactiveTrustTuple, .nonauthorizingGrantStatus,
@@ -1863,12 +2020,12 @@ extension HarcTransferStore {
     }
 
     private func retireStaleBackgroundMappings(
-        timestampMS: Int64, in db: Database
+        timestampMS: Int64, in db: Database, checkBudget: @Sendable () throws -> Void = {}
     ) throws {
         // Upgrade historical rows created before task retirement existed.
         try db.execute(sql: """
             UPDATE background_task_mappings AS old SET state = 'retired', updated_at_ms = ?
-            WHERE old.state IN ('missingFromSystem', 'failedRecoverable')
+            WHERE old.state IN ('missingFromSystem', 'failedRecoverable', 'retryDeferred')
               AND EXISTS (
                   SELECT 1 FROM background_task_mappings AS current
                   WHERE current.batch_id = old.batch_id
@@ -1877,6 +2034,7 @@ extension HarcTransferStore {
             """, arguments: [timestampMS])
         for mapping in try taskMappings(in: db)
         where mapping.state != .completed && mapping.state != .retired {
+            try checkBudget()
             guard let batch = try backgroundBatch(id: mapping.batchID, in: db) else {
                 throw ClientStoreError.missingRow(entity: "background batch")
             }
@@ -1889,7 +2047,7 @@ extension HarcTransferStore {
             // retry, while keeping permanent security blocks and ACKs intact.
             try db.execute(sql: """
                 UPDATE upload_batches SET state = 'needsReschedule', updated_at_ms = ?
-                WHERE batch_id = ? AND state NOT IN ('completed', 'securityBlocked')
+                WHERE batch_id = ? AND state NOT IN ('completed', 'securityBlocked', 'expired')
                 """, arguments: [timestampMS, mapping.batchID.description])
         }
     }
@@ -1909,15 +2067,17 @@ extension HarcTransferStore {
     package func reconcileBackgroundTasks(
         observedSystemTasks: Set<SystemBackgroundTaskIdentity>,
         reconciledAt: Date? = nil,
+        checkBudget: @Sendable () throws -> Void = {},
         validateBeforeCommit: @Sendable () throws -> Void
     ) throws -> BackgroundTaskReconciliation {
         try database.write { db in
             let timestampMS = try ClientStoreCoding.milliseconds(
                 reconciledAt ?? now()
             )
-            try retireStaleBackgroundMappings(timestampMS: timestampMS, in: db)
+            try retireStaleBackgroundMappings(timestampMS: timestampMS, in: db, checkBudget: checkBudget)
             let persisted = try taskMappings(in: db)
             for mapping in persisted {
+                try checkBudget()
                 guard mapping.state == .failedRecoverable
                         || mapping.state == .securityBlocked,
                       let batch = try backgroundBatch(
@@ -1939,6 +2099,11 @@ extension HarcTransferStore {
             var matched: [SystemBackgroundTaskIdentity] = []
 
             for mapping in persisted {
+                try checkBudget()
+                if mapping.state == .retryDeferred,
+                   try ClientStoreCoding.milliseconds(mapping.updatedAt) > timestampMS - Self.retryDelayMS {
+                    continue
+                }
                 let mayRun = mapping.state != .completed
                     && mapping.state != .securityBlocked
                     && mapping.state != .retired
@@ -1962,7 +2127,8 @@ extension HarcTransferStore {
                     try db.execute(
                         sql: """
                             UPDATE background_task_mappings
-                            SET state = 'missingFromSystem', updated_at_ms = ?
+                            SET state = CASE WHEN state IN ('failedRecoverable', 'retryDeferred')
+                                THEN 'failedRecoverable' ELSE 'missingFromSystem' END, updated_at_ms = ?
                             WHERE session_identifier = ? AND task_identifier = ?
                             """,
                         arguments: [
@@ -1976,6 +2142,7 @@ extension HarcTransferStore {
 
             var batchesToReschedule: [AudioBatchID] = []
             for batchID in missingBatchCandidates.subtracting(observedBatchIDs).sorted() {
+                try checkBudget()
                 try db.execute(
                     sql: """
                         UPDATE upload_batches
@@ -2531,22 +2698,24 @@ extension HarcTransferStore {
             case .failedRecoverable, .securityBlocked, .committed:
                 return
             }
-        case .securityBlocked:
+        case .securityBlocked, .authorizationDenied:
+            let reason: TransferSecurityBlockReason = disposition == .authorizationDenied
+                ? .authorizationDenied : .signatureOrObjectMismatch
             switch machine.state {
             case .localOnly:
                 try machine.queue()
                 try machine.beginAuthorization()
-                try machine.blockForSecurity(.signatureOrObjectMismatch)
+                try machine.blockForSecurity(reason)
             case .queued:
                 try machine.beginAuthorization()
-                try machine.blockForSecurity(.signatureOrObjectMismatch)
+                try machine.blockForSecurity(reason)
             case .failedRecoverable:
                 try machine.retryRecoverable()
                 try machine.beginAuthorization()
-                try machine.blockForSecurity(.signatureOrObjectMismatch)
+                try machine.blockForSecurity(reason)
             case .authorizing, .activeUpload, .backgroundScheduled,
                  .hostCommitPending:
-                try machine.blockForSecurity(.signatureOrObjectMismatch)
+                try machine.blockForSecurity(reason)
             case .securityBlocked, .committed:
                 return
             }
@@ -3076,7 +3245,9 @@ extension HarcTransferStore {
             durableACK: try (row["durable_ack_sha256"] as Data?)
                 .map(ExactObjectSHA256.init)
                 .flatMap { try exactObject(sha256: $0, in: db) },
-            updatedAt: ClientStoreCoding.date(milliseconds: row["updated_at_ms"])
+            updatedAt: ClientStoreCoding.date(milliseconds: row["updated_at_ms"]),
+            adoptionID: (row["adoption_id"] as String?).flatMap(UUID.init(uuidString:)),
+            grantEpoch: (row["grant_epoch"] as Int64?).flatMap(UInt64.init(exactly:))
         )
     }
 

@@ -306,7 +306,7 @@ final class HarcMobileAppModel {
             let (localRows, transcriptCandidates, hasAdoption) = try await storage.perform {
                 try Self.protectTransferState(root: root, locations: clientLocations)
                 let outboxes = recovered.isEmpty ? initialInventory : try store.recordingOutboxes()
-                let rows = HarcMobileLocalRecording.project(outboxes)
+                let rows = HarcMobileLocalRecording.project(outboxes, store: store)
                 let candidates = outboxes.map {
                     HarcMobileTranscriptRequest(capture: $0.finalizedCapture.capture,
                         audioURL: $0.finalizedCapture.masterFileURL)
@@ -345,7 +345,8 @@ final class HarcMobileAppModel {
                 identity: identity,
                 store: store,
                 routeURL: routeURL,
-                hasActiveAdoption: hasAdoption
+                hasActiveAdoption: hasAdoption,
+                uploads: session.client
             ) { [weak self] in
                 self?.transferCoordinator?.retryPending()
                 self?.libraryCoordinator?.refresh()

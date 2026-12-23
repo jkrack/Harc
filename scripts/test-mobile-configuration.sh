@@ -118,6 +118,18 @@ python3 scripts/check-xcode-test-results.py \
   --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testSwipeQuitWaitsForManualLaunchAndKeepsOneRetry \
   --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testNewWakeInvalidatesLockedAndUnlockInventories \
   --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testQueuedMainDeliveryCannotConsumeTheNextWake \
+  --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testLockedMovedHostRecovery \
+  --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testAttachedWakeWaitsForReconciliation \
+  --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testForegroundScheduleInvalidatesPausedInventoryAndKeepsACK \
+  --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testLockedMissingCommitAcceptsLateExactACKBeforeCompletion \
+  --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testLockedRePairCannotReviveQueuedUpload \
+  --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testLockedHostFirst401RequiresFreshGrantAndRecordingAction \
+  --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testLockedTLSRequiresOriginalPinnedHostForTaskAndSession \
+  --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testLockedPairingChangeDrainsTasksAndFlushesBeforeCommit \
+  --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testLockedGrantChangeDuringDiscoveryRejectsOldRetryAndLateFailure \
+  --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testLockedStoragePressureDefersSameRouteAcrossReopen \
+  --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testLockedInventoryDeadlinePreservesNextWakeAndACK \
+  --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testRepeatedRequestsCannotExtendFirstWakeOrDropThirdPass \
   --require-test HarcMobileAppTests/HarcMobileProtectedLibraryCacheTests/lockUnlockNotifications \
   --require-test HarcMobileAppTests/HarcMobileProtectedLibraryCacheTests/backgroundUnlockStaysClosed \
   --require-test HarcMobileAppTests/HarcMobileProtectedLibraryCacheTests/lockBeforeCacheCreation \

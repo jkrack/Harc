@@ -44,6 +44,7 @@ final class HarcMobilePairingCoordinator {
     private let identity: InstallationSigningIdentity
     private let store: HarcTransferStore
     private let routeURL: URL
+    private let uploads: HarcBackgroundURLSessionUploadClientV1?
     private let onAdopted: @MainActor () -> Void
     private var attempt: ActiveAttempt?
     /// Invalidates async continuations after rejection, reset, or forgetting.
@@ -57,11 +58,13 @@ final class HarcMobilePairingCoordinator {
         store: HarcTransferStore,
         routeURL: URL,
         hasActiveAdoption: Bool,
+        uploads: HarcBackgroundURLSessionUploadClientV1? = nil,
         onAdopted: @escaping @MainActor () -> Void = {}
     ) {
         self.identity = identity
         self.store = store
         self.routeURL = routeURL
+        self.uploads = uploads
         self.onAdopted = onAdopted
         let activeAdoption = try? store.activeAdoption()
         let storedHostName = activeAdoption.flatMap {
@@ -314,40 +317,49 @@ final class HarcMobilePairingCoordinator {
                         serverHostname: active.route.serverHostname,
                         relay: remoteRelayRoute
                     )
-                    let priorRoute = try? HarcMobileHostRouteStore.load(
-                        from: routeURL
-                    )
-                    try HarcMobileHostRouteStore.save(
-                        adoptedRoute,
-                        to: routeURL
-                    )
-                    do {
-                        let activeAdoption = try store
-                            .adoptApprovedForegroundPairing(adoption)
-                        HarcMobileHostPresentationStore.saveDisplayName(
-                            active.presentation.hostDisplayName,
-                            hostAuthorityID:
-                                activeAdoption.tuple.hostAuthorityID.description
+                    guard let uploads else { throw HarcMobilePairingError.ended("cancelled") }
+                    let presentation = active.presentation
+                    try await uploads.withDrainedUploadsForPairingChange { [self] in
+                        guard isCurrent(attemptID: attemptID, generation: generation),
+                              UIApplication.shared.applicationState == .active,
+                              !presentation.isExpired(atUnixMilliseconds:
+                                UInt64(Date().timeIntervalSince1970 * 1_000))
+                        else { throw HarcMobilePairingError.ended("expired") }
+                        let priorRoute = try? HarcMobileHostRouteStore.load(
+                            from: routeURL
                         )
-                    } catch {
-                        // Route evidence is useful only with the matching
-                        // durable adoption. A rejected re-pair must not leave
-                        // a new endpoint attached to the prior trust state.
-                        if let priorRoute {
-                            try? HarcMobileHostRouteStore.save(
-                                priorRoute,
-                                to: routeURL
+                        try HarcMobileHostRouteStore.save(
+                            adoptedRoute,
+                            to: routeURL
+                        )
+                        do {
+                            let activeAdoption = try store
+                                .adoptApprovedForegroundPairing(adoption)
+                            HarcMobileHostPresentationStore.saveDisplayName(
+                                presentation.hostDisplayName,
+                                hostAuthorityID:
+                                    activeAdoption.tuple.hostAuthorityID.description
                             )
-                        } else {
-                            try? HarcMobileHostRouteStore.removeIfPresent(
-                                at: routeURL
-                            )
+                        } catch {
+                            // Route evidence is useful only with the matching
+                            // durable adoption. A rejected re-pair must not leave
+                            // a new endpoint attached to the prior trust state.
+                            if let priorRoute {
+                                try? HarcMobileHostRouteStore.save(
+                                    priorRoute,
+                                    to: routeURL
+                                )
+                            } else {
+                                try? HarcMobileHostRouteStore.removeIfPresent(
+                                    at: routeURL
+                                )
+                            }
+                            throw error
                         }
-                        throw error
+                        self.attempt = nil
+                        self.window = nil
+                        state = .paired(host: presentation.hostDisplayName)
                     }
-                    self.attempt = nil
-                    self.window = nil
-                    state = .paired(host: active.presentation.hostDisplayName)
                     onAdopted()
                     try await active.connection.shutdownGracefully()
                     return
@@ -567,23 +579,29 @@ final class HarcMobilePairingCoordinator {
     /// Local trust retirement never deletes protected captures or durable
     /// transfer state. Host-side revocation remains a separate authoritative
     /// action, as stated in the confirmation UI.
-    func forgetActiveHost() -> String? {
+    func forgetActiveHost() async -> String? {
         guard window == nil, attempt == nil else { return "Finish or cancel pairing first." }
         operationGeneration &+= 1
+        let generation = operationGeneration
+        var notice: String?
         do {
-            _ = try store.forgetActiveHost()
+            guard let uploads else { throw CancellationError() }
+            try await uploads.withDrainedUploadsForPairingChange { [self] in
+                guard operationGeneration == generation, window == nil, attempt == nil,
+                      UIApplication.shared.applicationState == .active else { throw CancellationError() }
+                _ = try store.forgetActiveHost()
+                state = .unpaired
+                do {
+                    try HarcMobileHostRouteStore.removeIfPresent(at: routeURL)
+                } catch {
+                    notice = "Pairing removed. Harc couldn’t clear the saved connection address. Your recordings remain here."
+                }
+            }
         } catch {
             return "Couldn’t forget this Mac. Unlock your iPhone and try again. Recordings remain here."
         }
-        // Even when route cleanup fails, reflect the revoked adoption immediately.
-        state = .unpaired
-        defer { onAdopted() }
-        do {
-            try HarcMobileHostRouteStore.removeIfPresent(at: routeURL)
-            return nil
-        } catch {
-            return "Pairing removed. Harc couldn’t clear the saved connection address. Your recordings remain here."
-        }
+        onAdopted()
+        return notice
     }
 
     private func restorePersistedPairingPresentation() {

@@ -1,5 +1,6 @@
 #if canImport(Network)
 import CryptoKit
+@preconcurrency import Security
 @preconcurrency import Foundation
 import HarcClientStore
 import HarcDomain
@@ -17,6 +18,7 @@ public enum HarcBackgroundURLSessionUploadError:
     case bodyIntegrityMismatch
     case sessionNotInstalled
     case inventorySuperseded
+    case inventoryTimedOut
     case taskIdentityMismatch
     case taskIdentityAllocationExhausted
     case missingTaskMapping
@@ -267,6 +269,23 @@ public struct HarcBackgroundUploadEndpointBindingV1: Equatable, Sendable {
         }
     }
 
+    fileprivate func moved(to route: HarcBackgroundUploadRouteV1) throws -> Self {
+        var target = URLComponents()
+        target.scheme = "https"
+        target.host = route.target
+        target.port = Int(route.uploadPort)
+        target.percentEncodedPath = httpPath
+        guard let url = target.url else {
+            throw HarcBackgroundURLSessionUploadError.invalidEndpointBinding(field: "absoluteUploadURL")
+        }
+        return try Self(
+            absoluteUploadURL: url, httpMethod: httpMethod, httpPath: httpPath,
+            uploadID: uploadID, generation: generation, batchID: batchID,
+            exactBodyByteLength: exactBodyByteLength, exactBodySHA256: exactBodySHA256,
+            byteCeiling: byteCeiling, minimumTransportSetEpoch: minimumTransportSetEpoch,
+            trustTuple: trustTuple, credentialSHA256: credentialSHA256, expiresAt: expiresAt)
+    }
+
     func validate(
         batch: ImmutableAudioBatchDescriptor,
         capability: OpaqueBackgroundCapability
@@ -335,6 +354,7 @@ public struct HarcBackgroundUploadSchedulingPlanV1: Sendable {
     public let capability: OpaqueBackgroundCapability
     public let endpointBinding: HarcBackgroundUploadEndpointBindingV1
 
+    let issuingAdoption: ActiveAdoptionSnapshot?
     let transportSetEvidence: ValidatedTransportSetEvidence
 
     public init(
@@ -342,8 +362,10 @@ public struct HarcBackgroundUploadSchedulingPlanV1: Sendable {
         bodyFileURL: URL,
         capabilityResponse:
             HarcValidatedMintBackgroundCapabilityResponseV1,
-        hostTrust: RecordingHostTrustBinding
+        hostTrust: RecordingHostTrustBinding,
+        issuingAdoption: ActiveAdoptionSnapshot
     ) throws {
+        self.issuingAdoption = issuingAdoption
         guard bodyFileURL.isFileURL,
               bodyFileURL.standardizedFileURL.path == bodyFileURL.path else {
             throw HarcBackgroundURLSessionUploadError.bodyUnavailable
@@ -394,6 +416,7 @@ public struct HarcBackgroundUploadSchedulingPlanV1: Sendable {
         self.bodyFileURL = bodyFileURL
         self.capability = capability
         self.endpointBinding = endpointBinding
+        self.issuingAdoption = nil
         self.transportSetEvidence = transportSetEvidence
     }
 }
@@ -428,13 +451,17 @@ protocol HarcBackgroundUploadPersistenceV1: Sendable {
     func persistTransportSet(
         _ evidence: ValidatedTransportSetEvidence
     ) throws
-    func persistJob(_ job: HarcBackgroundUploadJobV1) throws
+    func persistJob(_ job: HarcBackgroundUploadJobV1, issuingAdoption: ActiveAdoptionSnapshot?) throws
     func job(batchID: AudioBatchID) throws -> HarcBackgroundUploadJobV1?
+    func authorizedJob(_ identity: SystemBackgroundTaskIdentity,
+                       peer: HarcAcceptedServerTrust?) throws -> HarcBackgroundUploadJobV1
     func persistTaskMappingBeforeResume(
         _ identity: SystemBackgroundTaskIdentity,
-        batchID: AudioBatchID
+        batchID: AudioBatchID,
+        replacing: (expected: OpaqueBackgroundCapability, bindings: Data)?,
+        validateBeforeCommit: @Sendable () throws -> Void
     ) throws
-    func taskMappings() throws -> [StoredBackgroundTaskMapping]
+    func taskMappings(checkBudget: @Sendable () throws -> Void) throws -> [StoredBackgroundTaskMapping]
     func reconcileTasks(
         _ observed: Set<SystemBackgroundTaskIdentity>,
         validateBeforeCommit: @Sendable () throws -> Void
@@ -443,12 +470,13 @@ protocol HarcBackgroundUploadPersistenceV1: Sendable {
         for tuple: AdoptedTrustTuple
     ) throws -> RecordingHostTrustBinding
     func persistAcknowledgement(
-        _ evidence: ValidatedBatchAcknowledgementEvidence
+        _ evidence: ValidatedBatchAcknowledgementEvidence, from task: SystemBackgroundTaskIdentity
     ) throws
     func persistTaskFailure(
         _ identity: SystemBackgroundTaskIdentity,
         batchID: AudioBatchID,
-        disposition: BackgroundTaskFailureDisposition
+        disposition: BackgroundTaskFailureDisposition,
+        deferRetry: Bool
     ) throws
 }
 
@@ -465,12 +493,31 @@ final class HarcTransferStoreBackgroundUploadPersistenceV1:
         _ = try store.persistVerifiedTransportSet(evidence)
     }
 
-    func persistJob(_ job: HarcBackgroundUploadJobV1) throws {
+    func persistJob(_ job: HarcBackgroundUploadJobV1, issuingAdoption: ActiveAdoptionSnapshot?) throws {
         try store.persistBackgroundBatchForScheduling(
             job.descriptor,
             bodyFileURL: job.bodyFileURL,
-            capability: job.capability
+            capability: job.capability, issuingAdoption: issuingAdoption
         )
+    }
+
+    func authorizedJob(_ identity: SystemBackgroundTaskIdentity,
+                       peer: HarcAcceptedServerTrust?) throws -> HarcBackgroundUploadJobV1 {
+        let (batch, adoption) = try store.authorizedBackgroundTask(identity)
+        let job = try Self.decode(batch)
+        guard job.endpointBinding.trustTuple == adoption.tuple,
+              adoption.transportSet.epoch >= job.endpointBinding.minimumTransportSetEpoch else {
+            throw HarcTransportTrustError.hostTrustTupleMismatch
+        }
+        if let peer {
+            guard peer.hostTrust.libraryID == adoption.tuple.libraryID,
+                  peer.hostTrust.hostAuthorityID == adoption.tuple.hostAuthorityID,
+                  peer.hostTrust.hostAuthorityPublicKeyX963 == adoption.authorityPublicKeyX963,
+                  peer.exactTransportSet == adoption.transportSet.exactSignedBytes else {
+                throw HarcTransportTrustError.activeAdoptionChanged
+            }
+        }
+        return job
     }
 
     func job(
@@ -479,6 +526,10 @@ final class HarcTransferStoreBackgroundUploadPersistenceV1:
         guard let stored = try store.backgroundBatch(id: batchID) else {
             return nil
         }
+        return try Self.decode(stored)
+    }
+
+    private static func decode(_ stored: StoredBackgroundBatch) throws -> HarcBackgroundUploadJobV1 {
         guard stored.bodyFileState == .present else {
             throw HarcBackgroundURLSessionUploadError.bodyUnavailable
         }
@@ -495,16 +546,18 @@ final class HarcTransferStoreBackgroundUploadPersistenceV1:
 
     func persistTaskMappingBeforeResume(
         _ identity: SystemBackgroundTaskIdentity,
-        batchID: AudioBatchID
+        batchID: AudioBatchID,
+        replacing: (expected: OpaqueBackgroundCapability, bindings: Data)?,
+        validateBeforeCommit: @Sendable () throws -> Void
     ) throws {
         try store.persistTaskMappingBeforeResume(
-            identity,
-            batchID: batchID
+            identity, batchID: batchID, replacing: replacing,
+            validateBeforeCommit: validateBeforeCommit
         )
     }
 
-    func taskMappings() throws -> [StoredBackgroundTaskMapping] {
-        try store.backgroundTaskMappingsForTransport()
+    func taskMappings(checkBudget: @Sendable () throws -> Void) throws -> [StoredBackgroundTaskMapping] {
+        try store.backgroundTaskMappingsForTransport(checkBudget: checkBudget)
     }
 
     func reconcileTasks(
@@ -512,7 +565,8 @@ final class HarcTransferStoreBackgroundUploadPersistenceV1:
         validateBeforeCommit: @Sendable () throws -> Void
     ) throws -> BackgroundTaskReconciliation {
         try store.reconcileBackgroundTasks(
-            observedSystemTasks: observed, validateBeforeCommit: validateBeforeCommit
+            observedSystemTasks: observed, checkBudget: validateBeforeCommit,
+            validateBeforeCommit: validateBeforeCommit
         )
     }
 
@@ -532,20 +586,22 @@ final class HarcTransferStoreBackgroundUploadPersistenceV1:
     }
 
     func persistAcknowledgement(
-        _ evidence: ValidatedBatchAcknowledgementEvidence
+        _ evidence: ValidatedBatchAcknowledgementEvidence, from task: SystemBackgroundTaskIdentity
     ) throws {
-        try store.persistVerifiedBatchACK(evidence)
+        try store.persistVerifiedBatchACK(evidence, from: task)
     }
 
     func persistTaskFailure(
         _ identity: SystemBackgroundTaskIdentity,
         batchID: AudioBatchID,
-        disposition: BackgroundTaskFailureDisposition
+        disposition: BackgroundTaskFailureDisposition,
+        deferRetry: Bool
     ) throws {
         try store.persistBackgroundTaskFailure(
             identity,
             batchID: batchID,
-            disposition: disposition
+            disposition: disposition,
+            deferRetry: deferRetry
         )
     }
 }
@@ -594,18 +650,28 @@ protocol HarcBackgroundUploadSystemTaskV1: AnyObject, Sendable {
     var taskIdentifier: Int { get }
     var taskDescription: String? { get set }
     var originalRequest: URLRequest? { get }
+    var currentURL: URL? { get }
     var state: HarcBackgroundSystemTaskStateV1 { get }
     func resume()
     func cancel()
 }
 
+extension HarcBackgroundUploadSystemTaskV1 {
+    var currentURL: URL? { originalRequest?.url }
+}
+
 protocol HarcBackgroundUploadSessionV1: Sendable {
+    func flushConnections() async throws
     func makeUploadTask(
         request: URLRequest,
         bodyFileURL: URL
     ) throws -> any HarcBackgroundUploadSystemTaskV1
     func allTasks() async throws
         -> [any HarcBackgroundUploadSystemTaskV1]
+}
+
+extension HarcBackgroundUploadSessionV1 {
+    func flushConnections() async throws { throw HarcBackgroundURLSessionUploadError.sessionNotInstalled }
 }
 
 private final class HarcFoundationBackgroundUploadTaskV1:
@@ -621,6 +687,7 @@ private final class HarcFoundationBackgroundUploadTaskV1:
         set { task.taskDescription = newValue }
     }
     var originalRequest: URLRequest? { task.originalRequest }
+    var currentURL: URL? { task.currentRequest?.url }
     var state: HarcBackgroundSystemTaskStateV1 {
         switch task.state {
         case .running: .running
@@ -641,6 +708,8 @@ private final class HarcFoundationBackgroundUploadSessionV1:
 
     init(session: URLSession) { self.session = session }
 
+    func flushConnections() async throws { await session.flush() }
+
     func makeUploadTask(
         request: URLRequest,
         bodyFileURL: URL
@@ -652,15 +721,14 @@ private final class HarcFoundationBackgroundUploadSessionV1:
 
     func allTasks() async throws
         -> [any HarcBackgroundUploadSystemTaskV1] {
-        await withCheckedContinuation { continuation in
-            session.getAllTasks { tasks in
-                continuation.resume(
-                    returning: tasks.map(
-                        HarcFoundationBackgroundUploadTaskV1.init
-                    )
-                )
-            }
+        let (stream, output) = AsyncStream<[any HarcBackgroundUploadSystemTaskV1]>.makeStream()
+        session.getAllTasks { tasks in
+            output.yield(tasks.map(HarcFoundationBackgroundUploadTaskV1.init))
+            output.finish()
         }
+        var iterator = stream.makeAsyncIterator()
+        guard let tasks = await iterator.next() else { throw CancellationError() }
+        return tasks
     }
 }
 
@@ -696,6 +764,11 @@ private final class HarcBackgroundUploadSessionBoxV1:
             throw HarcBackgroundURLSessionUploadError.sessionNotInstalled
         }
         return try await session.allTasks()
+    }
+
+    func flushConnections() async throws {
+        guard let session = installedSession() else { throw HarcBackgroundURLSessionUploadError.sessionNotInstalled }
+        try await session.flushConnections()
     }
 
     private func installedSession()
@@ -857,6 +930,8 @@ actor HarcBackgroundUploadCoordinatorV1 {
     private let completionGate: HarcBackgroundEventCompletionGateV1
     private let acknowledgementValidator:
         any BatchAcknowledgementEvidenceValidating
+    private let recovery: HarcBackgroundRouteRecoveryV1?
+    private let reconciliationBudget: Duration
     private let verifyBody: BodyVerifier
     private let now: @Sendable () -> Date
 
@@ -867,6 +942,8 @@ actor HarcBackgroundUploadCoordinatorV1 {
         acknowledgementValidator:
             any BatchAcknowledgementEvidenceValidating =
                 HarcBatchAcknowledgementCodecV1(),
+        recovery: HarcBackgroundRouteRecoveryV1? = nil,
+        reconciliationBudget: Duration = .seconds(6),
         verifyBody: @escaping BodyVerifier =
             HarcBackgroundUploadCoordinatorV1.verifyHARCAB1Body,
         now: @escaping @Sendable () -> Date = Date.init
@@ -875,13 +952,113 @@ actor HarcBackgroundUploadCoordinatorV1 {
         self.session = session
         self.completionGate = completionGate
         self.acknowledgementValidator = acknowledgementValidator
+        self.recovery = recovery
+        self.reconciliationBudget = reconciliationBudget
         self.verifyBody = verifyBody
         self.now = now
+    }
+
+    // Foundation can reuse a connection without asking for trust again. Fence
+    // scheduling and handshakes, cancel and drain OS work, then flush the
+    // connection pool before changing the pairing. Keep the stable session.
+    private var changingPairing = false
+    private var pairingGeneration: UInt64 = 0
+
+    func withDrainedUploadsForPairingChange(
+        _ change: @MainActor @Sendable () throws -> Void
+    ) async throws {
+        guard !changingPairing else { throw HarcBackgroundURLSessionUploadError.inventorySuperseded }
+        changingPairing = true
+        pairingGeneration &+= 1
+        completionGate.invalidateInventory()
+        defer { changingPairing = false }
+        let deadline = ContinuousClock.now + reconciliationBudget
+        var issuedCancellation = false
+        while true {
+            try Task.checkCancellation()
+            guard ContinuousClock.now < deadline else { throw HarcBackgroundURLSessionUploadError.inventoryTimedOut }
+            let tasks = try await boundedRead(until: deadline) { [session] in try await session.allTasks() }
+            let pending = tasks.filter { $0.state != .completed }
+            if pending.isEmpty { break }
+            if !issuedCancellation {
+                for task in pending { task.cancel() }
+                issuedCancellation = true
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        try await boundedRead(until: deadline) { [session] in try await session.flushConnections() }
+        try await MainActor.run {
+            try Task.checkCancellation()
+            guard ContinuousClock.now < deadline else { throw HarcBackgroundURLSessionUploadError.inventoryTimedOut }
+            try change()
+        }
+    }
+
+    func authorizeServerLeaf(
+        _ der: Data, host: String, port: Int, task: (any HarcBackgroundUploadSystemTaskV1)?,
+        trust: HarcTransportTrustCoordinator,
+        finish: @Sendable (Bool) -> Void
+    ) async {
+        let generation = pairingGeneration
+        do {
+            guard !changingPairing else { return finish(false) }
+            // A session challenge names no task. Every live task that could
+            // share this connection must have a unique, currently valid job.
+            let deadline = ContinuousClock.now + reconciliationBudget
+            let tasks = try await boundedRead(until: deadline) { [session] in
+                try await session.allTasks()
+            }
+            let live = tasks.filter { $0.state == .running || $0.state == .suspended }
+            func validate(_ accepted: HarcAcceptedServerTrust?) throws {
+                try Task.checkCancellation()
+                guard !changingPairing, generation == pairingGeneration else {
+                    throw HarcTransportTrustError.activeAdoptionChanged
+                }
+                var matched = false
+                var seen = Set<Int>()
+                for candidate in live {
+                    guard ContinuousClock.now < deadline, seen.insert(candidate.taskIdentifier).inserted else {
+                        throw HarcBackgroundURLSessionUploadError.taskIdentityMismatch
+                    }
+                    let identity = try SystemBackgroundTaskIdentity(taskIdentifier: candidate.taskIdentifier)
+                    let job = try persistence.authorizedJob(identity, peer: accepted)
+                    guard job.capability.expiresAt > now(), Self.matches(candidate, job: job) else {
+                        throw HarcBackgroundURLSessionUploadError.invalidPersistedRequest
+                    }
+                    let url = job.endpointBinding.absoluteUploadURL
+                    if url.host?.lowercased() == host.lowercased(), (url.port ?? 443) == port,
+                       candidate.state == .running {
+                        if let task {
+                            guard task.taskIdentifier == candidate.taskIdentifier else { continue }
+                            guard task.state == .running, Self.matches(task, job: job) else {
+                                throw HarcBackgroundURLSessionUploadError.invalidPersistedRequest
+                            }
+                        }
+                        matched = true
+                    }
+                }
+                guard matched else { throw HarcBackgroundURLSessionUploadError.missingTaskMapping }
+            }
+            try validate(nil)
+            let accepted = try await trust.validateServerLeaf(certificateDER: der)
+            try validate(accepted)
+            finish(true)
+        } catch {
+            finish(false)
+        }
+    }
+
+    private static func matches(_ task: any HarcBackgroundUploadSystemTaskV1, job: HarcBackgroundUploadJobV1) -> Bool {
+        (task.state == .running || task.state == .suspended) &&
+        task.taskDescription == HarcBackgroundUploadHTTPRequestV1.taskDescription(batchID: job.descriptor.batchID) &&
+        task.currentURL == job.endpointBinding.absoluteUploadURL &&
+        HarcBackgroundUploadHTTPRequestV1.matchesPersistedRequest(task.originalRequest, job: job)
     }
 
     func schedule(
         _ plan: HarcBackgroundUploadSchedulingPlanV1
     ) throws -> SystemBackgroundTaskIdentity {
+        guard !changingPairing else { throw HarcBackgroundURLSessionUploadError.inventorySuperseded }
         guard plan.capability.expiresAt > now() else {
             throw HarcBackgroundURLSessionUploadError.capabilityExpired
         }
@@ -896,17 +1073,51 @@ actor HarcBackgroundUploadCoordinatorV1 {
         // Both security state and all task reconstruction facts are durable
         // before a resumable system task can exist.
         try persistence.persistTransportSet(plan.transportSetEvidence)
-        try persistence.persistJob(job)
-        return try createMappedTaskAndResume(job)
+        try persistence.persistJob(job, issuingAdoption: plan.issuingAdoption)
+        let identity = try createMappedTaskAndResume(job)
+        // An OS snapshot taken across this actor suspension cannot describe
+        // the new mapping. Discard it before any missing-task writes.
+        completionGate.invalidateInventory()
+        return identity
+    }
+
+    // Only read-only work races the clock. A task group would still wait for
+    // an uncooperative URLSession callback when leaving the group.
+    private func boundedRead<Value: Sendable>(
+        until deadline: ContinuousClock.Instant,
+        _ read: @escaping @Sendable () async throws -> Value
+    ) async throws -> Value {
+        let (stream, output) = AsyncThrowingStream<Value, Error>.makeStream()
+        let reader = Task.detached {
+            do { output.yield(try await read()) }
+            catch { output.finish(throwing: error) }
+        }
+        let timer = Task {
+            try? await Task.sleep(until: deadline, clock: .continuous)
+            output.finish(throwing: HarcBackgroundURLSessionUploadError.inventoryTimedOut)
+        }
+        defer { reader.cancel(); timer.cancel(); output.finish() }
+        var iterator = stream.makeAsyncIterator()
+        guard let value = try await iterator.next() else { throw CancellationError() }
+        return value
     }
 
     func reconcileAfterRelaunch() async throws
         -> HarcBackgroundUploadRelaunchResultV1 {
-        let generation = try completionGate.inventoryGeneration()
-        let tasks = try await session.allTasks()
-        try completionGate.validateInventory(generation)
+        let deadline = ContinuousClock.now + reconciliationBudget
+        guard !changingPairing else { throw HarcBackgroundURLSessionUploadError.inventorySuperseded }
+        let generation = try completionGate.beginInventory()
+        let validate: @Sendable () throws -> Void = { [completionGate] in
+            try Task.checkCancellation()
+            guard ContinuousClock.now < deadline else {
+                throw HarcBackgroundURLSessionUploadError.inventoryTimedOut
+            }
+            try completionGate.validateInventory(generation)
+        }
+        let tasks = try await boundedRead(until: deadline) { [session] in try await session.allTasks() }
+        try validate()
         var invalid: [any HarcBackgroundUploadSystemTaskV1] = []
-        let mappings = try persistence.taskMappings()
+        let mappings = try persistence.taskMappings(checkBudget: validate)
         let mappingsByIdentity = Dictionary(
             uniqueKeysWithValues: mappings.map { ($0.identity, $0) }
         )
@@ -917,6 +1128,7 @@ actor HarcBackgroundUploadCoordinatorV1 {
         ] = [:]
 
         for task in tasks {
+            try validate()
             let identity: SystemBackgroundTaskIdentity
             do {
                 identity = try SystemBackgroundTaskIdentity(
@@ -932,14 +1144,7 @@ actor HarcBackgroundUploadCoordinatorV1 {
                   let job = try persistence.job(
                       batchID: mapping.batchID
                   ),
-                  task.taskDescription
-                    == HarcBackgroundUploadHTTPRequestV1
-                        .taskDescription(batchID: mapping.batchID),
-                  HarcBackgroundUploadHTTPRequestV1
-                    .matchesPersistedRequest(
-                        task.originalRequest,
-                        job: job
-                    ),
+                  Self.matches(task, job: job),
                   job.capability.expiresAt > now() else {
                 invalid.append(task)
                 continue
@@ -949,25 +1154,40 @@ actor HarcBackgroundUploadCoordinatorV1 {
         }
 
         // No task effects until the same generation wins the SQLite write.
-        let reconciliation = try persistence.reconcileTasks(validObserved) { [completionGate] in
-            try completionGate.validateInventory(generation)
+        let reconciliation = try persistence.reconcileTasks(validObserved, validateBeforeCommit: validate)
+        for task in invalid {
+            try validate()
+            task.cancel()
         }
-        for task in invalid { task.cancel() }
         for identity in reconciliation.orphanedSystemTasks {
+            try validate()
             tasks.first(where: {
                 $0.taskIdentifier == identity.taskIdentifier
             })?.cancel()
         }
         for identity in reconciliation.matchedTasks {
-            if validTasks[identity]?.state == .suspended {
-                validTasks[identity]?.resume()
+            try validate()
+            if let task = validTasks[identity], task.state == .suspended {
+                try resumeAuthorized(task, identity: identity)
             }
         }
 
         var scheduled: [SystemBackgroundTaskIdentity] = []
         var requiresRefresh: [AudioBatchID] = []
+        // The durable failure disposition includes reachability failures.
+        // Missing system tasks alone are not evidence of a failed route.
+        let failed = Set(mappings.filter {
+            $0.state == .failedRecoverable || $0.state == .retryDeferred
+        }.map(\.batchID))
+        var attemptedDiscovery = false
+        var candidate: HarcBackgroundRouteRecoveryV1.Verified?
+        // Bound both the file reads and replacement allocations. Remaining
+        // mappings stay durable for a later wake or foreground pass.
+        var scansRemaining = 4
         for batchID in reconciliation.batchesToReschedule {
-            guard let job = try persistence.job(batchID: batchID) else {
+            try validate()
+            guard scansRemaining > 0 else { break }
+            guard var job = try persistence.job(batchID: batchID) else {
                 throw HarcBackgroundURLSessionUploadError
                     .missingBackgroundBatch
             }
@@ -975,8 +1195,45 @@ actor HarcBackgroundUploadCoordinatorV1 {
                 requiresRefresh.append(batchID)
                 continue
             }
-            try verifyBody(job)
-            scheduled.append(try createMappedTaskAndResume(job))
+            let previous = job.capability
+            if failed.contains(batchID) {
+                let binding = job.endpointBinding
+                let trust = try persistence.activeHostTrust(for: binding.trustTuple)
+                if !attemptedDiscovery {
+                    attemptedDiscovery = true
+                    if var search = recovery {
+                        search.timeout = min(search.timeout, ContinuousClock.now.duration(to: deadline))
+                        candidate = await search.recover(for: trust)
+                    }
+                    try validate()
+                }
+                guard job.capability.expiresAt > now() else {
+                    requiresRefresh.append(batchID)
+                    continue
+                }
+                guard let candidate, candidate.info.hostTrust == trust,
+                      candidate.info.verifiedTransportSet.transportSet.setEpoch >= binding.minimumTransportSetEpoch,
+                      try persistence.activeHostTrust(for: binding.trustTuple) == trust else { continue }
+                let moved = try binding.moved(to: candidate.route)
+                job = try HarcBackgroundUploadJobV1(
+                    descriptor: job.descriptor, bodyFileURL: job.bodyFileURL,
+                    capability: OpaqueBackgroundCapability(
+                        credential: job.capability.credential, capabilityBindings: moved.exactBytes(),
+                        expiresAt: job.capability.expiresAt),
+                    endpointBinding: moved)
+            }
+            scansRemaining -= 1
+            try await boundedRead(until: deadline) { [verifyBody, job] in try verifyBody(job) }
+            try validate()
+            do {
+                scheduled.append(try createMappedTaskAndResume(job, replacing: previous,
+                    validateBeforeCommit: validate))
+            } catch HarcBackgroundURLSessionUploadError.capabilityExpired {
+                requiresRefresh.append(batchID)
+            } catch is BackgroundCapabilityRefreshRequired {
+                // The grant advanced or expiry crossed the transaction boundary.
+                requiresRefresh.append(batchID)
+            }
         }
 
         return HarcBackgroundUploadRelaunchResultV1(
@@ -993,7 +1250,7 @@ actor HarcBackgroundUploadCoordinatorV1 {
         let identity = try SystemBackgroundTaskIdentity(
             taskIdentifier: event.taskIdentifier
         )
-        guard let mapping = try persistence.taskMappings().first(
+        guard let mapping = try persistence.taskMappings(checkBudget: {}).first(
             where: { $0.identity == identity }
         ) else {
             throw HarcBackgroundURLSessionUploadError.missingTaskMapping
@@ -1001,7 +1258,9 @@ actor HarcBackgroundUploadCoordinatorV1 {
         // Terminal/historical callbacks have no authority over the current job.
         // In particular, never validate an old request against a new credential
         // and then security-block the replacement because the bytes differ.
-        guard mapping.state.isActive else { return nil }
+        let missing = mapping.state == .missingFromSystem
+        guard mapping.state.isActive || (missing && event.transportFailure == nil && event.response.statusCode == 200)
+        else { return nil }
         do {
             guard let job = try persistence.job(
                 batchID: mapping.batchID
@@ -1050,13 +1309,16 @@ actor HarcBackgroundUploadCoordinatorV1 {
             }
             // There is deliberately no cancellation point between validation
             // and this synchronous durable ACK + task-mapping boundary.
-            try persistence.persistAcknowledgement(evidence)
+            try persistence.persistAcknowledgement(evidence, from: identity)
             return mapping.batchID
         } catch {
+            // A missing task may contribute positive signed evidence only.
+            if missing { throw error }
             try persistence.persistTaskFailure(
                 identity,
                 batchID: mapping.batchID,
-                disposition: Self.failureDisposition(for: error)
+                disposition: Self.failureDisposition(for: error),
+                deferRetry: event.transportFailure == nil && event.response.statusCode != 200
             )
             throw error
         }
@@ -1068,8 +1330,9 @@ actor HarcBackgroundUploadCoordinatorV1 {
         if let error = error as? HarcBackgroundURLSessionUploadError {
             switch error {
             case .transportFailed, .capabilityExpired, .bodyUnavailable,
-                 .sessionNotInstalled, .inventorySuperseded, .taskIdentityAllocationExhausted:
+                 .sessionNotInstalled, .inventorySuperseded, .inventoryTimedOut, .taskIdentityAllocationExhausted:
                 return .failedRecoverable
+            case .serverRejected(401): return .authorizationDenied
             case .serverRejected(let statusCode):
                 return [408, 425, 429, 500, 502, 503, 504, 507]
                     .contains(statusCode)
@@ -1096,7 +1359,9 @@ actor HarcBackgroundUploadCoordinatorV1 {
     }
 
     private func createMappedTaskAndResume(
-        _ job: HarcBackgroundUploadJobV1
+        _ job: HarcBackgroundUploadJobV1,
+        replacing previous: OpaqueBackgroundCapability? = nil,
+        validateBeforeCommit: @Sendable () throws -> Void = {}
     ) throws -> SystemBackgroundTaskIdentity {
         guard job.capability.expiresAt > now() else {
             throw HarcBackgroundURLSessionUploadError.capabilityExpired
@@ -1107,7 +1372,15 @@ actor HarcBackgroundUploadCoordinatorV1 {
         // URLSession task numbers may restart after the system session is
         // recreated. Historical mappings remain immutable: skip those numbers
         // instead of rebinding an old callback identity to a new recording.
-        let usedIdentities = Set(try persistence.taskMappings().map(\.identity))
+        let mappings = try persistence.taskMappings(checkBudget: validateBeforeCommit)
+        if previous != nil {
+            guard mappings.contains(where: {
+                $0.batchID == job.descriptor.batchID &&
+                    ($0.state == .missingFromSystem || $0.state == .failedRecoverable)
+            }) else { throw BackgroundCapabilityRefreshRequired() }
+        }
+        let usedIdentities = Set(mappings.map(\.identity))
+        try validateBeforeCommit()
         var task = try session.makeUploadTask(
             request: request,
             bodyFileURL: job.bodyFileURL
@@ -1115,6 +1388,7 @@ actor HarcBackgroundUploadCoordinatorV1 {
         var skipped = 0
         while usedIdentities.contains(try SystemBackgroundTaskIdentity(taskIdentifier: task.taskIdentifier)) {
             task.cancel()
+            try validateBeforeCommit()
             skipped += 1
             guard skipped < 32 else {
                 throw HarcBackgroundURLSessionUploadError.taskIdentityAllocationExhausted
@@ -1129,14 +1403,40 @@ actor HarcBackgroundUploadCoordinatorV1 {
         do {
             try persistence.persistTaskMappingBeforeResume(
                 identity,
-                batchID: job.descriptor.batchID
+                batchID: job.descriptor.batchID,
+                replacing: previous.map { ($0, job.capability.capabilityBindings) },
+                validateBeforeCommit: { [now] in
+                    try validateBeforeCommit()
+                    guard job.capability.expiresAt > now() else {
+                        throw HarcBackgroundURLSessionUploadError.capabilityExpired
+                    }
+                }
             )
         } catch {
             task.cancel()
             throw error
         }
-        task.resume()
+        try resumeAuthorized(task, identity: identity)
         return identity
+    }
+
+    // A pooled connection may not deliver a new challenge on resume.
+    private func resumeAuthorized(_ task: any HarcBackgroundUploadSystemTaskV1,
+                                  identity: SystemBackgroundTaskIdentity) throws {
+        do {
+            try Task.checkCancellation()
+            let job = try persistence.authorizedJob(identity, peer: nil)
+            guard job.capability.expiresAt > now() else {
+                throw HarcBackgroundURLSessionUploadError.capabilityExpired
+            }
+            guard Self.matches(task, job: job) else {
+                throw HarcBackgroundURLSessionUploadError.invalidPersistedRequest
+            }
+            task.resume()
+        } catch {
+            task.cancel()
+            throw error
+        }
     }
 
     private func validateHTTPResponse(
@@ -1203,21 +1503,27 @@ final class HarcBackgroundEventCompletionGateV1: @unchecked Sendable {
 
     // Registration and inventory admission share a linearization point.
     // Never hold this lock across SQLite, file I/O or an actor suspension.
-    func inventoryGeneration() throws -> UInt64 {
+    func beginInventory() throws -> UInt64 {
         try lock.withLock {
-            guard completionHandler == nil else {
+            guard completionHandler == nil, pendingTransactions == 0 else {
                 throw HarcBackgroundURLSessionUploadError.inventorySuperseded
             }
+            generation &+= 1
             return generation
         }
     }
 
+    func invalidateInventory() {
+        lock.withLock { generation &+= 1 }
+    }
+
     func validateInventory(_ expected: UInt64) throws {
-        guard try inventoryGeneration() == expected else {
+        guard lock.withLock({ generation == expected && completionHandler == nil }) else {
             throw HarcBackgroundURLSessionUploadError.inventorySuperseded
         }
     }
 
+    private var pendingTransactions = 0
     private var pendingWork = 0
     private var systemFinishedEvents = false
     private var completionHandler: (@Sendable () -> Void)?
@@ -1241,8 +1547,16 @@ final class HarcBackgroundEventCompletionGateV1: @unchecked Sendable {
 
     func workBegan() {
         lock.lock()
+        generation &+= 1
+        pendingTransactions += 1
         pendingWork += 1
         lock.unlock()
+    }
+
+    // A reporter may request a foreground inventory as soon as the write
+    // commits. UIKit still waits until the reporter also returns.
+    func transactionEnded() {
+        lock.withLock { pendingTransactions -= 1 }
     }
 
     func workEnded() {
@@ -1305,18 +1619,21 @@ final class HarcBackgroundURLSessionDelegateV1: NSObject,
         var overflowed = false
     }
 
-    private let pinnedTrustDelegate: HarcPinnedURLSessionTrustDelegate
+    private let trust: HarcTransportTrustCoordinator
+    private let coordinator: HarcBackgroundUploadCoordinatorV1
     private let didComplete: Completion
     private let completionGate: HarcBackgroundEventCompletionGateV1
     private let lock = NSLock()
     private var responseBodies: [Int: ResponseAccumulator] = [:]
 
     init(
-        pinnedTrustDelegate: HarcPinnedURLSessionTrustDelegate,
+        trust: HarcTransportTrustCoordinator,
+        coordinator: HarcBackgroundUploadCoordinatorV1,
         completionGate: HarcBackgroundEventCompletionGateV1,
         didComplete: @escaping Completion
     ) {
-        self.pinnedTrustDelegate = pinnedTrustDelegate
+        self.trust = trust
+        self.coordinator = coordinator
         self.completionGate = completionGate
         self.didComplete = didComplete
         super.init()
@@ -1335,34 +1652,47 @@ final class HarcBackgroundURLSessionDelegateV1: NSObject,
     }
 
     func urlSession(
-        _ session: URLSession,
-        didReceive challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping @Sendable (
-            URLSession.AuthChallengeDisposition,
-            URLCredential?
-        ) -> Void
+        _: URLSession, didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
-        pinnedTrustDelegate.urlSession(
-            session,
-            didReceive: challenge,
-            completionHandler: completionHandler
-        )
+        handle(challenge, task: nil, completionHandler: completionHandler)
     }
 
     func urlSession(
-        _ session: URLSession,
-        task _: URLSessionTask,
-        didReceive challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping @Sendable (
-            URLSession.AuthChallengeDisposition,
-            URLCredential?
-        ) -> Void
+        _: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
-        pinnedTrustDelegate.urlSession(
-            session,
-            didReceive: challenge,
-            completionHandler: completionHandler
-        )
+        handle(challenge, task: HarcFoundationBackgroundUploadTaskV1(task), completionHandler: completionHandler)
+    }
+
+    private func handle(
+        _ challenge: URLAuthenticationChallenge, task: (any HarcBackgroundUploadSystemTaskV1)?,
+        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        let space = challenge.protectionSpace
+        guard space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let server = space.serverTrust,
+              let chain = SecTrustCopyCertificateChain(server) as? [SecCertificate],
+              chain.count == 1, let leaf = chain.first else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        let credential = URLCredential(trust: server)
+        let der = SecCertificateCopyData(leaf) as Data
+        Task { [self] in
+            await authorizeServerLeaf(der, host: space.host, port: space.port, task: task) { accepted in
+                completionHandler(accepted ? .useCredential : .cancelAuthenticationChallenge,
+                                  accepted ? credential : nil)
+            }
+        }
+    }
+
+    func authorizeServerLeaf(
+        _ der: Data, host: String, port: Int, task: (any HarcBackgroundUploadSystemTaskV1)?,
+        finish: @Sendable (Bool) -> Void
+    ) async {
+        await coordinator.authorizeServerLeaf(der, host: host, port: port, task: task,
+            trust: trust, finish: finish)
     }
 
     func urlSession(
@@ -1532,6 +1862,7 @@ public final class HarcBackgroundURLSessionUploadClientV1:
             configuration:
                 HarcBackgroundURLSessionConfigurationV1.makeProduction(),
             now: Date.init,
+            recovery: .production(store: store),
             completionReporter: completionReporter,
             failureReporter: failureReporter
         )
@@ -1542,6 +1873,8 @@ public final class HarcBackgroundURLSessionUploadClientV1:
         configuration: URLSessionConfiguration,
         now: @escaping @Sendable () -> Date,
         systemSession: (any HarcBackgroundUploadSessionV1)? = nil,
+        recovery: HarcBackgroundRouteRecoveryV1? = nil,
+        reconciliationBudget: Duration = .seconds(6),
         completionReporter: @escaping CompletionReporter = { _ in },
         failureReporter: @escaping FailureReporter = { _ in }
     ) -> HarcBackgroundURLSessionUploadClientV1 {
@@ -1554,24 +1887,25 @@ public final class HarcBackgroundURLSessionUploadClientV1:
             persistence: persistence,
             session: systemSession ?? sessionBox,
             completionGate: completionGate,
+            recovery: recovery,
+            reconciliationBudget: reconciliationBudget,
             now: now
         )
         let trustCoordinator = HarcTransportTrustCoordinator(
             adoptedPersistence:
-                HarcTransferStoreTransportTrustPersistenceV1(store: store)
-        )
-        let pinnedTrust = HarcPinnedURLSessionTrustDelegate(
-            trustCoordinator: trustCoordinator
+                HarcTransferStoreTransportTrustPersistenceV1(store: store),
+            clock: { UInt64(now().timeIntervalSince1970 * 1_000) }
         )
         let delegate = HarcBackgroundURLSessionDelegateV1(
-            pinnedTrustDelegate: pinnedTrust,
+            trust: trustCoordinator, coordinator: coordinator,
             completionGate: completionGate
         ) { [coordinator, completionReporter, failureReporter] event in
             do {
-                if let batchID = try await coordinator.handleCompletion(event) {
-                    await completionReporter(batchID)
-                }
+                let batchID = try await coordinator.handleCompletion(event)
+                completionGate.transactionEnded()
+                if let batchID { await completionReporter(batchID) }
             } catch {
+                completionGate.transactionEnded()
                 await failureReporter(
                     HarcBackgroundUploadDelegateFailureV1(
                         taskIdentifier: event.taskIdentifier,
@@ -1598,6 +1932,12 @@ public final class HarcBackgroundURLSessionUploadClientV1:
             delegate: delegate,
             foundationSession: foundationSession
         )
+    }
+
+    public func withDrainedUploadsForPairingChange(
+        _ change: @MainActor @Sendable () throws -> Void
+    ) async throws {
+        try await coordinator.withDrainedUploadsForPairingChange(change)
     }
 
     public func schedule(
