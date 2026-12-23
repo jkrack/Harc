@@ -68,6 +68,8 @@ struct HarcMobileRecordingDetailPresentation: Equatable {
         } else if host?.canonicalAudio.availability == .available {
             macMessage = libraryIsOffline
                 ? "Listed on your Mac at last sync" : "Listed on your Mac"
+        } else if local?.canRetryDeniedUpload == true {
+            macMessage = "Waiting for your retry"
         } else if securityBlocked {
             macMessage = "Sending blocked: pairing needs attention"
         } else {
@@ -80,7 +82,10 @@ struct HarcMobileRecordingDetailPresentation: Equatable {
 
         let title: String
         let message: String
-        if securityBlocked {
+        if local?.canRetryDeniedUpload == true {
+            title = "Ready to retry"
+            message = "Retry sending this recording to check for a receipt from your Mac."
+        } else if securityBlocked {
             title = "Connection needs attention"
             message = "Review your Mac pairing in Setup & Sync before sending or updating this recording."
         } else if let host {

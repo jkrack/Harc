@@ -69,6 +69,18 @@ public struct HarcMobileFinalizedMaster: Codable, Equatable, Sendable {
     }
 }
 
+private enum CaptureMetadataLimits {
+    static let bytes = 1_048_576
+    static let discontinuities = 4_096
+    static let liveDiscontinuities = discontinuities - 2
+
+    // The variable-length routes are already in the encoded checkpoint.
+    // Reserve 1 KiB each for two route-free V1 repair markers and 2 KiB
+    // for the fixed fields (including the escaped digest). Count the actual
+    // encoded URL separately. Existing readers retain their full limits.
+    static let repairOverhead = 4 * 1_024
+}
+
 private struct HarcMobileCaptureCheckpoint: Codable, Equatable, Sendable {
     static let version = 1
 
@@ -86,14 +98,14 @@ private struct HarcMobileCaptureCheckpoint: Codable, Equatable, Sendable {
 /// Serial durable writer for Harc's canonical mobile master.
 ///
 /// Callers own serialization. The active file is a validly shaped WAV with a
-/// placeholder header and append-only canonical PCM. At most five seconds may
-/// pass between durable checkpoints. Recovery truncates bytes beyond the last
-/// atomically persisted checkpoint before publishing a finalized master.
+/// placeholder header and append-only canonical PCM. At most five seconds of
+/// PCM may follow the durable checkpoint. Recovery truncates later bytes
+/// before publishing a finalized master.
 public final class HarcMobileDurableMasterWriter {
     public static let canonicalSampleRate: UInt32 = 16_000
     public static let checkpointFrames: UInt64 = 5 * 16_000
+    private static let nanosecondsPerFrame = 1_000_000_000 / UInt64(canonicalSampleRate)
     private static let wavHeaderBytes: UInt64 = 44
-    private static let maximumDiscontinuities = 4_096
 
     public let producingDeviceID: DeviceID
     public let originRecordingID: OriginRecordingID
@@ -105,17 +117,26 @@ public final class HarcMobileDurableMasterWriter {
     private let storageExhaustionAfterCanonicalBytesForTesting: UInt64?
     private let partialURL: URL
     private let checkpointURL: URL
+    private let checkpointByteLimit: Int
     private var descriptor: Int32
     private var hasher = SHA256()
     private var totalFrames: UInt64 = 0
     private var durableFrames: UInt64 = 0
+    /// Complete writes on the serial queue, including any uncheckpointed tail.
+    public var acceptedCanonicalFrameCount: UInt64 { totalFrames }
     /// Read only on the writer's serial queue. Advances only after the audio,
     /// checkpoint file, attributes and containing directory have synchronized.
     public var durableCanonicalFrameCount: UInt64 { durableFrames }
     private var lastEndedAt: Date
     private var lastEndedMonotonicNanoseconds: UInt64
     private var discontinuities: [CaptureDiscontinuity] = []
+    private var pendingInputGaps: [CaptureDiscontinuity] = []
     private var closed = false
+
+    enum CheckpointStage: CaseIterable {
+        case beforeAudioSync, beforePublication, afterPublication
+    }
+    var checkpointFaultForTesting: ((CheckpointStage, UInt64) throws -> Void)?
 
     public init(
         locations: HarcMobileCaptureLocations,
@@ -149,6 +170,12 @@ public final class HarcMobileDurableMasterWriter {
         lastEndedMonotonicNanoseconds = captureStartedMonotonicNanoseconds
         partialURL = locations.partialMasterURL(recordingUUID: recordingUUID)
         checkpointURL = locations.checkpointURL(recordingUUID: recordingUUID)
+        let finalURL = locations.finalizedMasterURL(
+            recordingUUID: recordingUUID
+        ).standardizedFileURL
+        let urlBytes = try JSONEncoder().encode(finalURL).count
+        checkpointByteLimit = CaptureMetadataLimits.bytes
+            - CaptureMetadataLimits.repairOverhead - urlBytes
 
         try locations.prepare(attributes: attributes)
         descriptor = try HarcMobileCaptureFileSystem.createExclusiveFile(
@@ -172,6 +199,8 @@ public final class HarcMobileDurableMasterWriter {
         if !closed { Darwin.close(descriptor) }
     }
 
+    /// A failed write can already have published earlier slices of this
+    /// buffer. Recover its durable prefix instead of retrying the append.
     public func appendCanonicalPCM(
         _ bytes: Data,
         endedAt: Date,
@@ -186,38 +215,109 @@ public final class HarcMobileDurableMasterWriter {
               endedMonotonicNanoseconds >= lastEndedMonotonicNanoseconds else {
             throw HarcMobileCaptureStorageError.invalidCanonicalBytes
         }
-        if let quota = storageExhaustionAfterCanonicalBytesForTesting,
-           totalFrames * 2 >= quota {
-            throw HarcMobileCaptureStorageError.posix(
-                operation: "captureQualificationQuota",
-                code: ENOSPC
-            )
-        }
         let addedFrames = UInt64(bytes.count / 2)
         let newFrames = totalFrames.addingReportingOverflow(addedFrames)
         guard !newFrames.overflow,
-              newFrames.partialValue <= UInt64(UInt32.max / 2) else {
+              newFrames.partialValue <= UInt64((UInt32.max - 36) / 2) else {
             throw HarcMobileCaptureStorageError.invalidCanonicalBytes
         }
-        try HarcMobileCaptureFileSystem.writeAll(bytes, to: descriptor)
-        hasher.update(data: bytes)
-        totalFrames = newFrames.partialValue
-        lastEndedAt = endedAt
-        lastEndedMonotonicNanoseconds = endedMonotonicNanoseconds
-        if totalFrames - durableFrames >= Self.checkpointFrames {
-            try checkpoint(force: false)
+        do {
+            var remaining = bytes
+            while !remaining.isEmpty {
+                // Bound the write itself. Even a short write or a crash before
+                // publication cannot leave more than one interval at risk.
+                let room = Self.checkpointFrames - (totalFrames - durableFrames)
+                var count = min(room, UInt64(remaining.count / 2))
+                if let quota = storageExhaustionAfterCanonicalBytesForTesting {
+                    count = min(count, quota / 2 - totalFrames)
+                    guard count > 0 else {
+                        throw HarcMobileCaptureStorageError.posix(
+                            operation: "captureQualificationQuota", code: ENOSPC
+                        )
+                    }
+                }
+                let slice = remaining.prefix(Int(count * 2))
+                try HarcMobileCaptureFileSystem.writeAll(slice, to: descriptor)
+                hasher.update(data: slice)
+                totalFrames += count
+                remaining = remaining.dropFirst(slice.count)
+
+                // Anchor each cut to the supplied end, never to I/O time.
+                // Queued buffers can drain faster than their PCM duration.
+                let tailFrames = UInt64(remaining.count / 2)
+                let tailNanos = tailFrames * Self.nanosecondsPerFrame
+                let tailSeconds = Double(tailFrames) / Double(Self.canonicalSampleRate)
+                lastEndedAt = max(lastEndedAt, endedAt.addingTimeInterval(-tailSeconds))
+                lastEndedMonotonicNanoseconds = endedMonotonicNanoseconds - min(
+                    tailNanos, endedMonotonicNanoseconds - lastEndedMonotonicNanoseconds
+                )
+                if totalFrames - durableFrames == Self.checkpointFrames || inputGapReached {
+                    try checkpoint(force: false)
+                }
+            }
+        } catch {
+            // The descriptor can contain a partial sample, or a whole slice
+            // whose checkpoint failed. Only prefix repair is safe from here.
+            Darwin.close(descriptor)
+            closed = true
+            throw error
+        }
+    }
+
+    /// A gap can be known before its pre-gap PCM leaves the converter.
+    /// Keep the marker out of shorter prefixes and include it atomically in
+    /// the first checkpoint that reaches its boundary.
+    public func stageBufferOverrun(
+        afterBufferedFrames buffered: UInt64, at wallTime: Date, monotonic: UInt64
+    ) throws {
+        guard !closed else { throw HarcMobileCaptureStorageError.writerClosed }
+        let (boundary, overflow) = totalFrames.addingReportingOverflow(buffered)
+        guard discontinuities.count + pendingInputGaps.count
+                < CaptureMetadataLimits.liveDiscontinuities else {
+            throw HarcMobileCaptureStorageError.metadataCapacityExceeded
+        }
+        guard !overflow,
+              boundary >= (pendingInputGaps.last?.affectedFrames.startFrame ?? totalFrames) else {
+            throw HarcMobileCaptureStorageError.corruptCheckpoint("buffer overrun")
+        }
+        pendingInputGaps.append(try CaptureDiscontinuity(
+            recordingID: originRecordingID, monotonicTimeNanoseconds: monotonic,
+            wallTime: wallTime, reason: .bufferOverrun,
+            affectedFrames: CanonicalFrameRange(startFrame: boundary, endFrameExclusive: boundary),
+            canonicalizationPolicy: .annotateGapWithoutInsertedSilence
+        ))
+    }
+
+    private var inputGapReached: Bool {
+        guard let first = pendingInputGaps.first else { return false }
+        return first.affectedFrames.startFrame <= totalFrames
+    }
+
+    private func includeReachedInputGaps() throws {
+        while inputGapReached {
+            try includeDiscontinuity(pendingInputGaps[0])
+            pendingInputGaps.removeFirst()
         }
     }
 
     public func recordDiscontinuity(
         _ discontinuity: CaptureDiscontinuity
     ) throws {
-        guard !closed else {
-            throw HarcMobileCaptureStorageError.writerClosed
+        guard !closed else { throw HarcMobileCaptureStorageError.writerClosed }
+        try includeReachedInputGaps()
+        guard pendingInputGaps.isEmpty else {
+            throw HarcMobileCaptureStorageError.corruptCheckpoint("undrained input")
+        }
+        try includeDiscontinuity(discontinuity)
+        try checkpoint(force: true)
+    }
+
+    private func includeDiscontinuity(_ discontinuity: CaptureDiscontinuity) throws {
+        guard discontinuities.count < CaptureMetadataLimits.liveDiscontinuities else {
+            throw HarcMobileCaptureStorageError.metadataCapacityExceeded
         }
         guard discontinuity.recordingID == originRecordingID,
               discontinuity.affectedFrames.endFrameExclusive <= totalFrames,
-              discontinuities.count < Self.maximumDiscontinuities,
               discontinuities.last.map({
                   ($0.monotonicTimeNanoseconds, $0.wallTime)
                     <= (discontinuity.monotonicTimeNanoseconds, discontinuity.wallTime)
@@ -227,7 +327,12 @@ public final class HarcMobileDurableMasterWriter {
             )
         }
         discontinuities.append(discontinuity)
-        try checkpoint(force: true)
+        // Neither a split nor a recovery marker can precede the route or
+        // interruption event already included in this checkpoint.
+        lastEndedAt = max(lastEndedAt, discontinuity.wallTime)
+        lastEndedMonotonicNanoseconds = max(
+            lastEndedMonotonicNanoseconds, discontinuity.monotonicTimeNanoseconds
+        )
     }
 
     public func checkpointNow() throws {
@@ -263,6 +368,9 @@ public final class HarcMobileDurableMasterWriter {
         }
         guard totalFrames > 0 else {
             throw HarcMobileCaptureStorageError.invalidCanonicalBytes
+        }
+        guard (pendingInputGaps.last?.affectedFrames.startFrame ?? 0) <= totalFrames else {
+            throw HarcMobileCaptureStorageError.corruptCheckpoint("undrained input")
         }
         try checkpoint(force: true)
         let hash = try CanonicalPCMHash(Data(hasher.finalize()))
@@ -311,7 +419,10 @@ public final class HarcMobileDurableMasterWriter {
     }
 
     private func checkpoint(force: Bool) throws {
+        guard !closed else { throw HarcMobileCaptureStorageError.writerClosed }
         guard force || totalFrames > durableFrames else { return }
+        try includeReachedInputGaps()
+        try checkpointFaultForTesting?(.beforeAudioSync, totalFrames)
         try HarcMobileCaptureFileSystem.synchronize(descriptor)
         let checkpoint = HarcMobileCaptureCheckpoint(
             version: Self.checkpointVersion,
@@ -328,10 +439,13 @@ public final class HarcMobileDurableMasterWriter {
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        try HarcMobileCaptureFileSystem.atomicWrite(
-            encoder.encode(checkpoint),
-            to: checkpointURL
-        )
+        let data = try encoder.encode(checkpoint)
+        guard data.count <= checkpointByteLimit else {
+            throw HarcMobileCaptureStorageError.metadataCapacityExceeded
+        }
+        try checkpointFaultForTesting?(.beforePublication, totalFrames)
+        try HarcMobileCaptureFileSystem.atomicWrite(data, to: checkpointURL)
+        try checkpointFaultForTesting?(.afterPublication, totalFrames)
         try attributes.applyAndVerify(.transferArtifact, to: checkpointURL)
         try HarcMobileCaptureFileSystem.synchronizeDirectory(locations.active)
         durableFrames = totalFrames
@@ -352,10 +466,12 @@ public final class HarcMobileDurableMasterWriter {
             )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        try HarcMobileCaptureFileSystem.atomicWrite(
-            encoder.encode(result),
-            to: metadataURL
-        )
+        let data = try encoder.encode(result)
+        guard result.discontinuities.count <= CaptureMetadataLimits.discontinuities,
+              data.count <= CaptureMetadataLimits.bytes else {
+            throw HarcMobileCaptureStorageError.metadataCapacityExceeded
+        }
+        try HarcMobileCaptureFileSystem.atomicWrite(data, to: metadataURL)
         try attributes.applyAndVerify(.transferArtifact, to: metadataURL)
         try HarcMobileCaptureFileSystem.synchronizeDirectory(locations.finalized)
     }
@@ -498,11 +614,11 @@ public enum HarcMobileCaptureRecovery {
         defer { Darwin.close(descriptor) }
         var info = stat()
         guard fstat(descriptor, &info) == 0,
-              info.st_size > 0, info.st_size <= 1_048_576 else {
+              info.st_size > 0, info.st_size <= CaptureMetadataLimits.bytes else {
             throw HarcMobileCaptureStorageError.corruptCheckpoint(name)
         }
         let data = try FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
-            .read(upToCount: 1_048_577) ?? Data()
+            .read(upToCount: CaptureMetadataLimits.bytes + 1) ?? Data()
         guard data.count == Int(info.st_size) else {
             throw HarcMobileCaptureStorageError.corruptCheckpoint(name)
         }
@@ -513,7 +629,7 @@ public enum HarcMobileCaptureRecovery {
               decoded.producingDeviceID == producingDeviceID,
               decoded.masterFileURL.isFileURL,
               decoded.masterFileURL.lastPathComponent == currentURL.lastPathComponent,
-              decoded.discontinuities.count <= 4_096 else {
+              decoded.discontinuities.count <= CaptureMetadataLimits.discontinuities else {
             throw HarcMobileCaptureStorageError.corruptCheckpoint(name)
         }
         // Re-run construction invariants; synthesized Codable decoding does
@@ -574,7 +690,7 @@ public enum HarcMobileCaptureRecovery {
         precedingDiscontinuityReason: CaptureDiscontinuityReason? = nil
     ) throws -> HarcMobileFinalizedMaster? {
         let data = try Data(contentsOf: checkpointURL)
-        guard data.count <= 1_048_576 else {
+        guard data.count <= CaptureMetadataLimits.bytes else {
             throw HarcMobileCaptureStorageError.corruptCheckpoint(
                 checkpointURL.lastPathComponent
             )
@@ -586,7 +702,7 @@ public enum HarcMobileCaptureRecovery {
         guard checkpoint.version == HarcMobileCaptureCheckpoint.version,
               checkpoint.originRecordingID.deviceID
                 == checkpoint.producingDeviceID,
-              checkpoint.discontinuities.count <= 4_096 else {
+              checkpoint.discontinuities.count <= CaptureMetadataLimits.discontinuities else {
             throw HarcMobileCaptureStorageError.corruptCheckpoint(
                 checkpointURL.lastPathComponent
             )

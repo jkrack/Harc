@@ -34,6 +34,29 @@ struct BackgroundACKAtomicityTests {
         }
     }
 
+    @Test("wake invalidation at inventory commit rolls back the absent task and batch")
+    func staleInventoryRollsBack() throws {
+        struct NewWake: Error {}
+        let fixture = try Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let store = try fixture.openStore()
+        try fixture.prepare(in: store)
+        let mappings = try store.taskMappings()
+        let batch = try store.backgroundBatch(id: fixture.batch.batchID)
+        do {
+            _ = try store.reconcileBackgroundTasks(observedSystemTasks: []) {
+                throw NewWake()
+            }
+            Issue.record("Expected superseded inventory")
+        } catch is NewWake {}
+        let reopened = try fixture.openStore()
+        #expect(try reopened.taskMappings() == mappings)
+        #expect(try reopened.backgroundBatch(id: fixture.batch.batchID) == batch)
+        try reopened.persistVerifiedBatchACK(fixture.acknowledgement)
+        #expect(try reopened.taskMappings().map(\.state) == [.completed])
+        try fixture.expectFilesUnchanged()
+    }
+
     @Test("late ACK writes roll back completely across reopen and remain retryable",
           arguments: FailurePoint.allCases)
     func lateACKFailureRollsBack(point: FailurePoint) throws {
@@ -94,6 +117,40 @@ struct BackgroundACKAtomicityTests {
         #expect(try final.backgroundBatch(id: fixture.batch.batchID) == completedBatch)
         #expect(try final.chunks(uploadID: fixture.attempt.uploadID) == completedChunks)
         #expect(try final.taskMappings() == completedMappings)
+    }
+
+    @Test("A missing task loses ACK authority on replacement, grant advance or forget",
+          arguments: ["wrongTask", "replaced", "revoked", "advanced", "forgotten"])
+    func missingACKMustStillBeCurrent(_ transition: String) throws {
+        let fixture = try Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let store = try fixture.openStore()
+        try fixture.prepare(in: store)
+        _ = try store.reconcileBackgroundTasks(observedSystemTasks: [])
+        let original = try SystemBackgroundTaskIdentity(taskIdentifier: 50)
+        let other = try SystemBackgroundTaskIdentity(taskIdentifier: 51)
+        let adoption = try #require(try store.activeAdoption())
+        switch transition {
+        case "replaced":
+            try store.persistTaskMappingBeforeResume(other, batchID: fixture.batch.batchID)
+        case "revoked", "advanced":
+            _ = try store.persistNextVerifiedGrant(ClientStoreFixtures.grantEvidence(
+                tuple: fixture.tuple, keyByte: 1, grantID: adoption.grant.grantID,
+                registryEpoch: 2, status: transition == "revoked" ? .revoked : .active,
+                exactSignedBytes: Data([7, 8])))
+        case "forgotten":
+            _ = try store.forgetActiveHost()
+        default: break
+        }
+        let before = try store.taskMappings()
+        #expect(throws: ClientStoreError.self) {
+            try store.persistVerifiedBatchACK(fixture.acknowledgement, from: transition == "wrongTask" ? other : original)
+        }
+        let reopened = try fixture.openStore()
+        #expect(try reopened.backgroundBatch(id: fixture.batch.batchID)?.durableACK == nil)
+        #expect(try reopened.taskMappings() == before)
+        #expect(try reopened.cleanupIntent(for: fixture.origin)?.isEligible == false)
+        try fixture.expectFilesUnchanged()
     }
 
     private struct Fixture {

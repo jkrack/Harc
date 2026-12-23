@@ -25,10 +25,18 @@ PRIVACY_CASES = tuple('HarcMobileAppTests/HarcMobileReviewSampleTests/' + name f
     'testPrivacyDistinguishesForgettingFromRevokingAccess',
     'testPrivacyPreservesLocalRecordingAndSharingBoundaries',
 ))
+RECORDING_CASES = (
+    'HarcMobileAppTests/HarcMobileCapturePipelineTests/testDroppedBufferBeforeCheckpointSurvivesQuotaRecovery',
+    'HarcMobileAppTests/HarcMobileCapturePipelineTests/testDroppedBufferMarksFirstPostGapSampleOnNormalStop',
+    'HarcMobileAppTests/HarcMobileCapturePipelineTests/testHostTimeGapOnEmptyConversionSurvivesBufferedOutput',
+    'HarcMobileAppTests/HarcMobileCapturePipelineTests/testHostTimeGapOnEmptyConversionSurvivesFinalDrain',
+    'HarcMobileAppTests/HarcMobileCapturePipelineTests/testQuotaInsideConvertedBufferReportsOnlyDurablePrefix',
+    'HarcMobileAppTests/HarcMobileFinalizationRecoveryTests/testRouteRebuildWriterFailureBeforeAndAfterAudioCheckpoint',
+)
 
 
 class MobileStageBudgetTests(unittest.TestCase):
-    def invoke(self, scenario='pass', omitted_test=None, configuration_env=None):
+    def invoke(self, scenario='pass', omitted_test=None, configuration_env=None, extra_tests=()):
         with tempfile.TemporaryDirectory(prefix='harc-mobile-budget-') as directory:
             root = Path(directory)
             scripts = root / 'scripts'
@@ -53,6 +61,7 @@ raise SystemExit(subprocess.call(command))
                 "Path(sys.argv[1]).write_text(json.dumps({'destination': 'platform=iOS Simulator,id=fixture'}))\n")
             required = re.findall(r'--require-test ([^\s\\]+)', SCRIPT.read_text())
             executed = [key for key in required if key != omitted_test]
+            executed.extend(key for key in extra_tests if key not in required and key != omitted_test)
             nodes = []
             for bundle in ('HarcMobileAppTests', 'HarcMobileUITests'):
                 nodes.append({'nodeType': 'Test Bundle', 'name': bundle, 'children': [
@@ -182,6 +191,30 @@ print(Path('summary.json' if sys.argv[4] == 'summary' else 'tree.json').read_tex
                     self.assertIsNotNone(re.search(r'\bfunc\s+' + re.escape(parts[2]) + r'\s*\(', source),
                                          f'{selector}: no matching test method in {source_path}')
 
+    def test_moved_host_and_completion_order_each_require_execution(self):
+        suite = 'HarcMobileAppTests/HarcMobileUploadPreparationTests'
+        for method in (
+            'testLockedMovedHostRecovery',
+            'testAttachedWakeWaitsForReconciliation',
+            'testForegroundScheduleInvalidatesPausedInventoryAndKeepsACK',
+            'testLockedMissingCommitAcceptsLateExactACKBeforeCompletion',
+            'testLockedRePairCannotReviveQueuedUpload',
+            'testLockedHostFirst401RequiresFreshGrantAndRecordingAction',
+            'testLockedTLSRequiresOriginalPinnedHostForTaskAndSession',
+            'testLockedPairingChangeDrainsTasksAndFlushesBeforeCommit',
+            'testLockedGrantChangeDuringDiscoveryRejectsOldRetryAndLateFailure',
+            'testLockedStoragePressureDefersSameRouteAcrossReopen',
+            'testLockedInventoryDeadlinePreservesNextWakeAndACK',
+            'testRepeatedRequestsCannotExtendFirstWakeOrDropThirdPass',
+        ):
+            case = suite + '/' + method
+            with self.subTest(case=case):
+                result, _, builds, gate, _ = self.invoke(omitted_test=case)
+                for arguments in builds:
+                    self.assertIn('-only-testing:' + suite, arguments)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(gate['errors'], ['required test missing or not passed: ' + case])
+
     def test_setup_and_privacy_cases_are_selected_and_execution_required(self):
         source = SCRIPT.read_text()
         required = re.findall(r'--require-test ([^\s\\]+)', source)
@@ -202,6 +235,23 @@ print(Path('summary.json' if sys.argv[4] == 'summary' else 'tree.json').read_tex
                 self.assertTrue(exported)
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertFalse(gate['passed'])
+
+    def test_each_recording_case_must_pass_even_if_another_method_replaces_it(self):
+        # Include all six in the baseline even if a --require-test flag disappears.
+        result, _, builds, baseline, _ = self.invoke(extra_tests=RECORDING_CASES)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        other = ('HarcMobileAppTests/HarcMobileFinalizationRecoveryTests/'
+                 'testWriterExhaustionStopsEngineBeforeRegistrationAndAllowsImmediateRestart')
+        for case in RECORDING_CASES:
+            for arguments in builds:
+                self.assertIn('-only-testing:' + case.rsplit('/', 1)[0], arguments)
+            for replacement in ((), (other,)):
+                with self.subTest(case=case, replacement=replacement):
+                    result, _, _, gate, _ = self.invoke(
+                        omitted_test=case, extra_tests=RECORDING_CASES + replacement)
+                    self.assertEqual(gate['testCount'], baseline['testCount'] - 1 + len(replacement))
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(gate['errors'], ['required test missing or not passed: ' + case])
 
     def test_test_failure_or_timeout_cannot_become_a_pass(self):
         for scenario, code in [('test-failure', 65), ('timeout', 124)]:
@@ -274,6 +324,26 @@ print(Path('summary.json' if sys.argv[4] == 'summary' else 'tree.json').read_tex
                             'testCanonicalPlaybackPreservesRPCStatusWithoutTransportCause')
         detail_cases.extend('HarcMobileAppTests/HarcMobileLibraryRefreshPresentationTests/' + name
                             for name in ('interruptedFullResyncAndRetry', 'repeatedFullResyncIsBounded'))
+        detail_cases.extend('HarcMobileAppTests/HarcMobileUploadPreparationTests/' + name for name in (
+            'testLockedRelaunchPersistsVerifiedACKBeforeEveryCompletion',
+            'testLockedWakeFailsClosedThenRetriesAndRejectsTampering',
+            'testSwipeQuitWaitsForManualLaunchAndKeepsOneRetry',
+            'testNewWakeInvalidatesLockedAndUnlockInventories',
+            'testQueuedMainDeliveryCannotConsumeTheNextWake',
+            'testLockedMovedHostRecovery',
+            'testAttachedWakeWaitsForReconciliation',
+            'testForegroundScheduleInvalidatesPausedInventoryAndKeepsACK',
+            'testLockedMissingCommitAcceptsLateExactACKBeforeCompletion',
+            'testLockedRePairCannotReviveQueuedUpload',
+            'testLockedHostFirst401RequiresFreshGrantAndRecordingAction',
+            'testLockedTLSRequiresOriginalPinnedHostForTaskAndSession',
+            'testLockedPairingChangeDrainsTasksAndFlushesBeforeCommit',
+            'testLockedGrantChangeDuringDiscoveryRejectsOldRetryAndLateFailure',
+            'testLockedStoragePressureDefersSameRouteAcrossReopen',
+            'testLockedInventoryDeadlinePreservesNextWakeAndACK',
+            'testRepeatedRequestsCannotExtendFirstWakeOrDropThirdPass',
+        ))
+        detail_cases.extend(RECORDING_CASES)
         protected_cache_suite = 'HarcMobileAppTests/HarcMobileProtectedLibraryCacheTests'
         detail_suites.append(protected_cache_suite)
         detail_cases.extend(protected_cache_suite + '/' + name for name in (

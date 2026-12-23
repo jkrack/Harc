@@ -113,6 +113,23 @@ python3 scripts/check-xcode-test-results.py \
   --require-test HarcMobileAppTests/HarcMobileLocalTranscriptionTests/testRestoreDoesNotStartUnrequestedHistoricalWork \
   --require-test HarcMobileAppTests/HarcMobileLibraryRefreshPresentationTests/interruptedFullResyncAndRetry \
   --require-test HarcMobileAppTests/HarcMobileLibraryRefreshPresentationTests/repeatedFullResyncIsBounded \
+  --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testLockedRelaunchPersistsVerifiedACKBeforeEveryCompletion \
+  --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testLockedWakeFailsClosedThenRetriesAndRejectsTampering \
+  --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testSwipeQuitWaitsForManualLaunchAndKeepsOneRetry \
+  --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testNewWakeInvalidatesLockedAndUnlockInventories \
+  --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testQueuedMainDeliveryCannotConsumeTheNextWake \
+  --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testLockedMovedHostRecovery \
+  --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testAttachedWakeWaitsForReconciliation \
+  --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testForegroundScheduleInvalidatesPausedInventoryAndKeepsACK \
+  --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testLockedMissingCommitAcceptsLateExactACKBeforeCompletion \
+  --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testLockedRePairCannotReviveQueuedUpload \
+  --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testLockedHostFirst401RequiresFreshGrantAndRecordingAction \
+  --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testLockedTLSRequiresOriginalPinnedHostForTaskAndSession \
+  --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testLockedPairingChangeDrainsTasksAndFlushesBeforeCommit \
+  --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testLockedGrantChangeDuringDiscoveryRejectsOldRetryAndLateFailure \
+  --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testLockedStoragePressureDefersSameRouteAcrossReopen \
+  --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testLockedInventoryDeadlinePreservesNextWakeAndACK \
+  --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testRepeatedRequestsCannotExtendFirstWakeOrDropThirdPass \
   --require-test HarcMobileAppTests/HarcMobileProtectedLibraryCacheTests/lockUnlockNotifications \
   --require-test HarcMobileAppTests/HarcMobileProtectedLibraryCacheTests/backgroundUnlockStaysClosed \
   --require-test HarcMobileAppTests/HarcMobileProtectedLibraryCacheTests/lockBeforeCacheCreation \
@@ -133,4 +150,10 @@ python3 scripts/check-xcode-test-results.py \
   --require-test HarcMobileAppTests/HarcMobileCapturePipelineTests/testCancelledReconfigurationCheckpointFailureReleasesEveryCaller \
   --require-test HarcMobileAppTests/HarcMobileCapturePipelineTests/testReconfigurationAfterWriterFailureFailsInsteadOfWaiting \
   --require-test HarcMobileAppTests/HarcMobileCapturePipelineTests/testFormatChangingRouteRebuildsConverterWithoutSplittingMaster \
+  --require-test HarcMobileAppTests/HarcMobileCapturePipelineTests/testDroppedBufferBeforeCheckpointSurvivesQuotaRecovery \
+  --require-test HarcMobileAppTests/HarcMobileCapturePipelineTests/testDroppedBufferMarksFirstPostGapSampleOnNormalStop \
+  --require-test HarcMobileAppTests/HarcMobileCapturePipelineTests/testHostTimeGapOnEmptyConversionSurvivesBufferedOutput \
+  --require-test HarcMobileAppTests/HarcMobileCapturePipelineTests/testHostTimeGapOnEmptyConversionSurvivesFinalDrain \
+  --require-test HarcMobileAppTests/HarcMobileCapturePipelineTests/testQuotaInsideConvertedBufferReportsOnlyDurablePrefix \
+  --require-test HarcMobileAppTests/HarcMobileFinalizationRecoveryTests/testRouteRebuildWriterFailureBeforeAndAfterAudioCheckpoint \
   --output "$OUTPUT/configuration-execution-gate.json"

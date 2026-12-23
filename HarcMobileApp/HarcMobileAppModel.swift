@@ -163,8 +163,7 @@ final class HarcMobileAppModel {
     private let storage = HarcMobileStorageWorker()
     private var protectionGeneration = 0
     private var transferStore: HarcTransferStore?
-    private var backgroundUploadClient:
-        HarcBackgroundURLSessionUploadClientV1?
+    private let background = HarcMobileBackgroundSessionBridge.shared
     private let protectedLibraryCache: HarcMobileProtectedLibraryCache
 
     init() {
@@ -229,13 +228,7 @@ final class HarcMobileAppModel {
             }
             try checkBootstrapAccess()
             let identityManager = InstallationIdentityManager(
-                keyStore: KeychainSoftwareInstallationKeyStore(
-                    service: Self.identityKeyService(
-                        uiTestRootID: uiTestRootID
-                    ),
-                    account: "device-p256-signing-v1",
-                    domain: .dataProtection
-                )
+                keyStore: Self.installationKeys(uiTestRootID: uiTestRootID)
             )
             let resolution = try await identityManager.resolve(evidence: evidence)
             try checkBootstrapAccess()
@@ -243,11 +236,18 @@ final class HarcMobileAppModel {
                 readiness = .keyLoss
                 return
             }
-            let (store, libraryCache, initialInventory) = try await storage.perform { [protectedLibraryCache] in
-                let store = try HarcTransferStore(
-                    rootDirectory: root,
-                    installationDeviceID: identity.deviceID
-                )
+            let session = try await background.prepareForApp { [storage] in
+                try await storage.perform {
+                    try HarcTransferStore(rootDirectory: root, installationDeviceID: identity.deviceID)
+                }
+            }
+            try checkBootstrapAccess()
+            let store = session.store
+            guard store.databaseURL == clientLocations.transferDatabase,
+                  store.installationDeviceID == identity.deviceID else {
+                throw ClientStoreError.corruptStoredValue(field: "backgroundSession")
+            }
+            let (libraryCache, initialInventory) = try await storage.perform { [protectedLibraryCache] in
                 let libraryCache = try protectedLibraryCache.makeCache(rootDirectory: root)
 #if DEBUG
                 // Metadata-only navigation fixture, restricted to a freshly reset,
@@ -288,7 +288,7 @@ final class HarcMobileAppModel {
                     )
                 }
 #endif
-                return (store, libraryCache, inventory)
+                return (libraryCache, inventory)
             }
             try checkBootstrapAccess()
             localTranscription = HarcMobileLocalTranscriptionCoordinator(
@@ -306,7 +306,7 @@ final class HarcMobileAppModel {
             let (localRows, transcriptCandidates, hasAdoption) = try await storage.perform {
                 try Self.protectTransferState(root: root, locations: clientLocations)
                 let outboxes = recovered.isEmpty ? initialInventory : try store.recordingOutboxes()
-                let rows = HarcMobileLocalRecording.project(outboxes)
+                let rows = HarcMobileLocalRecording.project(outboxes, store: store)
                 let candidates = outboxes.map {
                     HarcMobileTranscriptRequest(capture: $0.finalizedCapture.capture,
                         audioURL: $0.finalizedCapture.masterFileURL)
@@ -314,40 +314,16 @@ final class HarcMobileAppModel {
                 return (rows, candidates, try store.activeAdoption() != nil)
             }
             try checkBootstrapAccess()
-            let backgroundEventRelay =
-                HarcMobileBackgroundTransferEventRelay()
-            let backgroundClient =
-                HarcBackgroundURLSessionUploadClientV1.makeProduction(
-                    store: store,
-                    completionReporter: { _ in
-#if DEBUG
-                        print("[Harc host-transfer] background task ACK persisted")
-#endif
-                        await backgroundEventRelay.didFinish()
-                    },
-                    failureReporter: { failure in
-#if DEBUG
-                        print(
-                            "[Harc host-transfer] background task "
-                            + "\(failure.taskIdentifier) failed: "
-                            + failure.errorDescription
-                        )
-#endif
-                        await backgroundEventRelay.didFinish()
-                    }
-                )
-            backgroundUploadClient = backgroundClient
-            HarcMobileBackgroundSessionBridge.shared.attach(backgroundClient)
             let transfer = HarcMobileTransferCoordinator(
                 identity: identity,
                 store: store,
                 locations: captureLocations,
                 routeURL: routeURL,
-                backgroundUploadClient: backgroundClient,
+                backgroundUploadClient: session.client,
                 initialRecordings: localRows
             )
             transferCoordinator = transfer
-            await backgroundEventRelay.attach(transfer)
+            background.attach(transfer)
             let library = HarcMobileLibraryCoordinator(
                 identity: identity,
                 transferStore: store,
@@ -369,7 +345,8 @@ final class HarcMobileAppModel {
                 identity: identity,
                 store: store,
                 routeURL: routeURL,
-                hasActiveAdoption: hasAdoption
+                hasActiveAdoption: hasAdoption,
+                uploads: session.client
             ) { [weak self] in
                 self?.transferCoordinator?.retryPending()
                 self?.libraryCoordinator?.refresh()
@@ -395,7 +372,7 @@ final class HarcMobileAppModel {
             // foreground retry. Reconciliation calls retryPending() after it
             // has repaired any terminal task state, preventing a stale queued
             // recording from racing ahead of a persisted security block.
-            transfer.reconcileBackgroundUploads()
+            background.reconcileIfIdle()
             library.setForeground(protectedLibraryCache.isCacheAccessAvailable)
             if protectedLibraryCache.isCacheAccessAvailable { hostHealth.startMonitoring() }
             Task { [weak self] in
@@ -462,7 +439,7 @@ final class HarcMobileAppModel {
         protectedLibraryCache.resumeForForeground(protectedDataAvailable: available)
         localTranscription?.setForeground(available)
         // Reconciliation schedules one combined inventory and retry pass.
-        transferCoordinator?.reconcileBackgroundUploads()
+        background.reconcileIfIdle()
         libraryCoordinator?.setForeground(available)
         recordingEdits?.setForeground(available)
         if available { hostHealthCoordinator?.startMonitoring() }
@@ -545,10 +522,40 @@ final class HarcMobileAppModel {
         return staleRoots.isEmpty ? inventory : try store.recordingOutboxes()
     }
 
-    private nonisolated static func applicationRoot(
-        uiTestRootID: UUID?,
-        resetUITestRoot: Bool
-    ) throws -> URL {
+    // A background URLSession wake is independent of the completely
+    // protected Library, capture recovery, and SwiftUI scene lifecycle.
+    static func restoreBackgroundTransferStore() async throws -> HarcTransferStore {
+        let arguments = ProcessInfo.processInfo.arguments
+        let rootID = try HarcMobileUITestConfiguration.rootID(arguments: arguments)
+        guard try !HarcMobileUITestConfiguration.shouldResetRoot(arguments: arguments, rootID: rootID)
+        else { throw ClientStoreError.protectedDataUnavailable }
+        return try await existingTransferStore(
+            root: applicationRootURL(uiTestRootID: rootID),
+            keys: installationKeys(uiTestRootID: rootID)
+        )
+    }
+
+    static func existingTransferStore(
+        root: URL, keys: any InstallationSigningKeyStore,
+        now: @escaping @Sendable () -> Date = Date.init
+    ) async throws -> HarcTransferStore {
+        // A successful load of the existing AfterFirstUnlockThisDeviceOnly
+        // key is required. Never provision a key or initialize a missing DB.
+        guard let key = try await keys.load() else { throw ClientStoreError.protectedDataUnavailable }
+        return try await HarcMobileStorageWorker().perform {
+            let locations = try ClientStoreLocations(rootDirectory: root)
+            guard FileManager.default.fileExists(atPath: locations.transferDatabase.path) else {
+                throw CocoaError(.fileNoSuchFile)
+            }
+            let store = try HarcTransferStore(
+                rootDirectory: root, installationDeviceID: key.publicKey.deviceID, now: now
+            )
+            _ = try store.activeAdoption() // Includes the installation-device binding.
+            return store
+        }
+    }
+
+    private nonisolated static func applicationRootURL(uiTestRootID: UUID?) throws -> URL {
         guard let base = FileManager.default.urls(
             for: .applicationSupportDirectory,
             in: .userDomainMask
@@ -569,6 +576,14 @@ final class HarcMobileAppModel {
                 isDirectory: true
             )
         }
+        return root
+    }
+
+    private nonisolated static func applicationRoot(
+        uiTestRootID: UUID?,
+        resetUITestRoot: Bool
+    ) throws -> URL {
+        let root = try applicationRootURL(uiTestRootID: uiTestRootID)
         if resetUITestRoot {
             guard uiTestRootID != nil else {
                 throw HarcMobileUITestConfigurationError
@@ -584,6 +599,13 @@ final class HarcMobileAppModel {
             attributes: [.posixPermissions: 0o700]
         )
         return root
+    }
+
+    private static func installationKeys(uiTestRootID: UUID?) -> KeychainSoftwareInstallationKeyStore {
+        KeychainSoftwareInstallationKeyStore(
+            service: identityKeyService(uiTestRootID: uiTestRootID),
+            account: "device-p256-signing-v1", domain: .dataProtection
+        )
     }
 
     private static func identityKeyService(uiTestRootID: UUID?) -> String {
@@ -787,17 +809,5 @@ final class HarcMobileAppModel {
             canonicalPCMSHA256: master.canonicalPCMSHA256,
             discontinuities: master.discontinuities
         )
-    }
-}
-
-private actor HarcMobileBackgroundTransferEventRelay {
-    private weak var coordinator: HarcMobileTransferCoordinator?
-
-    func attach(_ coordinator: HarcMobileTransferCoordinator) {
-        self.coordinator = coordinator
-    }
-
-    func didFinish() async {
-        await coordinator?.reconcileBackgroundUploads()
     }
 }
