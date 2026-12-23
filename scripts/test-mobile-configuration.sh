@@ -138,4 +138,10 @@ python3 scripts/check-xcode-test-results.py \
   --require-test HarcMobileAppTests/HarcMobileCapturePipelineTests/testCancelledReconfigurationCheckpointFailureReleasesEveryCaller \
   --require-test HarcMobileAppTests/HarcMobileCapturePipelineTests/testReconfigurationAfterWriterFailureFailsInsteadOfWaiting \
   --require-test HarcMobileAppTests/HarcMobileCapturePipelineTests/testFormatChangingRouteRebuildsConverterWithoutSplittingMaster \
+  --require-test HarcMobileAppTests/HarcMobileCapturePipelineTests/testDroppedBufferBeforeCheckpointSurvivesQuotaRecovery \
+  --require-test HarcMobileAppTests/HarcMobileCapturePipelineTests/testDroppedBufferMarksFirstPostGapSampleOnNormalStop \
+  --require-test HarcMobileAppTests/HarcMobileCapturePipelineTests/testHostTimeGapOnEmptyConversionSurvivesBufferedOutput \
+  --require-test HarcMobileAppTests/HarcMobileCapturePipelineTests/testHostTimeGapOnEmptyConversionSurvivesFinalDrain \
+  --require-test HarcMobileAppTests/HarcMobileCapturePipelineTests/testQuotaInsideConvertedBufferReportsOnlyDurablePrefix \
+  --require-test HarcMobileAppTests/HarcMobileFinalizationRecoveryTests/testRouteRebuildWriterFailureBeforeAndAfterAudioCheckpoint \
   --output "$OUTPUT/configuration-execution-gate.json"

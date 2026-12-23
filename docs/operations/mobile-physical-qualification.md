@@ -53,26 +53,23 @@ gate.
 - One physical iPhone and its exact hardware/OS identity.
 - One clean source commit used for the app, Host, and focused regression.
 - A signed HarcMobile build with the exact 40-character source commit and
-  10-character Apple team ID embedded in its sealed Info.plist (open
-  discrepancy below).
+  10-character Apple team ID embedded in its sealed Info.plist.
 - A reachable adopted Host built from the recorded source.
 
 **Signed identity is a separate gate.** The example below builds
-`HarcMobileSpikes`. Its sealed Info.plist contains both `HarcBuildSHA` and
-`HarcSigningTeamIdentifier`, which the codec runner reads. Only Spikes
-declares the team key in `project.yml`. Its report cannot identify the
-HarcMobile app used for the real transfer.
+`HarcMobileSpikes`. Both Spikes and HarcMobile declare `HarcBuildSHA` and
+`HarcSigningTeamIdentifier` in `project.yml`. The codec runner reads the
+Spikes app's sealed Info.plist. Its report cannot identify the HarcMobile
+app used for the real transfer.
 
-The recommended resolution for HarcMobile is to verify the exact tested
-app's signature and retain its sealed
-`HarcBuildSHA`, bundle ID, version and build together with the signed
+Verify the signature of the exact HarcMobile app tested. Retain its sealed
+`HarcBuildSHA`, `HarcSigningTeamIdentifier`, bundle ID, version and build
+together with the signature's team ID, provisioning profile team and signed
 `com.apple.developer.team-identifier` and `application-identifier` entitlements.
 Match these to the expected commit, team and app, as the Store preflight does
 for its artifacts. A requested `DEVELOPMENT_TEAM`, a wrapper receipt or a
 different archive cannot prove who signed the tested app. Missing or mismatched
-proof blocks qualification. HarcMobile currently cannot meet the requirement
-for both values in the plist itself. Keep that discrepancy open pending
-approval of the signed-entitlement evidence path or a separate project change.
+proof blocks qualification.
 
 Generate the project, record the clean commit, and use tool-selected local build
 concurrency (or an explicit `-jobs` override when needed). Supply
