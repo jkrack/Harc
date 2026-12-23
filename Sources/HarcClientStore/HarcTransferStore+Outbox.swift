@@ -1574,6 +1574,19 @@ extension HarcTransferStore {
         batchID: AudioBatchID,
         updatedAt: Date? = nil
     ) throws {
+        try persistTaskMappingBeforeResume(identity, batchID: batchID, updatedAt: updatedAt,
+                                           replacing: nil, validateBeforeCommit: {})
+    }
+
+    /// An interrupted route change must retain either the failed mapping or
+    /// the new endpoint and mapping together. Never replace a newer credential.
+    package func persistTaskMappingBeforeResume(
+        _ identity: SystemBackgroundTaskIdentity,
+        batchID: AudioBatchID,
+        updatedAt: Date? = nil,
+        replacing: (expected: OpaqueBackgroundCapability, bindings: Data)?,
+        validateBeforeCommit: @Sendable () throws -> Void
+    ) throws {
         try database.write { db in
             guard let batch = try backgroundBatch(id: batchID, in: db) else {
                 throw ClientStoreError.missingRow(entity: "background batch")
@@ -1608,6 +1621,15 @@ extension HarcTransferStore {
                 WHERE batch_id = ? AND state IN ('persistedBeforeResume', 'observedBySystem')
                 """, arguments: [batchID.description]) ?? 0
             guard activeCount == 0 else { throw ClientStoreError.exactObjectEquivocation }
+            if let replacing {
+                guard batch.state == .needsReschedule, batch.capability == replacing.expected,
+                      !replacing.bindings.isEmpty, batch.capability.expiresAt > now() else {
+                    throw ClientStoreError.exactObjectEquivocation
+                }
+                try db.execute(sql: """
+                    UPDATE upload_batches SET capability_bindings = ? WHERE batch_id = ?
+                    """, arguments: [replacing.bindings, batchID.description])
+            }
             try retireInactiveBackgroundMappings(
                 batchID: batchID, timestampMS: timestampMS, in: db
             )
@@ -1628,6 +1650,7 @@ extension HarcTransferStore {
                 sql: "UPDATE upload_batches SET state = 'scheduled', updated_at_ms = ? WHERE batch_id = ?",
                 arguments: [timestampMS, batchID.description]
             )
+            try validateBeforeCommit()
         }
     }
 
@@ -1962,7 +1985,8 @@ extension HarcTransferStore {
                     try db.execute(
                         sql: """
                             UPDATE background_task_mappings
-                            SET state = 'missingFromSystem', updated_at_ms = ?
+                            SET state = CASE WHEN state = 'failedRecoverable'
+                                THEN state ELSE 'missingFromSystem' END, updated_at_ms = ?
                             WHERE session_identifier = ? AND task_identifier = ?
                             """,
                         arguments: [

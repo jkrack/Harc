@@ -7,6 +7,41 @@ import Testing
 
 @Suite("Background upload task isolation")
 struct BackgroundUploadIsolationTests {
+    @Test("Interruption rolls back the moved endpoint and mapping together for retry")
+    func interruptedRouteReplacement() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let batch = try fixture.stage(seed: 1)
+        let store = fixture.store
+        let old = try SystemBackgroundTaskIdentity(taskIdentifier: 851)
+        let new = try SystemBackgroundTaskIdentity(taskIdentifier: 852)
+        let original = try #require(try store.backgroundBatch(id: batch.batchID)).capability
+        try store.persistTaskMappingBeforeResume(old, batchID: batch.batchID)
+        try store.persistBackgroundTaskFailure(old, batchID: batch.batchID, disposition: .failedRecoverable)
+        let moved = Data([0x12, 0x34])
+        for attempt in 1...2 {
+            let inventory = try store.reconcileBackgroundTasks(observedSystemTasks: [])
+            #expect(inventory.batchesToReschedule == [batch.batchID])
+            #expect(try store.taskMappings().map(\.state) == [.failedRecoverable])
+            #expect(try store.backgroundBatch(id: batch.batchID)?.capability == original)
+            do {
+                try store.persistTaskMappingBeforeResume(new, batchID: batch.batchID,
+                    replacing: (original, moved), validateBeforeCommit: {
+                        if attempt == 1 { throw CancellationError() }
+                    })
+                #expect(attempt == 2)
+            } catch is CancellationError {
+                #expect(attempt == 1)
+            }
+        }
+        #expect(try store.taskMappings().map(\.state) == [.retired, .persistedBeforeResume])
+        let saved = try #require(try store.backgroundBatch(id: batch.batchID))
+        #expect(saved.capability.capabilityBindings == moved)
+        #expect(saved.capability.credential == original.credential)
+        #expect(saved.capability.expiresAt == original.expiresAt)
+        #expect(try store.reconcileBackgroundTasks(observedSystemTasks: [new]).batchesToReschedule.isEmpty)
+    }
+
     @Test("late old-task failure cannot security-block replacement work", arguments: [false, true])
     func staleFailureAfterCapabilityRefresh(refreshCredential: Bool) throws {
         let fixture = try Fixture()

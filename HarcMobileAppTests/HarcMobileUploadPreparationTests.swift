@@ -302,8 +302,8 @@ final class HarcMobileUploadPreparationTests: XCTestCase {
         return (adoption, try await client.openSession(adoption: adoption, negotiatedCapabilities: fixture.negotiated, deviceSigner: fixture.deviceKey))
     }
 
-    private func makeFixture() async throws -> Fixture {
-        let fixture = try await Fixture.make()
+    private func makeFixture(bootstrap: BootstrapClientFixture? = nil) async throws -> Fixture {
+        let fixture = try await Fixture.make(bootstrap: bootstrap)
         let root = fixture.root
         addTeardownBlock {
             try FileManager.default.removeItem(at: root)
@@ -319,9 +319,9 @@ final class HarcMobileUploadPreparationTests: XCTestCase {
         let origin: OriginRecordingID
         let masterURL: URL
         let bytes = Data([1, 2, 3, 4, 5, 6, 7, 8])
-        static func make() async throws -> Self {
+        static func make(bootstrap: BootstrapClientFixture?) async throws -> Self {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            let bootstrap = try BootstrapClientFixture()
+            let bootstrap = try bootstrap ?? BootstrapClientFixture()
             let (adoption, session) = try await HarcMobileUploadPreparationTests.open(bootstrap)
             let store = try HarcTransferStore(rootDirectory: root, installationDeviceID: bootstrap.deviceKey.publicKey.deviceID,
                                              storageAttributes: UploadStorageAttributes(),
@@ -415,8 +415,8 @@ private actor DroppedBeginRPC: HarcRecordingTransferRPCTransport {
 // System termination (T2) delivers a UIKit wake. A swipe-quit (T3) has no
 // such callback and depends on manual launch. No live session or Host here.
 extension HarcMobileUploadPreparationTests {
-    private func stagedWake() async throws -> LockedWake {
-        let fixture = try await makeFixture()
+    private func stagedWake(bootstrap: BootstrapClientFixture? = nil, elapsed: TimeInterval = 120) async throws -> LockedWake {
+        let fixture = try await makeFixture(bootstrap: bootstrap)
         let plan = try fixture.plan()
         let now = Date(timeIntervalSince1970: Double(fixture.bootstrap.now) / 1000)
         let store = fixture.store
@@ -448,7 +448,7 @@ extension HarcMobileUploadPreparationTests {
         let path = "/v1/uploads/\(plan.uploadID)/batches/\(descriptor.batchID)"
         let credential = Data(repeating: 0xa5, count: 48)
         let binding = try HarcBackgroundUploadEndpointBindingV1(
-            absoluteUploadURL: XCTUnwrap(URL(string: "https://fixture.invalid" + path)),
+            absoluteUploadURL: XCTUnwrap(URL(string: "https://original.local:49000" + path)),
             httpMethod: "PUT", httpPath: path, uploadID: plan.uploadID, generation: .initial,
             batchID: descriptor.batchID, exactBodyByteLength: descriptor.exactBodyByteLength,
             exactBodySHA256: descriptor.exactBodySHA256, byteCeiling: descriptor.exactBodyByteLength,
@@ -473,7 +473,7 @@ extension HarcMobileUploadPreparationTests {
         // store, app session and pairing client do not survive the relaunch.
         return try LockedWake(root: fixture.root, master: fixture.masterURL, masterBytes: fixture.bytes,
             key: fixture.bootstrap.deviceKey, job: job, body: Data(contentsOf: batch.bodyFileURL),
-            signedACK: ack.exactAcknowledgementObject.exactBytes, now: now.addingTimeInterval(120))
+            signedACK: ack.exactAcknowledgementObject.exactBytes, now: now.addingTimeInterval(elapsed))
     }
 
     private struct LockedWake {
@@ -715,6 +715,195 @@ extension HarcMobileUploadPreparationTests {
             XCTFail("A pending response must not be replaced")
             throw Fault.unexpectedCall
         }
+    }
+
+    private final class FakeUpload: HarcBackgroundUploadSystemTaskV1, @unchecked Sendable {
+        let taskIdentifier = 8
+        let originalRequest: URLRequest?
+        let body: URL
+        var taskDescription: String?
+        var state = HarcBackgroundSystemTaskStateV1.suspended
+        var resumes = 0
+
+        init(request: URLRequest, body: URL) {
+            originalRequest = request
+            self.body = body
+        }
+        func resume() { resumes += 1; state = .running }
+        func cancel() { state = .canceling }
+    }
+
+    // Accessed serially by the upload actor and inspected only after the wake drains.
+    private final class FakeSession: HarcBackgroundUploadSessionV1, @unchecked Sendable {
+        var tasks = [FakeUpload]()
+        func allTasks() async throws -> [any HarcBackgroundUploadSystemTaskV1] { tasks }
+        func makeUploadTask(request: URLRequest, bodyFileURL: URL) throws -> any HarcBackgroundUploadSystemTaskV1 {
+            let task = FakeUpload(request: request, body: bodyFileURL)
+            tasks.append(task)
+            return task
+        }
+    }
+
+    func testLockedMovedHostRecovery() async throws {
+        let enrolled = try BootstrapClientFixture()
+        let other = try BootstrapClientFixture()
+        let wake = try await stagedWake(bootstrap: enrolled, elapsed: 10)
+        let keys = InMemorySoftwareInstallationKeyStore(initialKey: wake.key)
+        let system = FakeSession()
+        let id = SystemBackgroundTaskIdentity.stableSessionIdentifier
+        let original = try wake.event()
+        let failure = HarcBackgroundUploadCompletionEventV1(
+            taskIdentifier: original.taskIdentifier, taskDescription: original.taskDescription,
+            originalRequest: original.originalRequest, response: .init(nil), responseBody: Data(),
+            responseOverflowed: false,
+            transportFailure: .transportFailed(domain: NSURLErrorDomain, code: NSURLErrorCannotFindHost))
+        let route = try XCTUnwrap(HarcBackgroundUploadRouteV1(
+            target: "renamed.local.", controlPort: 49001, uploadPort: 49002))
+
+        // Each pass starts from disk with no attached coordinator. Only the
+        // first receives the old failure. Failed discovery must survive reopen.
+        enum Candidate { case absent, wrong, substituted, enrolled }
+        for candidate in [Candidate.absent, .wrong, .substituted, .enrolled] {
+            let host = candidate == .wrong ? other : enrolled
+            let rpc = BootstrapClientFakeRPC(fixture: host,
+                hostInfoTransportOverride: candidate == .substituted ? Data([0]) : nil)
+            let probe = try host.client(rpc: rpc)
+            let recovery = HarcBackgroundRouteRecoveryV1 { trust, found in
+                guard candidate != .absent,
+                      let info = try? await probe.getHostInfo(expectation: .init(hostTrust: trust))
+                else { return }
+                found(.init(route: route, info: info))
+            }
+            let bridge = HarcMobileBackgroundSessionBridge(restore: {
+                try await HarcMobileAppModel.existingTransferStore(root: wake.root, keys: keys, now: { wake.now })
+            }, makeClient: { store, finished in
+                let client = HarcBackgroundURLSessionUploadClientV1.make(
+                    store: store, configuration: .ephemeral, now: { wake.now },
+                    systemSession: system, recovery: recovery,
+                    completionReporter: { _ in await finished() }, failureReporter: { _ in await finished() })
+                if candidate == .absent { client.delegate.receiveCompletion(failure) }
+                client.delegate.urlSessionDidFinishEvents(forBackgroundURLSession: .shared)
+                return client
+            })
+            let done = expectation(description: "Completion sees the durable retry decision")
+            bridge.install(identifier: id) {
+                defer { done.fulfill() }
+                do {
+                    let store = try HarcTransferStore(rootDirectory: wake.root,
+                        installationDeviceID: wake.key.publicKey.deviceID, now: { wake.now })
+                    let batch = try XCTUnwrap(store.backgroundBatch(id: wake.job.descriptor.batchID))
+                    XCTAssertEqual(batch.descriptor, wake.job.descriptor)
+                    XCTAssertEqual(batch.capability.credential, wake.job.capability.credential)
+                    XCTAssertEqual(batch.capability.expiresAt, wake.job.capability.expiresAt)
+                    XCTAssertNil(batch.durableACK)
+                    let origin = batch.descriptor.originRecordingID
+                    XCTAssertNil(try store.verifiedRecordingReceipt(for: origin))
+                    XCTAssertEqual(try store.cleanupIntent(for: origin)?.isEligible, false)
+                    XCTAssertEqual(try Data(contentsOf: wake.master), wake.masterBytes)
+                    XCTAssertEqual(try Data(contentsOf: wake.job.bodyFileURL), wake.body)
+                    XCTAssertFalse(FileManager.default.fileExists(atPath: wake.root.appendingPathComponent("LibraryCache").path))
+                    if candidate == .enrolled {
+                        XCTAssertEqual(try store.taskMappings().map(\.state), [.retired, .persistedBeforeResume])
+                        let moved = try HarcBackgroundUploadEndpointBindingV1(exactBytes: batch.capability.capabilityBindings)
+                        XCTAssertEqual(moved.absoluteUploadURL.absoluteString,
+                            "https://renamed.local:49002" + wake.job.endpointBinding.httpPath)
+                    } else {
+                        XCTAssertEqual(try store.taskMappings().map(\.state), [.failedRecoverable])
+                        XCTAssertEqual(batch.capability, wake.job.capability)
+                        XCTAssertTrue(system.tasks.isEmpty)
+                    }
+                } catch { XCTFail("Could not reopen recovered batch") }
+            }
+            let drained = await XCTWaiter.fulfillment(of: [done], timeout: 5)
+            XCTAssertEqual(drained, .completed)
+            let probes = await rpc.hostInfoCallCount()
+            XCTAssertEqual(probes, candidate == .absent ? 0 : 1)
+            guard candidate == .enrolled else { continue }
+            let restored = try await bridge.prepareForApp { throw Fault.unexpectedCall }
+            let replay = try await restored.client.reconcileAfterRelaunch()
+            XCTAssertEqual(replay.storeReconciliation.matchedTasks.map(\.taskIdentifier), [8])
+            XCTAssertEqual(system.tasks.count, 1)
+            let task = try XCTUnwrap(system.tasks.first)
+            XCTAssertEqual(task.resumes, 1)
+            XCTAssertEqual(task.body, wake.job.bodyFileURL)
+            let request = try XCTUnwrap(task.originalRequest)
+            XCTAssertEqual(request.httpMethod, "PUT")
+            XCTAssertEqual(request.allHTTPHeaderFields, original.originalRequest?.allHTTPHeaderFields)
+            XCTAssertEqual(request.url?.absoluteString, "https://renamed.local:49002" + wake.job.endpointBinding.httpPath)
+            let response = try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(request.url), statusCode: 200,
+                httpVersion: "HTTP/1.1", headerFields: [
+                    "Content-Type": HarcBackgroundUploadHTTPRequestV1.acknowledgementContentType,
+                    "Content-Length": String(wake.signedACK.count), "Cache-Control": "no-store"]))
+            let accepted = expectation(description: "Replacement ACK durable at completion")
+            bridge.install(identifier: id) {
+                defer { accepted.fulfill() }
+                do {
+                    let store = try HarcTransferStore(rootDirectory: wake.root,
+                        installationDeviceID: wake.key.publicKey.deviceID, now: { wake.now })
+                    XCTAssertEqual(try store.backgroundBatch(id: wake.job.descriptor.batchID)?.durableACK?.exactBytes,
+                                   wake.signedACK)
+                    XCTAssertEqual(try store.chunks(uploadID: wake.job.descriptor.uploadID).first?.durableACK?.exactBytes,
+                                   wake.signedACK)
+                    XCTAssertEqual(try store.cleanupIntent(for: wake.job.descriptor.originRecordingID)?.isEligible, false)
+                    XCTAssertEqual(try Data(contentsOf: wake.master), wake.masterBytes)
+                } catch { XCTFail("Missing durable ACK") }
+            }
+            restored.client.delegate.receiveCompletion(failure)
+            restored.client.delegate.receiveCompletion(.init(
+                taskIdentifier: task.taskIdentifier, taskDescription: task.taskDescription,
+                originalRequest: request, response: HarcBackgroundUploadHTTPResponseV1(response),
+                responseBody: wake.signedACK, responseOverflowed: false, transportFailure: nil))
+            restored.client.delegate.urlSessionDidFinishEvents(forBackgroundURLSession: .shared)
+            let ack = await XCTWaiter.fulfillment(of: [accepted], timeout: 5)
+            XCTAssertEqual(ack, .completed)
+            XCTAssertEqual(system.tasks.count, 1)
+        }
+    }
+
+    func testAttachedWakeWaitsForReconciliation() async throws {
+        let wake = try await stagedWake()
+        let entered = expectation(description: "Inventory paused before the missing-task write")
+        let inventory = StalledInventory(entered: entered)
+        defer { inventory.release.continuation.finish() }
+        let keys = InMemorySoftwareInstallationKeyStore(initialKey: wake.key)
+        let bridge = HarcMobileBackgroundSessionBridge(restore: { throw Fault.unexpectedCall },
+            makeClient: { store, _ in
+                HarcBackgroundURLSessionUploadClientV1.make(
+                    store: store, configuration: .ephemeral, now: { wake.now }, systemSession: inventory)
+            })
+        let session = try await bridge.prepareForApp {
+            try await HarcMobileAppModel.existingTransferStore(root: wake.root, keys: keys, now: { wake.now })
+        }
+        let resolved = try await InstallationIdentityManager(keyStore: keys).resolve(
+            evidence: InstallationIdentityEvidence(hasIdentityBoundCaptures: true))
+        guard case .available(let identity, _) = resolved else { throw Fault.unexpectedCall }
+        let coordinator = HarcMobileTransferCoordinator(
+            identity: identity, store: session.store,
+            locations: try HarcMobileCaptureLocations(applicationSupportRoot: wake.root),
+            routeURL: wake.root.appendingPathComponent("host-route.json"),
+            backgroundUploadClient: session.client, initialRecordings: [])
+        coordinator.setCaptureActive(true)
+        bridge.attach(coordinator)
+        defer { withExtendedLifetime(coordinator) {} }
+        let done = expectation(description: "Both callers see the committed transaction")
+        done.expectedFulfillmentCount = 2
+        var calls = 0
+        for _ in 0..<2 {
+            bridge.install(identifier: SystemBackgroundTaskIdentity.stableSessionIdentifier) {
+                do { try wake.checkDisk(expected: .needsReschedule) }
+                catch { XCTFail("Missing inventory result at completion") }
+                calls += 1
+                done.fulfill()
+            }
+        }
+        session.client.delegate.urlSessionDidFinishEvents(forBackgroundURLSession: .shared)
+        let paused = await XCTWaiter.fulfillment(of: [entered], timeout: 5)
+        XCTAssertEqual(paused, .completed)
+        XCTAssertEqual(calls, 0)
+        inventory.release.continuation.finish()
+        let drained = await XCTWaiter.fulfillment(of: [done], timeout: 5)
+        XCTAssertEqual(drained, .completed)
+        XCTAssertEqual(calls, 2)
     }
 
     func testNewWakeInvalidatesLockedAndUnlockInventories() async throws {

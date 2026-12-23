@@ -398,7 +398,8 @@ final class HarcMobileTransferCoordinator {
         }
     }
 
-    func reconcileBackgroundUploads() {
+    @discardableResult
+    func reconcileBackgroundUploads() -> Task<Void, Never> {
         backgroundReconciliation.request(
             reconcile: { [backgroundUploadClient] in
                 let result = try await backgroundUploadClient

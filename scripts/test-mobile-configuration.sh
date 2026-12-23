@@ -118,6 +118,8 @@ python3 scripts/check-xcode-test-results.py \
   --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testSwipeQuitWaitsForManualLaunchAndKeepsOneRetry \
   --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testNewWakeInvalidatesLockedAndUnlockInventories \
   --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testQueuedMainDeliveryCannotConsumeTheNextWake \
+  --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testLockedMovedHostRecovery \
+  --require-test HarcMobileAppTests/HarcMobileUploadPreparationTests/testAttachedWakeWaitsForReconciliation \
   --require-test HarcMobileAppTests/HarcMobileProtectedLibraryCacheTests/lockUnlockNotifications \
   --require-test HarcMobileAppTests/HarcMobileProtectedLibraryCacheTests/backgroundUnlockStaysClosed \
   --require-test HarcMobileAppTests/HarcMobileProtectedLibraryCacheTests/lockBeforeCacheCreation \

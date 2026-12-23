@@ -11,6 +11,91 @@ import Testing
 
 @Suite("HARCAB1 background URLSession upload client")
 struct HarcBackgroundURLSessionUploadClientV1Tests {
+    @Test("Later Bonjour snapshots can win while an earlier candidate is stalled")
+    func recoveryAcrossSnapshots() async throws {
+        let fixture = try BootstrapClientFixture()
+        let rpc = BootstrapClientFakeRPC(fixture: fixture)
+        let info = try await fixture.client(rpc: rpc).getHostInfo(expectation: .init(hostTrust: fixture.hostTrust))
+        let route = try #require(HarcBackgroundUploadRouteV1(target: "host.local", controlPort: 81, uploadPort: 443))
+        func service(_ name: String, domain: String = "local.", port: UInt16? = 443) throws
+            -> HarcUntrustedBonjourCandidateV1 {
+            .init(endpoint: .service(name: name, type: HarcBonjourServiceHintsV1.serviceType,
+                                     domain: domain, interface: nil), serviceName: name, domain: domain,
+                  hints: try HarcBonjourServiceHintsV1(displayName: name, protocolMajor: 1,
+                      protocolMinor: 0, capabilityBits: 0, uploadPortHint: port))
+        }
+        let stalled = try service("Stalled")
+        let events = AsyncStream<HarcBonjourDiscoveryEventV1>.makeStream()
+        events.continuation.yield(.snapshot(.init(candidates: [
+            stalled, try service("Remote", domain: "example.org."), try service("Missing", port: nil)
+        ], rejectedResultCount: 0)))
+        events.continuation.yield(.snapshot(.init(candidates: [stalled, try service("Adopted")], rejectedResultCount: 0)))
+        events.continuation.finish()
+        let recovery = HarcBackgroundRouteRecoveryV1(find: { _, found in
+            await HarcBackgroundRouteRecoveryV1.browse(events.stream, found: found) { candidate in
+                switch candidate.serviceName {
+                case "Stalled":
+                    try? await Task.sleep(for: .seconds(10))
+                    return nil
+                case "Adopted": return .init(route: route, info: info)
+                default:
+                    Issue.record("Invalid candidate reached verification")
+                    return nil
+                }
+            }
+        }, timeout: .seconds(2))
+        #expect(await recovery.recover(for: fixture.hostTrust)?.route == route)
+    }
+
+    @Test("Recovery uses only canonical local DNS targets and separate nonzero listeners")
+    func recoveryEndpoints() {
+        typealias Route = HarcBackgroundUploadRouteV1
+        for target in ["192.0.2.1", "::1", "local", ".local", "bad..local", "bad-.local",
+                       "a/b.local", "a@b.local", "example.com", "a%20.local", "a.local#b.local",
+                       String(repeating: "x", count: 64) + ".local"] {
+            #expect(Route(target: target, controlPort: 80, uploadPort: 443) == nil)
+        }
+        #expect(Route(target: "Mac-2.local.", controlPort: 81, uploadPort: 443)?.target == "mac-2.local")
+        #expect(Route(target: "mac.local", controlPort: 81, uploadPort: 0) == nil)
+        #expect(Route(target: "mac.local", controlPort: 0, uploadPort: 443) == nil)
+        #expect(Route(target: "mac.local", controlPort: 443, uploadPort: 443) == nil)
+    }
+
+    @Test("Discovery deadline releases a wake even when verification ignores cancellation")
+    func recoveryDeadline() async throws {
+        let fixture = try BootstrapClientFixture()
+        let hold = AsyncStream<Void>.makeStream()
+        let waiter = Task { for await _ in hold.stream {} }
+        defer { hold.continuation.finish() }
+        let recovery = HarcBackgroundRouteRecoveryV1(find: { _, _ in
+            await waiter.value
+        }, timeout: .milliseconds(20))
+        let clock = ContinuousClock()
+        let start = clock.now
+        #expect(await recovery.recover(for: fixture.hostTrust) == nil)
+        #expect(start.duration(to: clock.now) < .seconds(3))
+    }
+
+    @Test("A terminal reachability failure never replays the stale URL without authenticated discovery")
+    func failedRouteRemainsQueuedWithoutDiscovery() async throws {
+        let fixture = try BackgroundUploadFixture(seed: 54)
+        let context = try fixture.completionContext(taskIdentifier: 54)
+        let failure = HarcBackgroundURLSessionUploadError.transportFailed(
+            domain: NSURLErrorDomain, code: NSURLErrorCannotFindHost
+        )
+        let event = try fixture.completionEvent(context: context, acknowledgementBytes: Data(),
+                                                transportFailure: failure)
+        await #expect(throws: failure) { try await context.coordinator.handleCompletion(event) }
+        let session = BackgroundUploadSessionFake(nextTaskIdentifier: 55, events: .init())
+        let relaunched = HarcBackgroundUploadCoordinatorV1(
+            persistence: context.persistence, session: session, verifyBody: { _ in }, now: { fixture.now }
+        )
+        let result = try await relaunched.reconcileAfterRelaunch()
+        #expect(result.newlyScheduledTasks.isEmpty)
+        #expect(session.createdTasks.first?.originalRequest?.url == nil)
+        #expect(context.persistence.mappings.map(\.state) == [.failedRecoverable])
+    }
+
     @Test("recreated sessions skip historical task numbers without replacing mappings")
     func skipsReusedTaskNumbers() async throws {
         let fixture = try BackgroundUploadFixture(seed: 1)
@@ -948,8 +1033,11 @@ private final class BackgroundUploadPersistenceFake:
 
     func persistTaskMappingBeforeResume(
         _ identity: SystemBackgroundTaskIdentity,
-        batchID: AudioBatchID
+        batchID: AudioBatchID,
+        replacing: (expected: OpaqueBackgroundCapability, bindings: Data)? = nil,
+        validateBeforeCommit: @Sendable () throws -> Void = {}
     ) throws {
+        try validateBeforeCommit()
         events.append("persistMapping")
         if let mappingFailure { throw mappingFailure }
         retireInactiveMappings(batchID: batchID)
