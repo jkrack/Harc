@@ -119,6 +119,40 @@ struct BackgroundACKAtomicityTests {
         #expect(try final.taskMappings() == completedMappings)
     }
 
+    @Test("A missing task loses ACK authority on replacement, grant advance or forget",
+          arguments: ["wrongTask", "replaced", "revoked", "advanced", "forgotten"])
+    func missingACKMustStillBeCurrent(_ transition: String) throws {
+        let fixture = try Fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let store = try fixture.openStore()
+        try fixture.prepare(in: store)
+        _ = try store.reconcileBackgroundTasks(observedSystemTasks: [])
+        let original = try SystemBackgroundTaskIdentity(taskIdentifier: 50)
+        let other = try SystemBackgroundTaskIdentity(taskIdentifier: 51)
+        let adoption = try #require(try store.activeAdoption())
+        switch transition {
+        case "replaced":
+            try store.persistTaskMappingBeforeResume(other, batchID: fixture.batch.batchID)
+        case "revoked", "advanced":
+            _ = try store.persistNextVerifiedGrant(ClientStoreFixtures.grantEvidence(
+                tuple: fixture.tuple, keyByte: 1, grantID: adoption.grant.grantID,
+                registryEpoch: 2, status: transition == "revoked" ? .revoked : .active,
+                exactSignedBytes: Data([7, 8])))
+        case "forgotten":
+            _ = try store.forgetActiveHost()
+        default: break
+        }
+        let before = try store.taskMappings()
+        #expect(throws: ClientStoreError.self) {
+            try store.persistVerifiedBatchACK(fixture.acknowledgement, from: transition == "wrongTask" ? other : original)
+        }
+        let reopened = try fixture.openStore()
+        #expect(try reopened.backgroundBatch(id: fixture.batch.batchID)?.durableACK == nil)
+        #expect(try reopened.taskMappings() == before)
+        #expect(try reopened.cleanupIntent(for: fixture.origin)?.isEligible == false)
+        try fixture.expectFilesUnchanged()
+    }
+
     private struct Fixture {
         let root = temporaryClientStoreDirectory()
         let origin = ClientStoreFixtures.origin()

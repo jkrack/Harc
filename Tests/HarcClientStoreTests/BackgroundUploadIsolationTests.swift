@@ -176,6 +176,83 @@ struct BackgroundUploadIsolationTests {
         #expect(try Data(contentsOf: fixture.masterURL(batch.originRecordingID)) == fixture.masterBytes)
     }
 
+    @Test("A denied recording needs current upload authority for its own Host",
+          arguments: ["foreign", "revoked", "noScope", "advanced"])
+    func deniedRecordingRetryIsScoped(_ transition: String) throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let store = fixture.store
+        let adoption = try #require(try store.activeAdoption())
+        let denied = try fixture.stage(seed: 1)
+        let other = try fixture.stage(seed: 2)
+        let hard = try fixture.stage(seed: 3)
+        for (index, batch) in [denied, other, hard].enumerated() {
+            let id = try SystemBackgroundTaskIdentity(taskIdentifier: 900 + index)
+            try store.persistTaskMappingBeforeResume(id, batchID: batch.batchID)
+            try store.persistBackgroundTaskFailure(id, batchID: batch.batchID,
+                disposition: index == 2 ? .securityBlocked : .authorizationDenied)
+        }
+        if transition == "foreign" {
+            try fixture.adopt(library: 2, key: 2)
+        } else {
+            _ = try store.persistNextVerifiedGrant(ClientStoreFixtures.grantEvidence(
+                tuple: adoption.tuple, keyByte: 1, grantID: adoption.grant.grantID,
+                scopes: transition == "noScope" ? [.recordingReadOwn] : [.recordingUploadOwn],
+                registryEpoch: 2, status: transition == "revoked" ? .revoked : .active,
+                exactSignedBytes: Data([7, 8])))
+        }
+        if transition == "advanced" {
+            #expect(try store.canRetryDeniedBackgroundUpload(for: denied.originRecordingID))
+            #expect(try store.resumeSecurityBlockedBackgroundUpload(for: denied.originRecordingID, requiringFreshGrant: true))
+            #expect(try !store.resumeSecurityBlockedBackgroundUpload(for: hard.originRecordingID, requiringFreshGrant: true))
+            #expect(try store.recordingOutbox(for: denied.originRecordingID)?.stateMachine.state == .queued)
+        } else {
+            #expect(throws: ClientStoreError.self) {
+                try store.resumeSecurityBlockedBackgroundUpload(for: denied.originRecordingID, requiringFreshGrant: true)
+            }
+            #expect(try store.recordingOutbox(for: denied.originRecordingID)?.stateMachine.state == .securityBlocked)
+        }
+        #expect(try store.recordingOutbox(for: other.originRecordingID)?.stateMachine.state == .securityBlocked)
+        #expect(try store.recordingOutbox(for: hard.originRecordingID)?.stateMachine.state == .securityBlocked)
+        #expect(try store.reconcileBackgroundTasks(observedSystemTasks: []).batchesToReschedule.isEmpty)
+    }
+
+    @Test("Migration preserves unique authority, quarantines ambiguous history and keeps all bytes",
+          arguments: [false, true])
+    func migrateQueuedTask(repaired: Bool) throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        if repaired {
+            _ = try fixture.store.forgetActiveHost()
+            try fixture.adopt(library: 1, key: 1)
+        }
+        let batch = try fixture.stage(seed: 1)
+        let identity = try SystemBackgroundTaskIdentity(taskIdentifier: 960)
+        try fixture.store.persistTaskMappingBeforeResume(identity, batchID: batch.batchID)
+        let original = try #require(try fixture.store.backgroundBatch(id: batch.batchID))
+        // Recreate v4 in this disposable database, including an OS-owned task.
+        try fixture.store.database.queue.write { db in
+            try db.execute(sql: """
+                ALTER TABLE upload_batches DROP COLUMN adoption_id;
+                ALTER TABLE upload_batches DROP COLUMN grant_epoch;
+                ALTER TABLE upload_batches DROP COLUMN rejected_grant_epoch;
+                DELETE FROM grdb_migrations WHERE identifier = 'v5_background_upload_authority';
+                """)
+        }
+        let reopened = try HarcTransferStore(rootDirectory: fixture.root, installationDeviceID: ClientStoreFixtures.device(),
+            storageAttributes: RecordingStorageAttributes())
+        let migrated = try #require(try reopened.backgroundBatch(id: batch.batchID))
+        #expect(migrated.capability == original.capability)
+        #expect(migrated.descriptor == original.descriptor)
+        if repaired {
+            #expect(try reopened.taskMappings().map(\.state) == [.retired])
+            #expect(migrated.state == .expired)
+            #expect(throws: ClientStoreError.self) { try reopened.authorizedBackgroundTask(identity) }
+        } else {
+            #expect(try reopened.authorizedBackgroundTask(identity).0 == original)
+        }
+    }
+
     private struct Fixture {
         let root: URL
         let store: HarcTransferStore

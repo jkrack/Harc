@@ -679,6 +679,7 @@ struct HarcBackgroundURLSessionUploadClientV1Tests {
         await yieldSeveralTimes()
         #expect(await probe.count == 0)
 
+        gate.transactionEnded()
         gate.workEnded()
         await waitForDelivery(probe)
         #expect(await probe.count == 1)
@@ -1065,7 +1066,14 @@ private final class BackgroundUploadPersistenceFake:
         persistedTransportSets.append(evidence)
     }
 
-    func persistJob(_ job: HarcBackgroundUploadJobV1) throws {
+    func authorizedJob(_ identity: SystemBackgroundTaskIdentity,
+                       peer: HarcAcceptedServerTrust?) throws -> HarcBackgroundUploadJobV1 {
+        guard let mapping = mappings.first(where: { $0.identity == identity && $0.state.isActive }),
+              let job = jobs[mapping.batchID] else { throw HarcBackgroundURLSessionUploadError.missingTaskMapping }
+        return job
+    }
+
+    func persistJob(_ job: HarcBackgroundUploadJobV1, issuingAdoption: ActiveAdoptionSnapshot? = nil) throws {
         events.append("persistJob")
         if let old = jobs[job.descriptor.batchID], old.capability != job.capability {
             retireInactiveMappings(batchID: job.descriptor.batchID)
@@ -1088,6 +1096,15 @@ private final class BackgroundUploadPersistenceFake:
         try validateBeforeCommit()
         events.append("persistMapping")
         if let mappingFailure { throw mappingFailure }
+        if let replacing {
+            let old = try #require(jobs[batchID])
+            #expect(old.capability == replacing.expected)
+            jobs[batchID] = try HarcBackgroundUploadJobV1(
+                descriptor: old.descriptor, bodyFileURL: old.bodyFileURL,
+                capability: OpaqueBackgroundCapability(credential: old.capability.credential,
+                    capabilityBindings: replacing.bindings, expiresAt: old.capability.expiresAt),
+                endpointBinding: HarcBackgroundUploadEndpointBindingV1(exactBytes: replacing.bindings))
+        }
         retireInactiveMappings(batchID: batchID)
         mappings.append(
             StoredBackgroundTaskMapping(
@@ -1159,7 +1176,7 @@ private final class BackgroundUploadPersistenceFake:
     }
 
     func persistAcknowledgement(
-        _ evidence: ValidatedBatchAcknowledgementEvidence
+        _ evidence: ValidatedBatchAcknowledgementEvidence, from task: SystemBackgroundTaskIdentity
     ) throws {
         persistedAcknowledgements.append(evidence)
         mappings = mappings.map { mapping in

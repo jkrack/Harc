@@ -307,6 +307,16 @@ the Host retry path before staging or ready publication.
 
 ## Reliability Rules
 
+- Mobile background PUTs bind to the issuing adoption and grant. Drain tasks
+  and flush connections before pairing changes. Recheck the request, mapping
+  and current upload authority at resume and both TLS challenges. A missing
+  task may still supply its exact signed ACK until superseded. A 401 requires
+  newer authorized same-Host evidence and explicit recording-level retry.
+  Never infer a recording receipt from a staging ACK. Validate with
+  `BackgroundUploadIsolationTests`, `BackgroundACKAtomicityTests`,
+  `HarcBackgroundURLSessionUploadClientV1Tests` and the required
+  `HarcMobileUploadPreparationTests` in the mobile configuration gate.
+
 - Automatic local UI hang diagnostics must stay off the main actor and recording
   pipeline. Sample only Harc's own PID, without elevation or weakened signing;
   bound capture frequency, subprocess lifetime and local retention. Never add

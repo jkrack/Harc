@@ -486,6 +486,9 @@ public final class HarcTransferStore: @unchecked Sendable {
             }
 
             let adoptedAtMS = try ClientStoreCoding.milliseconds(adoption.adoptedAt)
+            if let prior = try activeAdoption(in: db) {
+                try expireBackgroundCapabilities(for: prior.tuple, at: adoptedAtMS, in: db)
+            }
             try db.execute(
                 sql: """
                     UPDATE adoption_history
@@ -580,8 +583,9 @@ public final class HarcTransferStore: @unchecked Sendable {
     @discardableResult
     public func forgetActiveHost() throws -> Bool {
         try database.write { db in
-            guard try activeAdoption(in: db) != nil else { return false }
+            guard let prior = try activeAdoption(in: db) else { return false }
             let endedAtMS = try ClientStoreCoding.milliseconds(now())
+            try expireBackgroundCapabilities(for: prior.tuple, at: endedAtMS, in: db)
             try db.execute(
                 sql: """
                     UPDATE adoption_history
@@ -1159,6 +1163,24 @@ public final class HarcTransferStore: @unchecked Sendable {
         return next.partialValue
     }
 
+    private func expireBackgroundCapabilities(
+        for tuple: AdoptedTrustTuple, at storedAtMS: Int64, in db: Database
+    ) throws {
+        try db.execute(sql: """
+            UPDATE upload_batches SET state = 'expired', updated_at_ms = ?
+            WHERE state NOT IN ('completed', 'securityBlocked') AND durable_ack_sha256 IS NULL
+              AND upload_id IN (SELECT upload_id FROM upload_attempts
+                                WHERE library_id = ? AND host_authority_id = ?)
+            """, arguments: [storedAtMS, tuple.libraryID.description, tuple.hostAuthorityID.rawBytes])
+        try db.execute(sql: """
+            UPDATE background_task_mappings SET state = 'retired', updated_at_ms = ?
+            WHERE state NOT IN ('completed', 'securityBlocked', 'retired')
+              AND batch_id IN (SELECT b.batch_id FROM upload_batches b
+                               JOIN upload_attempts u ON u.upload_id = b.upload_id
+                               WHERE b.state = 'expired' AND u.library_id = ? AND u.host_authority_id = ?)
+            """, arguments: [storedAtMS, tuple.libraryID.description, tuple.hostAuthorityID.rawBytes])
+    }
+
     private func persistGrant(
         _ grant: VerifiedDeviceGrantSlot,
         tuple: AdoptedTrustTuple,
@@ -1174,19 +1196,7 @@ public final class HarcTransferStore: @unchecked Sendable {
             // Host invalidates every capability of the previous grant in the
             // registry transaction. Mirror that boundary, even if scopes and
             // the authority are unchanged. Keep bytes for foreground renewal.
-            try db.execute(sql: """
-                UPDATE upload_batches SET state = 'expired', updated_at_ms = ?
-                WHERE state NOT IN ('completed', 'securityBlocked') AND durable_ack_sha256 IS NULL
-                  AND upload_id IN (SELECT upload_id FROM upload_attempts
-                                    WHERE library_id = ? AND host_authority_id = ?)
-                """, arguments: [storedAtMS, tuple.libraryID.description, tuple.hostAuthorityID.rawBytes])
-            try db.execute(sql: """
-                UPDATE background_task_mappings SET state = 'retired', updated_at_ms = ?
-                WHERE state NOT IN ('completed', 'securityBlocked', 'retired')
-                  AND batch_id IN (SELECT b.batch_id FROM upload_batches b
-                                   JOIN upload_attempts u ON u.upload_id = b.upload_id
-                                   WHERE b.state = 'expired' AND u.library_id = ? AND u.host_authority_id = ?)
-                """, arguments: [storedAtMS, tuple.libraryID.description, tuple.hostAuthorityID.rawBytes])
+            try expireBackgroundCapabilities(for: tuple, at: storedAtMS, in: db)
         }
         try db.execute(
             sql: """
@@ -1319,7 +1329,7 @@ public final class HarcTransferStore: @unchecked Sendable {
         }
     }
 
-    private func activeAdoption(in db: Database) throws -> ActiveAdoptionSnapshot? {
+    func activeAdoption(in db: Database) throws -> ActiveAdoptionSnapshot? {
         guard let row = try Row.fetchOne(
             db,
             sql: """

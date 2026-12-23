@@ -30,6 +30,7 @@ struct HarcMobileLocalRecording: Identifiable, Equatable {
     let startedAt: Date
     let duration: TimeInterval
     let masterFileURL: URL
+    var canRetryDeniedUpload = false
     let transferState: TransferState
     let discontinuities: [CaptureDiscontinuity]
     let finalizationReason: CaptureFinalizationReason
@@ -57,10 +58,10 @@ struct HarcMobileLocalRecording: Identifiable, Equatable {
     /// Reads device-owned masters independently of Host adoption, route, or cache.
     /// Transfer state is a badge, never a prerequisite for local playback.
     static func load(from store: HarcTransferStore) throws -> [Self] {
-        try project(store.recordingOutboxes())
+        try project(store.recordingOutboxes(), store: store)
     }
 
-    static func project(_ outboxes: [StoredRecordingOutbox]) -> [Self] {
+    static func project(_ outboxes: [StoredRecordingOutbox], store: HarcTransferStore? = nil) -> [Self] {
         outboxes.compactMap { outbox in
                 guard outbox.finalizedCapture.masterFileState == .present,
                       FileManager.default.fileExists(
@@ -82,7 +83,7 @@ struct HarcMobileLocalRecording: Identifiable, Equatable {
                     default:
                         .transferring
                     }
-                return HarcMobileLocalRecording(
+                var local = HarcMobileLocalRecording(
                     id: capture.originRecordingID.recordingUUID,
                     originID: capture.originRecordingID,
                     startedAt: capture.captureStartedAt,
@@ -95,6 +96,10 @@ struct HarcMobileLocalRecording: Identifiable, Equatable {
                     discontinuities: capture.discontinuities,
                     finalizationReason: capture.finalizationReason
                 )
+                if outbox.stateMachine.securityBlockReason == .authorizationDenied {
+                    local.canRetryDeniedUpload = (try? store?.canRetryDeniedBackgroundUpload(for: local.originID)) == true
+                }
+                return local
             }
             .sorted { $0.startedAt > $1.startedAt }
     }
@@ -282,7 +287,7 @@ final class HarcMobileTransferCoordinator {
         store: HarcTransferStore, routeURL: URL, retry: Bool, previous: [HarcMobileLocalRecording]
     ) throws -> Inventory {
         let snapshot = try store.recordingOutboxes()
-        let rows = HarcMobileLocalRecording.project(snapshot)
+        let rows = HarcMobileLocalRecording.project(snapshot, store: store)
         let changedRows = rows == previous ? nil : rows
         guard retry else { return Inventory(changedRows: changedRows, candidates: [], paired: false) }
         let paired = try store.activeAdoption() != nil
@@ -326,16 +331,17 @@ final class HarcMobileTransferCoordinator {
             recordingUUID: recordingUUID
         )
         do {
-            let resumedBackground = try store
-                .resumeSecurityBlockedBackgroundUpload(for: origin)
-            if !resumedBackground,
-               let outbox = try store.recordingOutbox(for: origin),
-               outbox.stateMachine.state == .securityBlocked {
-                _ = try store.updateRecordingOutbox(for: origin) { machine in
-                    try machine.resumeAfterUserSecurityAction()
+            if let outbox = try store.recordingOutbox(for: origin), outbox.stateMachine.state == .securityBlocked {
+                let master = try Self.master(from: outbox.finalizedCapture)
+                guard try store.resumeSecurityBlockedBackgroundUpload(for: origin, requiringFreshGrant: true),
+                      let resumed = try store.recordingOutbox(for: origin) else {
+                    refreshLocalRecordings()
+                    return
                 }
+                enqueue(master, row: HarcMobileLocalRecording.project([resumed], store: store).first)
+            } else {
+                retryPending()
             }
-            retryPending()
         } catch {
             state = .securityBlocked(
                 recordingUUID: recordingUUID,
@@ -397,7 +403,7 @@ final class HarcMobileTransferCoordinator {
             let snapshot = self?.snapshotID
             do {
                 let row = try await storage.perform {
-                    try store.recordingOutbox(for: origin).flatMap { HarcMobileLocalRecording.project([$0]).first }
+                    try store.recordingOutbox(for: origin).flatMap { HarcMobileLocalRecording.project([$0], store: store).first }
                 }
                 guard let self, rowLoads[origin] == request else { return }
                 if snapshot != snapshotID {

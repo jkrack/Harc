@@ -606,7 +606,7 @@ public actor HarcForegroundRecordingOutboxCoordinator {
                 descriptor: batch.descriptor,
                 bodyFileURL: batch.bodyFileURL,
                 capabilityResponse: capability,
-                hostTrust: hostTrust
+                hostTrust: hostTrust, issuingAdoption: adoption
             )
             scheduled.append(try await scheduler.schedule(schedulingPlan))
         }
