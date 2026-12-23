@@ -75,8 +75,10 @@ the background; transcription is usually ready when recording stops.
 
 ## Transcription, speakers, and local AI
 
-Harc runs Parakeet TDT 0.6B v3 through Core ML on Apple Silicon. Voice activity
-detection skips silence; diarization produces speaker turns; and voiceprints can
+On the Mac, speech-to-text defaults to Apple's on-device SpeechTranscriber,
+running in Harc's separate `harc-stt` daemon; there is no cloud route and no
+silent fallback. FluidAudio models on Core ML handle voice activity detection
+and diarization. Voice activity detection skips silence; diarization produces speaker turns; and voiceprints can
 associate a known person across recordings. The Host is authoritative for shared
 speaker identity and can reconcile labels learned by clients.
 
@@ -257,7 +259,7 @@ resident Host process so there is still one canonical writer.
 2. Drag `Harc.app` to `/Applications` and launch it.
 3. Grant Microphone permission. Grant Screen Recording to capture the other side
    of a call, and Accessibility only if you want dictation inserted at the cursor.
-4. Let the ~460 MB speech model finish downloading. Summarizer models are
+4. Let the on-device speech assets and speaker models finish preparing. Summarizer models are
    optional.
 
 Updates are signed and delivered through Sparkle.
@@ -271,7 +273,7 @@ Updates are signed and delivered through Sparkle.
 | **macOS** | 26 (Tahoe) or later |
 | **Chip** | Apple Silicon (arm64) |
 | **Memory** | 8 GB works; 16 GB recommended for summaries |
-| **Disk** | ~460 MB speech model plus 3.6–18 GB for any summarizer tier you choose |
+| **Disk** | On-device speech assets (Apple's are managed by macOS) and speaker models, plus 3.6–18 GB for any summarizer tier you choose |
 | **Language** | English |
 
 ### Host profile
@@ -297,13 +299,19 @@ that existing TLS byte stream; it does not replace the application protocol.
 
 ## Build from source
 
-Requires Xcode with Swift 6.2 and Homebrew:
+Requires Xcode with Swift 6.2 or later (the package declares
+`swift-tools-version: 6.2`; current development uses Xcode 27) and Homebrew.
+`Harc.xcodeproj` is generated from `project.yml` and is not committed:
 
 ```sh
 brew install xcodegen
 swift test
 xcodegen generate
-xcodebuild -project Harc.xcodeproj -scheme Harc -destination 'platform=macOS' build
+xcodebuild -project Harc.xcodeproj -scheme Harc -destination 'platform=macOS,arch=arm64' build
+
+# iPhone app (HarcMobile + Live Activity widget), Simulator, unsigned
+xcodebuild -project Harc.xcodeproj -scheme HarcMobile \
+  -destination 'generic/platform=iOS Simulator' build CODE_SIGNING_ALLOWED=NO
 ```
 
 Local builds use tool-selected concurrency. Harc scripts accept a positive
