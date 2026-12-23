@@ -1,35 +1,111 @@
 # HarcMobile App Privacy assessment
 
-**Updated:** 2026-12-19
-**Decision owner:** App Store Connect Account Holder
+**Source assessment · December 23, 2026 · iPhone · base `6f95febf`**
 
-## Submission hold · December 19, 2026
+**Decision owner** · App Store Connect Account Holder
 
-**Do not attest “Data Not Collected” or submit this candidate.** Disabling
-Workers Logs, Traces and exports addresses telemetry. Harc Remote also stores
-operational data across requests. [Apple’s collection definition](https://developer.apple.com/app-store/app-privacy-details/)
-asks who can access data sent off device beyond the real-time request, including
-data used for app functionality. Encrypted recording content and readable
-routing data require separate assessments.
+## Submission hold remains in effect
 
-### Optional relay state in source `9f627fc7`
+**Do not attest “Data Not Collected” or submit this candidate.** The project
+owner selected the three classifications below for the source manifest only.
+Cloudflare’s handling of the data still requires verification. The final archive
+and its SDKs still require review. This selection does not authorize entering
+or publishing App Store Connect answers, submitting a build or shipping.
+Harc Remote stays enabled with app-configured per-connection logging off.
 
-1. After approval the [Host pairing controller](https://github.com/jkrack/Harc/blob/9f627fc7713a91f60e245991c8a6c10b8bd582a9/Sources/HarcHostTransport/HarcForegroundPairingTicketControllerV1.swift#L210-L253)
-   replaces a one-time invitation with a fresh, reusable device route per
-   grant. Its authorization expires 366 days after approval.
-2. The [session request](https://github.com/jkrack/Harc/blob/9f627fc7713a91f60e245991c8a6c10b8bd582a9/Sources/HarcRemoteTransport/HarcRemoteRelay.swift#L527-L544)
-   sends random Host and device route identifiers and presents a capability.
-   Reusing the route lets the service associate requests for the same grant.
-   That alone does not settle whether Apple considers the data linked to a user.
-3. The [rendezvous Durable Object](https://github.com/jkrack/Harc/blob/9f627fc7713a91f60e245991c8a6c10b8bd582a9/CloudflareRelay/src/host-rendezvous.ts#L47-L139)
-   persists the route ID, capability hash, kind, expiry, consumption flag,
-   rate-limit balance and last rate-limit update time. [Session admission](https://github.com/jkrack/Harc/blob/9f627fc7713a91f60e245991c8a6c10b8bd582a9/CloudflareRelay/src/host-rendezvous.ts#L220-L256)
-   checks the row and updates rate-limit state. Expiry denies access. The row
-   may remain until a later authorization sweeps expired rows or the Host
-   revokes the route. **366 days is not a verified deletion deadline.**
+### Selected source classifications and proposed App Store Connect answers
 
-This is a source trace. It establishes neither the deployed storage lifetime
-nor the final binary’s behavior. Verify both before deciding what to disclose.
+[App Privacy → Data Collection](https://developer.apple.com/help/app-store-connect/manage-app-information/manage-app-privacy/)
+→ **Yes, we collect data from this app**. For each row select **App Functionality**
+only, **Linked to the User — Yes**, **Used for Tracking — No** (provisional).
+No analytics, marketing, advertising, personalization or other purpose proposed.
+
+| Category → data type | Evidence for the choice | When to revisit |
+| --- | --- | --- |
+| Identifiers → **Device ID** | The [Mac binds a random route to a paired device][grant]. The [phone reuses it with a Host route][request]. It identifies the grant for that device, without a hardware ID or account. | If the route identifies only permission to connect, group it under Other Data Types. User ID would require a user or account identifier. |
+| Usage Data → **Other Usage Data** | The [rate balance and last update][rate] can reveal a relay attempt, even one denied for rate limiting. [Authorization][authorize] also sets the time. It cannot establish a successful transfer or a user action. | Group under Other Data Types if purely access-control state. Consider Product Interaction only if evidence shows a feature interaction. |
+| Other Data → **Other Data Types** | The [phone presents credentials][request]. The relay checks a [stored verifier][rate] and keeps [session reservations][reserve] for authorization, replay prevention and capacity. | Exclude purely server-created or real-time-only fields if they convey no additional retained phone data. Drop this row if everything else is already covered. |
+
+**Key judgment.** A Mac can register the route even if pairing stays local.
+The phone can [fall back automatically][fallback] after direct connection fails.
+The manifest covers phone-presented values and retained evidence of their use.
+[Apple’s collection test](https://developer.apple.com/app-store/app-privacy-details/#data-collection)
+turns on developer or partner access beyond real-time service. Developer-readable
+records span requests. Optional setup fails the per-submission choice requirement
+for optional disclosure.
+
+**Linkage and purpose.** Repeated requests share a grant and Host. The
+[Worker rate limiter][limiter] uses both. A reservation stores session ID and expiry
+under the Host, without a direct device column. The [session object][session]
+has the Host route, times and role verifiers. Linkage through the Host is weaker
+than through the grant. Consider “Linked — No” only with evidence of de-identification
+before collection and safeguards against relinking. Routing, authentication and
+abuse prevention support App Functionality. No advertising linkage, ad measurement
+or broker sharing appears in this flow. Confirm provider practices before relying
+on the [tracking and linkage answers](https://developer.apple.com/app-store/app-privacy-details/#linked-data).
+
+**Scope limits.** The verifier is supplied by the Mac or generated for a session.
+The phone presents a credential for comparison. This trace shows no retention of
+the raw credential in these tables. [Apple exempts an unretained authentication
+token used only to serve a request](https://developer.apple.com/app-store/app-privacy-details/).
+The open question is whether the persistent verification and reservation records
+carry distinct phone data beyond that exchange. The separate [Mac control hash][control]
+has no expiry here and is outside this iPhone assessment. [Pinned inner TLS][fallback]
+and [binary forwarding][frames] give no evidence of developer-readable audio,
+Library content or text. Assess timing and traffic size separately, including
+session activity held in socket attachments. No content category based on transit alone.
+
+### Deployed evidence and open decisions
+
+- **December 23 UTC, supplied dashboard observations.** Production and staging
+  still run August versions. Both showed Logs, Traces and Logpush off and zero
+  ordinary tails. Account destinations and jobs each showed zero. This narrows
+  the December 19 gap for current account settings only. No live recheck here.
+- **Retention.** In the August source, expiry blocks use. [Revocation or later
+  authorization][sweep] can remove a grant. A missed [release][release] can
+  leave a reservation until a [later session attempt][retry]. Idle records may
+  remain indefinitely. The 366-day grant and [24-hour session limit][limits]
+  govern access. [Session cleanup][close] is separate. The [new rendezvous
+  alarm][alarm] on main has **not rolled out**. Even after deployment,
+  [dormant objects and recovery copies][rollout] need separate verification.
+- **Owner review before publication.** Resolve streaming consumers, zone and
+  historic exports, older sample expiry, provider access, retention, use and
+  onward sharing, including IP, limiter and network metadata. Classify any
+  retained IP by actual use under [Apple’s IP guidance](https://developer.apple.com/app-store/app-privacy-details/).
+  Check for location, identifier or diagnostic uses. Reassess every purpose and
+  tracking answer if findings change.
+- **Exact build still open.** Verify the archive, export, embedded SDK manifests
+  and aggregate Xcode privacy report against the deployed service. Confirm all
+  platforms sharing this App Store record. Obtain the Account Holder’s
+  exact-build attestation. Matching files do not clear the hold.
+
+The [app manifest](../../HarcMobileApp/PrivacyInfo.xcprivacy) and
+[test-only reference](../../HarcMobileAppTests/ExpectedCollectedDataTypes.json)
+use [TN3184](https://developer.apple.com/documentation/technotes/tn3184-adding-data-collection-details-to-your-privacy-manifest)
+with Apple’s [data types](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacycollecteddatatypes/nsprivacycollecteddatatype)
+and [purposes](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacycollecteddatatypes/nsprivacycollecteddatatypepurposes).
+The validator checks structure and agreement. Verify vocabulary separately if
+editing both files.
+
+[grant]: https://github.com/jkrack/Harc/blob/6f95febfe844ef615d4d314d70e4fbb359e5accd/Sources/HarcHostTransport/HarcForegroundPairingTicketControllerV1.swift#L210-L253
+[request]: https://github.com/jkrack/Harc/blob/6f95febfe844ef615d4d314d70e4fbb359e5accd/Sources/HarcRemoteTransport/HarcRemoteRelay.swift#L527-L581
+[fallback]: https://github.com/jkrack/Harc/blob/6f95febfe844ef615d4d314d70e4fbb359e5accd/HarcMobileApp/HarcMobileHostSessionConnector.swift#L97-L149
+[limiter]: https://github.com/jkrack/Harc/blob/8c849114c4d46609ca15f5e74c505816025cb753/CloudflareRelay/src/index.ts#L38-L60
+[rate]: https://github.com/jkrack/Harc/blob/8c849114c4d46609ca15f5e74c505816025cb753/CloudflareRelay/src/host-rendezvous.ts#L190-L256
+[authorize]: https://github.com/jkrack/Harc/blob/8c849114c4d46609ca15f5e74c505816025cb753/CloudflareRelay/src/host-rendezvous.ts#L120-L139
+[reserve]: https://github.com/jkrack/Harc/blob/8c849114c4d46609ca15f5e74c505816025cb753/CloudflareRelay/src/host-rendezvous.ts#L258-L299
+[session]: https://github.com/jkrack/Harc/blob/8c849114c4d46609ca15f5e74c505816025cb753/CloudflareRelay/src/relay-session.ts#L201-L294
+[control]: https://github.com/jkrack/Harc/blob/8c849114c4d46609ca15f5e74c505816025cb753/CloudflareRelay/src/host-rendezvous.ts#L151-L176
+[frames]: https://github.com/jkrack/Harc/blob/8c849114c4d46609ca15f5e74c505816025cb753/CloudflareRelay/src/relay-session.ts#L101-L134
+[sweep]: https://github.com/jkrack/Harc/blob/8c849114c4d46609ca15f5e74c505816025cb753/CloudflareRelay/src/host-rendezvous.ts#L94-L107
+[release]: https://github.com/jkrack/Harc/blob/8c849114c4d46609ca15f5e74c505816025cb753/CloudflareRelay/src/host-rendezvous.ts#L364-L374
+[retry]: https://github.com/jkrack/Harc/blob/8c849114c4d46609ca15f5e74c505816025cb753/CloudflareRelay/src/host-rendezvous.ts#L208-L218
+[limits]: https://github.com/jkrack/Harc/blob/8c849114c4d46609ca15f5e74c505816025cb753/CloudflareRelay/src/protocol.ts#L11-L14
+[close]: https://github.com/jkrack/Harc/blob/8c849114c4d46609ca15f5e74c505816025cb753/CloudflareRelay/src/relay-session.ts#L162-L199
+[alarm]: https://github.com/jkrack/Harc/blob/6f95febfe844ef615d4d314d70e4fbb359e5accd/CloudflareRelay/src/host-rendezvous.ts#L64-L121
+[rollout]: ../../CloudflareRelay/README.md#rendezvous-retention-and-rollout
+
+## Historical evidence
 
 ### December 19 operational evidence
 
@@ -46,7 +122,7 @@ verify expiry of the older sampled records, then repeat the assessment against
 the final build. The privacy policy URL in the draft does not settle the
 App Privacy questionnaire.
 
-## August evidence
+### August evidence
 
 The August configuration disabled persistent Workers Logs and Traces and
 request telemetry exports. These checks did not assess Durable Object state.
@@ -76,7 +152,7 @@ a server call and not retained does not need to be disclosed. If an IP address
 is stored, Apple directs developers to disclose the types implied by its use,
 such as coarse location, device ID, or diagnostics.
 
-## August evidence and follow-up checks
+### August evidence and follow-up checks
 
 - **Passed:** production read-back shows Logpush disabled, no Tail Workers, and
   observability absent/disabled on the single version receiving 100% of traffic.
