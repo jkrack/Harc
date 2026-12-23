@@ -138,10 +138,15 @@ The account audit uses Cloudflare's account Logpush job-list API and deliberatel
 prints counts only; it fails if any `workers_trace_events` job exists so the
 destination's retention must be inspected rather than guessed.
 
-The checked-in manifest has tracking disabled and an empty collected-data
-array. The [test reference](../../HarcMobileAppTests/ExpectedCollectedDataTypes.json)
-pins that array for source, archive, export and packaged app checks. It records
-what the app declares today. It cannot settle the relay assessment.
+The [iPhone source manifest](../../HarcMobileApp/PrivacyInfo.xcprivacy) declares
+three owner-reviewed types for Harc Remote. Device ID, Other Usage Data and
+Other Data Types are each linked to the user for App Functionality only.
+Tracking is off. The [test reference](../../HarcMobileAppTests/ExpectedCollectedDataTypes.json)
+pins these declarations for source, archive, export and packaged app checks.
+The [App Privacy assessment](../app-store/harcmobile-app-privacy-assessment.md)
+keeps submission on hold pending verification of Cloudflare’s practices,
+review of the exact archive and its SDKs, Account Holder attestation and
+publication of the final answers in App Store Connect.
 
 If the Account Holder's exact-build review changes the declarations, update
 the manifest and reference together in the same review. Use the raw identifiers

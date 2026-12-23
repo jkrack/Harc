@@ -68,8 +68,15 @@ Before submission:
 - re-evaluate the answer if any developer-accessible service or third-party SDK
   is added.
 
-The current manifest disables tracking and lists no collected data. Private
-TestFlight and preparation runs check the same [manifest reference and required
+The [iPhone source manifest](../../HarcMobileApp/PrivacyInfo.xcprivacy) declares
+three owner-reviewed types for Harc Remote. Device ID, Other Usage Data and
+Other Data Types are each linked to the user for App Functionality only.
+Tracking is off. The [App Privacy assessment](../app-store/harcmobile-app-privacy-assessment.md)
+still requires verification of Cloudflare’s practices, review of the exact
+archive and its SDKs, Account Holder attestation and publication of the final
+answers in App Store Connect.
+
+Private TestFlight and preparation runs check the same [manifest reference and required
 reasons](app-store-release-readiness.md#app-privacy-and-public-policy) as Store
 candidates. Passing those checks leaves the Store submission hold in place.
 
