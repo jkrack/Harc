@@ -1,1 +1,26 @@
-[]
+[
+  {
+    "NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypeDeviceID",
+    "NSPrivacyCollectedDataTypeLinked": true,
+    "NSPrivacyCollectedDataTypeTracking": false,
+    "NSPrivacyCollectedDataTypePurposes": [
+      "NSPrivacyCollectedDataTypePurposeAppFunctionality"
+    ]
+  },
+  {
+    "NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypeOtherUsageData",
+    "NSPrivacyCollectedDataTypeLinked": true,
+    "NSPrivacyCollectedDataTypeTracking": false,
+    "NSPrivacyCollectedDataTypePurposes": [
+      "NSPrivacyCollectedDataTypePurposeAppFunctionality"
+    ]
+  },
+  {
+    "NSPrivacyCollectedDataType": "NSPrivacyCollectedDataTypeOtherDataTypes",
+    "NSPrivacyCollectedDataTypeLinked": true,
+    "NSPrivacyCollectedDataTypeTracking": false,
+    "NSPrivacyCollectedDataTypePurposes": [
+      "NSPrivacyCollectedDataTypePurposeAppFunctionality"
+    ]
+  }
+]
